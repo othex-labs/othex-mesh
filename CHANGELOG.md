@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.1.4] - 2026-12-20
+
+- Bot games, off until you turn them on (one switch): blackjack, minefield, roulette, Russian roulette and tic-tac-toe for play coins, plus `!work`, `!crime`, `!bal` and `!top`.
+- Every game command starts with `!`, every reply is one radio message, and nothing is sent unless someone plays.
+- Coins and games are kept per wallet: by name on a channel, by key in a DM; a game left for 15 minutes ends and its bet comes back.
+- A bet is saved only when its reply goes out; balances stop at 1,000,000,000,000 coins.
+- Admins can give, take or reset coins by DM with `!coins`.
+- `help` adds one message listing the games when they are on; `help games` sends just that one. `help ask` is one message.
+- Every `help` message is at most 135 characters.
+- `help` stays one radio message: a long intro is left out when it does not fit.
+- `test` and `ping` with zero hops read "direct, 0 hops".
+- `test` leaves out an RSSI of 0 (the radio did not measure it).
+
 ## [1.1.3] - 2026-12-20
 
 - Ask keywords: one quick lookup each, no AI call. Tides, sun, UV, air quality, earthquakes, tropical storms, Kp and band conditions, launches, the ISS, flights, US callsigns, definitions, Wikipedia, sports scores, a mesh map, distances, line of sight, Fresnel zones, wavelengths, grid squares, crypto, metals, stocks, the market, rates, oil, time, conversions, holidays and jokes.

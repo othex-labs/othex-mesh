@@ -354,6 +354,8 @@ def parse_command(
         return None
     if spec.needs_prefix and not prefixed:
         return None
+    if spec.no_args and rest.strip():
+        return None  # "!work [Mobile]: hello", "!top of the hill": talk, not a command
     if name == "help":
         # Only a bare "help" or "help <command>": "help me my node is down"
         # is someone talking, not a command.
@@ -406,7 +408,7 @@ def _hops_text(info: PathInfo) -> str:
     if info.hops is None:
         return "path unknown"
     if info.hops == 0:
-        return "direct"
+        return "direct, 0 hops"
     return f"{info.hops} hop" + ("" if info.hops == 1 else "s")
 
 
@@ -421,13 +423,14 @@ def reply_ping(info: PathInfo) -> str:
 
 def reply_test(sender: str | None, info: PathInfo, away: str = "", room: int | None = None) -> str:
     """ "ack @Ada | 8 hops, about 40 mi | SNR -4.75 dB | RSSI -112 dBm | 69,84,...":
-    hops (and a rough distance), signal, then the route. A long route keeps
+    hops (and a rough distance), signal, then the route. RSSI 0 is unknown
+    and left out. A long route keeps
     its first and last two hops so the reply stays one radio message."""
     from app.othex.bot.split import _safe_cut, blen
 
     lead = _hops_text(info) + (f", {away}" if away else "")
     head = [f"ack @{sender or 'there'}", lead, _snr_text(info)]
-    if info.rssi is not None:
+    if info.rssi:  # 0 means the radio did not measure it
         head.append(f"RSSI {info.rssi} dBm")
     head = [b for b in head if b]
     ids = info.hop_ids
@@ -459,11 +462,18 @@ def reply_path(info: PathInfo) -> str:
     return f"path: {_hops_text(info)}"
 
 
-def reply_help_for(s: BotSettings, name: str, *, admin: bool = False) -> str | None:
+def reply_help_for(
+    s: BotSettings, name: str, *, admin: bool = False, room: int | None = None
+) -> str | None:
     """ "<label>: ask <question> - live web answer, 135 chars": one command's usage.
 
-    None for a command the asker may not use (they get the list instead).
+    A command that is off says so before its description ("(off) - ..."), so
+    trimming never hides it. With ``room`` (bytes) the description loses
+    whole words from the end until it fits. None for a command the asker may
+    not use (they get the list instead).
     """
+    from app.othex.bot.split import blen
+
     spec = registry.REGISTRY.get(name)
     if spec is None or (spec.who != "all" and not admin):
         return None
@@ -472,31 +482,50 @@ def reply_help_for(s: BotSettings, name: str, *, admin: bool = False) -> str | N
     else:
         what = spec.help.rstrip(".")
         what = what[:1].lower() + what[1:]
-    text = f"{s.label}: {spec.usage} - {what}"
-    return text if s.commands.get(name) else f"{text} (off)"
+    off = "" if registry.is_on(s.commands, name) else " (off)"
+    head = f"{s.label}: {spec.usage}{off} - "
+    words = what.split()
+    text = head + what
+    while room is not None and len(words) > 1 and blen(text) > room:
+        words.pop()
+        text = head + " ".join(words).rstrip(",;:(") + "..."
+    return text
 
 
-def reply_help(s: BotSettings, *, admin: bool = False) -> str:
+def reply_help(s: BotSettings, *, admin: bool = False, room: int | None = None) -> str:
     """The help reply: the operator's short intro (if any), then the commands on.
 
     Always starts with "<label>: " ("Othex bot: " by default), even with an
     intro: the parser never takes that as a command, so two bots on one
     channel cannot keep answering each other's help (an intro like "Help is
     available" would parse as help).
-    Admin commands are listed only to admins.
+    Admin commands are listed only to admins, the games in a message of
+    their own (see games.games_line). With ``room`` (bytes) the reply stays
+    one radio message: a long intro is left out, then commands from the end.
     """
+    from app.othex.bot.split import blen
+
     on = [
         spec.usage
         for name, spec in registry.REGISTRY.items()
-        if s.commands.get(name) and (spec.who == "all" or admin)
+        if s.commands.get(name) and (spec.who == "all" or admin) and not spec.group
     ]
     intro = (s.onboarding.text or "").strip()
     head = f"{s.label}: "
     if not intro:
-        return head + ", ".join(on) if on else head + "no commands on"
+        if not on:
+            return head + "no commands on"
+        while room is not None and len(on) > 1 and blen(head + ", ".join(on)) > room:
+            on.pop()
+        return head + ", ".join(on)
     if not on:
         return head + intro
-    return f"{head}{intro} Try: " + ", ".join(on)
+    text = f"{head}{intro} Try: " + ", ".join(on)
+    if room is None or blen(text) <= room:
+        return text
+    while len(on) > 1 and blen(head + ", ".join(on)) > room:
+        on.pop()
+    return head + ", ".join(on)
 
 
 # The ask keywords listed by "help" and "help ask", most useful first. A long
@@ -550,13 +579,22 @@ def reply_ask_about(s: BotSettings, room: int | None) -> str:
     )
 
 
-def reply_ask_keywords(room: int | None) -> str:
+def reply_ask_keywords(room: int | None, head: str = "ask keywords:") -> str:
     """ "ask keywords: tide sun uv ...": as many words as fit one radio message."""
     from app.othex.bot.split import blen
 
-    out = "ask keywords:"
+    out = head
     for word in ASK_KEYWORDS:
         if room is not None and blen(f"{out} {word}") > room:
             break
         out = f"{out} {word}"
     return out
+
+
+def reply_ask_help(s: BotSettings, room: int | None) -> str:
+    """ "help ask": what ask does, then as many keywords as fit, in ONE message."""
+    from app.othex.bot.split import blen
+
+    about = reply_ask_about(s, None if room is None else room - 60)
+    text = reply_ask_keywords(room, head=f"{about} | keywords:")
+    return text if room is None or blen(text) <= room else about

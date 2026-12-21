@@ -2,10 +2,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { useState } from 'react';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 
-import type { BotSettings, BotStatus, MeshContact } from '../bot/api';
+import type { BotSettings, BotStatus, CommandInfo, MeshContact } from '../bot/api';
 import {
   botChecklist,
   channelId,
+  commandsOn,
   inText,
   keysDirty,
   pathLabel,
@@ -182,6 +183,36 @@ describe('bot effective-state checklist', () => {
     expect(savedSummary(settings({ enabled: false }))).toBe(
       'master off · 0 channels · DM allow-list · 2 commands on'
     );
+  });
+
+  it('counts every command on, a group by its one switch', () => {
+    const cmd = (name: string, group: string | null = null): CommandInfo => ({
+      name,
+      usage: name,
+      help: '',
+      who: 'all',
+      budget: 135,
+      default_on: false,
+      aliases: [],
+      dm_only: false,
+      needs_prefix: group !== null,
+      group,
+    });
+    const registry = [
+      cmd('ping'),
+      cmd('help'),
+      cmd('ask'),
+      cmd('games', 'games'),
+      cmd('bj', 'games'),
+      cmd('mines', 'games'),
+    ];
+    const s = settings({ commands: { ping: true, help: true, ask: false, games: true } });
+    expect(commandsOn(s, registry)).toBe(5);
+    expect(commandsOn(s)).toBe(3); // no registry yet: the switches
+    expect(savedSummary(s, registry)).toBe(
+      'master on · 0 channels · DM allow-list · 5 commands on'
+    );
+    expect(commandsOn(settings({ commands: { ping: true, games: false } }), registry)).toBe(1);
   });
 });
 

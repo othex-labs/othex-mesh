@@ -305,6 +305,9 @@ class _Reservation:
     # The LLM failed but a lookup result is the answer: the call stays
     # counted only if that answer is actually sent (see _answer).
     fallback: bool = False
+    # A game's change, saved right before the first part goes out (see
+    # registry.Staged); the games lock is held until _settle.
+    staged: registry.Staged | None = None
 
 
 class BotEngine:
@@ -348,6 +351,10 @@ class BotEngine:
         self._reply_tx_user: dict[str, float] = {}
         self._reply_tx_channel: dict[str, float] = {}
         self._settings_lock = asyncio.Lock()
+        # One game change at a time (games.py): held from reading the player
+        # until the reply is sent (the change is saved right before it goes
+        # out), so two quick messages cannot both spend the same coins.
+        self.games_lock = asyncio.Lock()
 
     # ---- settings -------------------------------------------------------
     async def get_settings(self) -> BotSettings:
@@ -606,7 +613,7 @@ class BotEngine:
             paused = policy.paused_reason(s, self.wall())
             if paused:
                 return out(policy.DISABLED, paused, "paused")
-        if not s.commands.get(name):
+        if not registry.is_on(s.commands, name):
             return out(policy.DISABLED, f"command '{name}' is off", "command")
         on, why = policy.where_enabled(s, ctx)
         if not on:
@@ -714,7 +721,17 @@ class BotEngine:
             - PART_MARK_BYTES
             - blen(self._mention(ctx)),
         )
-        result = await spec.handler(call)
+        try:
+            result = await spec.handler(call)
+        except BaseException:
+            if call.staged is not None:
+                call.staged.end()
+            raise
+        if call.staged is not None:
+            if res is None or test:
+                call.staged.end()  # built but never sent: nothing is saved
+            else:
+                res.staged = call.staged
         text, meta = result if isinstance(result, tuple) else (result, None)
         if isinstance(text, list):  # several messages, each sent on its own
             fitted = [fit(t, spec.budget) for t in text if t]
@@ -743,6 +760,9 @@ class BotEngine:
 
     async def _settle(self, ctx: Context, res: _Reservation, *, test: bool) -> None:
         """Give back what a reply reserved but did not use."""
+        if res.staged is not None:
+            res.staged.end()  # unsaved unless the first part went out
+            res.staged = None
         if res.queued:
             self.rate.queued_users.discard(ctx.user_id)
             res.queued = False
@@ -948,7 +968,7 @@ class BotEngine:
         return [
             spec.usage
             for name, spec in registry.REGISTRY.items()
-            if s.commands.get(name) and spec.who == "all"
+            if registry.is_on(s.commands, name) and spec.who == "all" and spec.group in (None, name)
         ]
 
     def _cap_answer(self, s: BotSettings, ctx: Context, text: str) -> str:
@@ -1020,9 +1040,17 @@ class BotEngine:
         if ctx.command:
             return Command(name=ctx.command, arg="")
         s = s if s is not None else self.settings
-        return parse_command(
-            ctx.text, is_dm=ctx.is_dm, labels=reply_labels(s), names=self._names(s)
-        )
+        cmd = parse_command(ctx.text, is_dm=ctx.is_dm, labels=reply_labels(s), names=self._names(s))
+        if (
+            cmd is not None
+            and not ctx.is_dm
+            and not (ctx.sender_name or "").strip()
+            and registry.switch(cmd.name) == "games"
+        ):
+            # No sender name: upstream could not split "name [x]: text", so
+            # the "command" may be part of a name and the player is unknown.
+            return None
+        return cmd
 
     async def _first_contact(self, ctx: Context) -> Command | None:
         """A plain DM from a sender never seen before gets the help text once."""
@@ -1247,7 +1275,7 @@ class BotEngine:
         if self.read_only():
             return (policy.READ_ONLY, "radio is read-only (listen only)")
         cmd = self.command_for(ctx, s)
-        if cmd is None or not s.commands.get(cmd.name):
+        if cmd is None or not registry.is_on(s.commands, cmd.name):
             name = cmd.name if cmd else "?"
             return (policy.DISABLED, f"command '{name}' turned off before sending")
         spec = registry.spec(cmd.name)
@@ -1347,6 +1375,14 @@ class BotEngine:
                 blocked = self.gate_now(ctx)
                 if blocked:
                     return sent, blocked
+                staged = res.staged if res is not None and sent == 0 else None
+                if staged is not None:
+                    # A game's bet and winnings are saved only now that every
+                    # gate passed (the games lock still held: no double spend).
+                    blocked = await staged.save()
+                    if blocked:
+                        return sent, blocked
+                    staged.saved = True
                 # Shielded: switching the bot off cancels this reply, but never
                 # cuts a radio command in half. A send still waiting for the
                 # radio lock is refused by GatedRadio instead.
@@ -1368,6 +1404,8 @@ class BotEngine:
                         res.attempted = False
                         if fallback_day is not None:
                             res.llm_day, res.fallback = fallback_day, True
+                        if staged is not None and staged.saved:
+                            await staged.undo()  # the radio refused it: as if never played
                     return sent, (exc.decision, exc.reason)
                 except Exception as exc:  # noqa: BLE001
                     detail = getattr(exc, "detail", None) or type(exc).__name__

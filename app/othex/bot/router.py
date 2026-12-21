@@ -347,7 +347,7 @@ async def get_commands(days: int = Query(7, ge=1, le=90)) -> dict:
     return {
         "day": today,
         "commands": [
-            {**c, "on": bool(s.commands.get(c["name"])), "today": stats.get(c["name"], empty)}
+            {**c, "on": registry.is_on(s.commands, c["name"]), "today": stats.get(c["name"], empty)}
             for c in registry.describe()
         ],
         "days": await store.command_days(days),

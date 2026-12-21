@@ -200,7 +200,9 @@ def _clean_label(value: str) -> str:
     if value[0] in "!/@(":
         raise ValueError("start with a letter or digit")
     first = value.split(" ")[0].lower().rstrip(",.!?")
-    if registry.resolve(first) is not None or _ask_arg(value) is not None:
+    word = registry.resolve(first)
+    # Games always need a "!" first, so "Top Dog" is still a fine name.
+    if (word is not None and not registry.REGISTRY[word].group) or _ask_arg(value) is not None:
         raise ValueError("cannot start with a command word")
     return value
 
@@ -257,7 +259,7 @@ class BotSettings(BaseModel):
     def _commands(cls, value: dict[str, bool]) -> dict[str, bool]:
         merged: dict[str, bool] = registry.defaults()
         for name, on in value.items():
-            if name in COMMANDS:
+            if name in merged:  # a known switch (a group member has none)
                 merged[name] = bool(on)
         return merged
 

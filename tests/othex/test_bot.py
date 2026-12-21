@@ -467,7 +467,7 @@ class TestConsole:
             bot_router.TestRequest(text="test", sender="Ada", hops=0)
         )
         assert res["decision"] == policy.READ_ONLY
-        assert res["parts"][0]["text"].startswith("bot: ack @Ada | direct")
+        assert res["parts"][0]["text"].startswith("bot: ack @Ada | direct, 0 hops")
         assert sent == []
 
     async def test_console_ask_without_llm_does_not_call(self, bot_db, monkeypatch):
@@ -690,7 +690,22 @@ class TestCommandsAndHook:
         tiny = reply_test(name, info, "about 40 mi", room=20)
         assert len(tiny.encode()) <= 20
         assert tiny.startswith("ack @")
-        assert reply_test(None, PathInfo(0, [], None)) == "ack @there | direct"
+        assert reply_test(None, PathInfo(0, [], None)) == "ack @there | direct, 0 hops"
+
+    async def test_zero_hops_and_unknown_rssi(self):
+        from app.othex.bot.commands import PathInfo, path_info, reply_ping, reply_test
+
+        # The hop count is always there; RSSI 0 is unknown and left out.
+        info = path_info([{"path": "", "path_len": 0, "snr": 12.5, "rssi": 0}])
+        assert info.rssi == 0
+        assert reply_test("Ada", info) == "ack @Ada | direct, 0 hops | SNR 12.5 dB"
+        assert reply_ping(info) == "pong | direct, 0 hops | SNR 12.5 dB"
+        assert reply_test("Ada", PathInfo(0, [], 12.5, -90)) == (
+            "ack @Ada | direct, 0 hops | SNR 12.5 dB | RSSI -90 dBm"
+        )
+        assert reply_test("Ada", PathInfo(0, [], 12.5, None), room=40) == (
+            "ack @Ada | direct, 0 hops | SNR 12.5 dB"
+        )
 
     async def test_test_names_rough_distance_from_our_radio(self, bot_db):
         from app.othex.bot import builtin

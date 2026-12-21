@@ -5,6 +5,9 @@ line, who may use it, the byte budget its reply must fit, and whether it is on
 by default. The settings (``config.COMMANDS``), the parser, the help reply, the
 page and the per-command stats all read this one list.
 
+Commands in a ``group`` share one switch: the group's own command (the
+games set is switched on and off with ``games``).
+
 The registry only describes commands; it never decides whether one may run.
 Every command still goes through the engine's gates (server switch, master
 switch, listen-only, command toggle, conversation toggle, ban list, access
@@ -37,6 +40,9 @@ class CommandSpec:
     # with a ! or / prefix so ordinary words ("on my way") never match.
     dm_only: bool = False
     needs_prefix: bool = False
+    group: str | None = None  # the command whose switch this one shares
+    # Takes no words after it: "!work hard" is someone talking, not a command.
+    no_args: bool = False
     handler: Callable[..., Awaitable[Any]] | None = field(default=None, compare=False)
 
 
@@ -53,11 +59,16 @@ def command(
     budget: int = ONE_MESSAGE,
     default_on: bool = True,
     aliases: tuple[str, ...] = (),
+    group: str | None = None,
+    prefix: bool = False,
+    no_args: bool = False,
 ) -> Callable[[Callable[..., Awaitable[Any]]], Callable[..., Awaitable[Any]]]:
     """Register a bot command handler.
 
     The handler is ``async def handler(call) -> str | tuple[str, dict | None]``
-    (see ``engine.CommandCall``). Admin commands are DM-only and need a prefix.
+    (see ``engine.CommandCall``). Admin commands are DM-only and need a prefix;
+    ``prefix`` asks for one on any command. ``group`` names the command whose
+    switch this one shares.
     """
     if name in REGISTRY or name in _ALIASES:
         raise ValueError(f"bot command {name!r} registered twice")
@@ -75,7 +86,9 @@ def command(
             default_on=default_on,
             aliases=aliases,
             dm_only=admin,
-            needs_prefix=admin,
+            needs_prefix=admin or prefix,
+            group=group,
+            no_args=no_args,
             handler=fn,
         )
         for alias in aliases:
@@ -108,9 +121,21 @@ def resolve(word: str) -> str | None:
     return name if name in REGISTRY else None
 
 
+def switch(name: str) -> str:
+    """The settings key that turns ``name`` on: its group's, or its own."""
+    s = spec(name)
+    return s.group if s is not None and s.group else name
+
+
+def is_on(commands: dict[str, bool], name: str) -> bool:
+    """Is ``name`` switched on in ``commands`` (the settings' switches)?"""
+    return bool(commands.get(switch(name)))
+
+
 def defaults() -> dict[str, bool]:
+    """One switch per command, or per group (no key for a group's members)."""
     _loaded()
-    return {name: s.default_on for name, s in REGISTRY.items()}
+    return {name: s.default_on for name, s in REGISTRY.items() if s.group in (None, name)}
 
 
 def describe() -> list[dict]:
@@ -127,9 +152,33 @@ def describe() -> list[dict]:
             "aliases": list(s.aliases),
             "dm_only": s.dm_only,
             "needs_prefix": s.needs_prefix,
+            "group": s.group,
         }
         for s in REGISTRY.values()
     ]
+
+
+@dataclass
+class Staged:
+    """A change a handler worked out (a game's coins) but has not saved.
+
+    The engine saves it right before the reply's first part goes to the radio,
+    once every gate has passed, and undoes it if the radio then refuses that
+    part; a reply that is never sent never saves it. ``save`` may refuse with
+    a (decision, reason) of its own. ``release`` (the games lock, held since the
+    handler read the player) runs exactly once, after the reply is done.
+    """
+
+    save: Callable[[], Awaitable[tuple[str, str] | None]]
+    undo: Callable[[], Awaitable[None]]
+    release: Callable[[], None]
+    saved: bool = False
+    ended: bool = False
+
+    def end(self) -> None:
+        if not self.ended:
+            self.ended = True
+            self.release()
 
 
 @dataclass
@@ -155,6 +204,8 @@ class CommandCall:
     # prefix, the part mark the splitter keeps and the "@[sender] " mention of
     # a channel reply.
     room: int = 121
+    # Set by a handler whose change waits for the reply to go out (games).
+    staged: Staged | None = None
 
     def one_message(self, budget: int) -> int:
         """``budget``, made smaller if needed so the reply stays one message."""

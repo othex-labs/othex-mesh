@@ -165,6 +165,19 @@ class TestAdminCommands:
         await eng.process(dm("!stats", key=BOB, sender="Bob"))
         assert sent[-1][1].startswith("bot: today: 2 heard, 1 answered")
         assert blen(sent[-1][1]) <= registry.spec("stats").budget
+        # The count is every public command on, the games group by its switch.
+        cmds = int(text.split(" cmds")[0].rsplit(" ", 1)[1])
+        eng.settings = eng.settings.model_copy(
+            update={"commands": {**eng.settings.commands, "games": True}}
+        )
+        clock.t += 100
+        await eng.process(dm("!status", key=BOB, sender="Bob"))
+        games = [
+            n
+            for n, c in registry.REGISTRY.items()
+            if registry.switch(n) == "games" and c.who == "all"
+        ]
+        assert sent[-1][1].endswith(f"| {cmds + len(games)} cmds") and len(games) == 10
 
     async def test_off_pauses_and_on_resumes_without_touching_master(self, bot_db):
         eng, clock, sent = make_engine(admin_settings())
@@ -898,6 +911,19 @@ class TestReviewFixes:
             assert text.startswith("Othex bot: ")
             assert parse_command(text, is_dm=False) is None
             assert parse_command(text, is_dm=True) is None
+
+    async def test_help_with_a_long_intro_stays_one_message(self):
+        from app.othex.bot.commands import reply_help
+        from app.othex.bot.split import blen
+
+        s = on_settings(onboarding={"text": "Hi, I'm the lighthouse bot, running a small model."})
+        full = reply_help(s)
+        assert "lighthouse" in full
+        short = reply_help(s, room=blen(full) - 1)
+        assert "lighthouse" not in short and short.startswith("Othex bot: ping")
+        assert blen(short) < blen(full)
+        tiny = reply_help(s, room=30)
+        assert blen(tiny) <= 30 or tiny.count(",") == 0
 
     async def test_draft_limits_never_raise_the_real_llm_cap(self, bot_db, monkeypatch):
         from app.othex.bot.llm import LlmResult

@@ -1,6 +1,6 @@
 [project]
 name = "othex-mesh"
-version = "1.1.3"
+version = "1.1.4"
 description = "Othex Mesh: an all-in-one MeshCore command center"
 readme = "README.md"
 requires-python = ">=3.11"

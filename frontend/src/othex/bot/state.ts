@@ -1,4 +1,4 @@
-import type { BotSettings, BotStatus } from './api';
+import type { BotSettings, BotStatus, CommandInfo } from './api';
 import type { Tone } from '../ui';
 
 /**
@@ -228,10 +228,19 @@ export function botChecklist(s: BotSettings, st: BotStatus, now?: number): Check
   return { state, tone, title, headline, items, blocking };
 }
 
+/**
+ * How many commands are on: every registry entry whose switch (its group's,
+ * for the games) is on. Without the registry yet, the switches that are on.
+ */
+export function commandsOn(s: BotSettings, registry: CommandInfo[] = []): number {
+  if (!registry.length) return Object.values(s.commands).filter(Boolean).length;
+  return registry.filter((c) => s.commands[c.group ?? c.name]).length;
+}
+
 /** One line about the saved settings (separate from what happens right now). */
-export function savedSummary(s: BotSettings): string {
+export function savedSummary(s: BotSettings, registry: CommandInfo[] = []): string {
   const chans = enabledChannels(s).length;
-  const cmds = Object.values(s.commands).filter(Boolean).length;
+  const cmds = commandsOn(s, registry);
   return [
     `master ${s.enabled ? 'on' : 'off'}`,
     `${chans} channel${chans === 1 ? '' : 's'}`,

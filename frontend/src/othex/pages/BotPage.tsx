@@ -56,6 +56,7 @@ import {
   quietSummary,
   rebaseDraft,
   rebaseEdit,
+  commandsOn,
   savedSummary,
   utf8Bytes,
   withPath,
@@ -762,7 +763,7 @@ export default function BotPage() {
   const statsFor = (name: string) => commands?.commands.find((c) => c.name === name)?.today;
   const offRadio = new Set(status.channels_off_radio ?? []);
   const enabledChannels = Object.values(saved.channels).filter((r) => r.enabled).length;
-  const commandsOn = Object.values(saved.commands).filter(Boolean).length;
+  const cmdsOn = commandsOn(saved, registry);
   const askOn = Boolean(saved.commands.ask);
   const keyFound = status.key_file.status === 'found';
   const now = status.now ?? Date.now() / 1000;
@@ -816,7 +817,7 @@ export default function BotPage() {
       'rules',
       `${enabledChannels} channel${enabledChannels === 1 ? '' : 's'} · DM ${
         saved.dm_enabled ? (saved.dm_open ? 'anyone' : 'allow-list') : 'off'
-      } · ${commandsOn} commands on`
+      } · ${cmdsOn} command${cmdsOn === 1 ? '' : 's'} on`
     ),
     access: `${saved.dm_allow.length} allowed · ${saved.admins.length} admin${
       saved.admins.length === 1 ? '' : 's'
@@ -857,13 +858,17 @@ export default function BotPage() {
       st && (st.heard || st.answered || st.skipped)
         ? ` Today: ${st.answered} answered, ${st.skipped} skipped${st.failed ? `, ${st.failed} failed` : ''}.`
         : '';
+    // A game has no switch of its own: the games switch turns the set on and off.
+    const sw = c.group ?? c.name;
+    const member = sw !== c.name ? ` Turned on and off with !${sw}.` : '';
     return (
       <SwitchRow
         key={c.name}
         name={c.who === 'admin' ? `!${c.usage.replace(/^!/, '')}` : c.usage}
-        hint={`${c.help}${c.aliases.length ? ` Also: ${c.aliases.join(', ')}.` : ''}${stats}`}
-        checked={Boolean(draft.commands[c.name])}
-        onCheckedChange={(v) => void autosave('rules', { commands: { [c.name]: v } })}
+        hint={`${c.help}${c.aliases.length ? ` Also: ${c.aliases.join(', ')}.` : ''}${member}${stats}`}
+        checked={Boolean(draft.commands[sw])}
+        disabled={Boolean(member)}
+        onCheckedChange={(v) => void autosave('rules', { commands: { [sw]: v } })}
       />
     );
   };
@@ -1006,7 +1011,7 @@ export default function BotPage() {
               onCheckedChange={(next) => (next ? setConfirmOn(true) : void setMaster(false))}
             />
             <p className="text-xs text-muted-foreground" data-testid="bot-saved-summary">
-              Saved settings: {savedSummary(saved)}
+              Saved settings: {savedSummary(saved, registry)}
               {notes.master ? ' · Saved' : ''}
             </p>
             {message ? (
@@ -1085,7 +1090,7 @@ export default function BotPage() {
               )}
 
               <SubHead>Commands for everyone</SubHead>
-              {registry.filter((c) => c.who !== 'admin').map(commandRow)}
+              {registry.filter((c) => c.who !== 'admin' && !c.group).map(commandRow)}
               <FieldRow label="Weather units" htmlFor="bot-units" layout="inline">
                 <select
                   id="bot-units"
@@ -1101,6 +1106,19 @@ export default function BotPage() {
                   <option value="metric">°C, km/h</option>
                 </select>
               </FieldRow>
+
+              {registry.some((c) => c.group) ? (
+                <>
+                  <SubHead>Games</SubHead>
+                  <p className="pb-1 text-xs text-muted-foreground">
+                    Play-money games, off until you turn them on. One switch covers them all. Every
+                    game command starts with ! (for example !bj 50), so ordinary chat never starts
+                    one. Coins are kept per person; a game left for 15 minutes ends and its bet
+                    comes back. The bot never sends anything unless someone plays.
+                  </p>
+                  {registry.filter((c) => c.who !== 'admin' && c.group).map(commandRow)}
+                </>
+              ) : null}
 
               <SubHead>Admin commands</SubHead>
               <p className="pb-1 text-xs text-muted-foreground">

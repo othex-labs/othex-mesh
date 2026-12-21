@@ -180,12 +180,13 @@ class TestGeneratedRepliesRoundTrip:
         out = await eng.process(chan("help"))
         assert out.decision == policy.REPLIED
         texts = [t for _, t in sent]
-        # the long list in marked parts, then the two ask messages of their own
+        # an intro too long for one message is left out of the list, then
+        # the two ask messages of their own
         listing, ask = texts[:-2], texts[-2:]
-        assert len(listing) > 1
-        assert listing[0].startswith("@[Ada] bot: Othex bot: ")
-        for i, t in enumerate(listing[1:], 2):
-            assert t.startswith(f"({i}/{len(listing)}) help")
+        assert listing == [
+            "@[Ada] bot: Othex bot: ping, test, path, help, weather <place>,"
+            " ask <question>, nodes, repeaters, whois <name>"
+        ]
         assert ask[0].startswith("@[Ada] bot: ask <anything>: ")
         assert ask[1].startswith("@[Ada] bot: ask keywords: tide ")
         for t in texts:
@@ -706,10 +707,8 @@ class TestReplyLabel:
         await eng.process(chan("help"))
         texts = [t for _, t in sent]
         listing = texts[:-2]
-        assert len(listing) > 1 and listing[0].startswith("@[Ada] bot: Acme Two: help")
+        assert len(listing) == 1 and listing[0].startswith("@[Ada] bot: Acme Two: ping")
         labels = reply_labels(eng.settings)
-        for i, t in enumerate(listing[1:], 2):
-            assert t.startswith(f"({i}/{len(listing)}) ")
         assert all(t.startswith("@[Ada] bot: ask ") for t in texts[-2:])
         for t in texts:
             assert parse_command(t, labels=labels, names=labels) is None
@@ -811,8 +810,7 @@ class TestSenderMention:
         await eng.process(chan("help"))
         texts = [t for _, t in sent]
         listing, ask = texts[:-2], texts[-2:]
-        assert len(listing) > 1 and listing[0].startswith("@[Ada] ")
-        assert not any("@[Ada]" in t for t in listing[1:])
+        assert len(listing) == 1 and listing[0].startswith("@[Ada] ")
         # each further message of the help is its own radio message, mentioned
         assert all(t.startswith("@[Ada] bot: ask ") for t in ask)
         for t in texts:
@@ -1021,12 +1019,11 @@ class TestStrictHelp:
         await eng.process(chan("help ask"))
         await eng.process(chan("help wx"))
         texts = [t for _, t in sent]
-        assert texts[0] == (
-            "@[Ada] bot: ask <anything>: answers from what it knows, or searches the web, "
-            "in 135 chars or less"
+        assert texts[0].startswith(
+            "@[Ada] bot: ask <anything>: answers from what it knows or the web, "
+            "135 chars or less | keywords: tide sun uv air quake"
         )
-        assert texts[1].startswith("@[Ada] bot: ask keywords: tide sun uv air quake")
-        assert texts[2:] == ["@[Ada] bot: acme-bot: weather <place> - current weather for a place"]
+        assert texts[1:] == ["@[Ada] bot: acme-bot: weather <place> - current weather for a place"]
         for _, t in sent:
             never_a_command(t)
 

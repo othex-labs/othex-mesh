@@ -58,6 +58,13 @@ CREATE TABLE IF NOT EXISTS othex_bot_seen (
     sender_key TEXT PRIMARY KEY,
     first_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS othex_bot_players (
+    player TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    coins INTEGER NOT NULL,
+    data TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
 """
 
 # The activity log keeps at most this many rows and this many days.
@@ -423,3 +430,83 @@ async def was_seen(sender_key: str) -> bool:
             "SELECT 1 FROM othex_bot_seen WHERE sender_key = ?", (sender_key.lower(),)
         ) as cur:
             return await cur.fetchone() is not None
+
+
+# ---------------------------------------------------------------- game players
+# One row per player ("key:<hex>" for a DM sender, "ch:<lower name>" for a
+# channel sender, see games.player_id): the name last used, the coins, and
+# cooldowns and games in play (JSON).
+PlayerRow = tuple[str, str, int, dict]
+_COLS = "SELECT player, name, coins, data FROM othex_bot_players"
+
+
+def _player_row(r) -> PlayerRow:
+    try:
+        data = json.loads(r[3])
+    except ValueError:
+        data = {}
+    return (r[0], r[1], int(r[2]), data if isinstance(data, dict) else {})
+
+
+async def _player_rows(sql: str, params: tuple = ()) -> list[PlayerRow]:
+    async with _db().tx() as conn:
+        await _ensure(conn)
+        async with conn.execute(sql, params) as cur:
+            rows = await cur.fetchall()
+    return [_player_row(r) for r in rows]
+
+
+async def player_get(player: str) -> PlayerRow | None:
+    rows = await _player_rows(f"{_COLS} WHERE player = ?", (player,))
+    return rows[0] if rows else None
+
+
+async def player_put(player: str, name: str, coins: int, data: dict, at: int) -> None:
+    async with _db().tx() as conn:
+        await _ensure(conn)
+        async with conn.execute(
+            """
+            INSERT INTO othex_bot_players (player, name, coins, data, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(player) DO UPDATE SET name = excluded.name, coins = excluded.coins,
+                data = excluded.data, updated_at = excluded.updated_at
+            """,
+            (player, name, coins, json.dumps(data), at),
+        ):
+            pass
+
+
+async def player_delete(player: str) -> None:
+    async with _db().tx() as conn:
+        await _ensure(conn)
+        async with conn.execute("DELETE FROM othex_bot_players WHERE player = ?", (player,)):
+            pass
+
+
+async def players_top(limit: int = 5) -> list[PlayerRow]:
+    """The ``limit`` biggest balances, plus everyone with a bet in play (an
+    expired bet comes back, so it may lift them into the top)."""
+    return await _player_rows(
+        f"{_COLS} WHERE player IN "
+        "(SELECT player FROM othex_bot_players ORDER BY coins DESC LIMIT ?) "
+        """OR data LIKE '%"bet"%'""",
+        (limit,),
+    )
+
+
+async def players_find(who: str) -> list[PlayerRow]:
+    """Players with this name (any case), this id ("ch:ada"), or whose key
+    starts with ``who`` (8 or more hex characters). Searches every player."""
+    who = " ".join(who.split()).lower()
+    key = who if len(who) >= 8 and all(c in "0123456789abcdef" for c in who) else ""
+    async with _db().tx() as conn:
+        await _ensure(conn)
+        async with conn.execute("SELECT player, name FROM othex_bot_players") as cur:
+            rows = await cur.fetchall()
+    ids = [
+        r[0]
+        for r in rows
+        if r[1].lower() == who or r[0] == who or (key and r[0].startswith("key:" + key))
+    ]
+    rows = [await player_get(pid) for pid in ids[:10]]
+    return [r for r in rows if r is not None]

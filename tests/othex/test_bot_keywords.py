@@ -1289,18 +1289,24 @@ class TestHelp:
         )
         fits_one_message(texts, "Acme Base")
 
-    async def test_help_ask_is_the_two_ask_messages(self):
+    async def test_help_ask_is_one_message(self):
         eng, sent = engine()
         await eng.process(chan("help ask"))
         texts = [t for _, t in sent]
-        assert len(texts) == 2
-        assert texts[0].startswith("@[Ada] bot: ask <anything>: ")
-        assert texts[1].startswith("@[Ada] bot: ask keywords: ")
+        assert texts == [
+            "@[Ada] bot: ask <anything>: answers from what it knows or the web, "
+            "135 chars or less | keywords: tide sun uv air quake storms kp solar launch iss"
+        ]
+        assert len(texts[0].split("bot: ", 1)[1]) <= 135
 
     async def test_the_configured_answer_length_is_said(self):
         eng, sent = engine(llm={"answer_max_chars": 120})
         await eng.process(dm("help ask"))
-        assert sent[0][1] == (
+        assert sent[0][1].startswith(
+            "bot: ask <anything>: answers from what it knows or the web, 120 chars or less | "
+        )
+        await eng.process(dm("help"))
+        assert sent[2][1] == (
             "bot: ask <anything>: answers from what it knows, or searches the web, "
             "in 120 chars or less"
         )
@@ -1311,8 +1317,9 @@ class TestHelp:
         eng.radio_name = lambda: long_name
         await eng.process(chan("help ask", sender="Bartholomew-Longname"))
         texts = [t for _, t in sent]
-        assert len(texts) == 2
-        assert " tide " in texts[1]
+        assert len(texts) == 1
+        assert texts[0].startswith("@[Bartholomew-Longname] bot: ask <anything>: ")
+        assert " | keywords: tide " in texts[0]
         fits_one_message(texts, long_name)
         eng, sent = engine()
         eng.radio_name = lambda: None  # not known yet: room for the longest name

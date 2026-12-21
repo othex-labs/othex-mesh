@@ -122,9 +122,16 @@ More screenshots, at phone and desktop size, are in [docs/screens](docs/screens)
 Turn it on, pick its channels, and anyone on the mesh can type to it. Every answer fits one radio message (135 characters by default), with no apologies or refusals.
 
 - `ping`, `test`, `path`: hops, signal and route. `test` puts it all in one line: hops, rough distance, SNR, RSSI and the repeaters on the way.
-- `help`: the command list. With `ask` turned on it sends three messages: the commands, how `ask` works, and the ask keywords. `help ask` sends just the last two; `help <command>` gives that command's usage.
+- `help`: the command list. With `ask` turned on it sends three messages: the commands, how `ask` works, and the ask keywords. `help ask` sends just the last two; `help <command>` gives that command's usage. With the games on, one more message lists them (`help games` sends just that one).
 - `weather <place>`: current weather, a city or a US ZIP code.
 - `nodes`, `repeaters`, `whois <name>`: from the app's own node table.
+- Games, off until you turn them on (one switch on the Bot page). Play money only, every reply one radio message, and every game command starts with `!` so ordinary chat never starts one:
+  - `!bj <bet>`: blackjack, then `!bj hit`, `stand` or `double`. Dealer stands on 17, blackjack pays 3:2.
+  - `!mines <bet> [1-5]`: minefield on a 4x4 grid, `!mines <cell>` digs, `!mines cash` cashes out.
+  - `!roulette <bet> <red|black|odd|even|low|high|0-36>`: a European wheel.
+  - `!rr <bet> <1-5>`: Russian roulette, more bullets pay more.
+  - `!ttt`: tic-tac-toe against the bot, `!ttt <1-9>` moves.
+  - `!work` and `!crime` (every 30 minutes), `!bal`, `!top` and `!games`. Admins can `!coins give`, `take` or `reset`.
 - `ask <anything>`: answers from what it knows, or searches the web and answers in 135 characters. Every form works: `ask x`, `ask: x`, `!ask x`, `@[Bot] ask x`, `hey bot ask x`.
 
 Ask keywords are one quick lookup each, with no AI call:

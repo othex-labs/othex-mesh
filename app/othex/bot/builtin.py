@@ -14,6 +14,7 @@ from app.othex.bot.commands import (
     fit_fixed,
     path_info,
     reply_ask_about,
+    reply_ask_help,
     reply_ask_keywords,
     reply_help,
     reply_help_for,
@@ -26,6 +27,7 @@ from app.othex.bot.registry import CommandCall, command
 from app.othex.bot.split import ELLIPSIS, _safe_cut, blen
 
 INFO_BUDGET = 120  # fits one message even behind a 31-byte channel name prefix
+HELP_MAX = 135  # characters in each help message (and never more than its room)
 ADMIN_BUDGET = 150  # admin replies go by DM only (no name prefix)
 MUTE_MAX_MINUTES = 1440
 
@@ -102,21 +104,29 @@ async def _path(call: CommandCall) -> str:
 @command("help", help="Lists the commands that are on.", budget=320, aliases=("?",))
 async def _help(call: CommandCall) -> str | list[str]:
     # A bare "help" is the command list, then (with ask on) what ask does and
-    # its keywords, each in its own radio message; "help ask" is those two.
-    # A first-contact welcome stays the one list message.
+    # its keywords, then (with games on) the games, each in its own radio
+    # message of at most 135 characters; "help ask" and "help games" are one
+    # message each. A first-contact welcome stays the one list message.
+    from app.othex.bot.games import games_line
+
     s = call.settings
+    room = call.one_message(HELP_MAX)
     ask_on = bool(s.commands.get("ask"))
-    about = [reply_ask_about(s, call.room), reply_ask_keywords(call.room)]
+    games_on = registry.is_on(s.commands, "games")
     if call.cmd.arg:
         if call.cmd.arg == "ask" and ask_on:
-            return about
-        one = reply_help_for(s, call.cmd.arg, admin=call.admin)
+            return reply_ask_help(s, room)
+        if call.cmd.arg == "games" and games_on:
+            return games_line(room)
+        one = reply_help_for(s, call.cmd.arg, admin=call.admin, room=room)
         if one is not None:
-            return fit(one, call.one_message(160))
-    listing = reply_help(s, admin=call.admin)
-    if ask_on and not getattr(call.ctx, "greeting", False):
-        return [listing, *about]
-    return listing
+            return fit(one, room)
+    listing = reply_help(s, admin=call.admin, room=room)
+    if getattr(call.ctx, "greeting", False):
+        return listing
+    about = [reply_ask_about(s, room), reply_ask_keywords(room)] if ask_on else []
+    more = about + ([games_line(room)] if games_on else [])
+    return [listing, *more] if more else listing
 
 
 @command(
@@ -254,7 +264,11 @@ async def _status(call: CommandCall) -> str:
         bits.append(f"quiet {s.quiet.start}-{s.quiet.end}" + (" (now)" if now_quiet else ""))
     channels = sum(1 for r in s.channels.values() if r.enabled)
     bits.append(f"{channels} ch, DM {'on' if s.dm_enabled else 'off'}")
-    on = [n for n, spec in registry.REGISTRY.items() if spec.who == "all" and s.commands.get(n)]
+    on = [
+        n
+        for n, spec in registry.REGISTRY.items()
+        if spec.who == "all" and registry.is_on(s.commands, n)
+    ]
     bits.append(f"{len(on)} cmds")
     return fit(" | ".join(bits), ADMIN_BUDGET)
 
@@ -303,7 +317,7 @@ async def _set_pause(call: CommandCall, paused: bool, until: int) -> bool:
         nonlocal done
         if not (
             s.enabled
-            and s.commands.get(call.cmd.name)
+            and registry.is_on(s.commands, call.cmd.name)
             and policy.where_enabled(s, call.ctx)[0]
             and policy.is_admin(s, call.ctx)
         ):
@@ -379,3 +393,7 @@ async def _mute(call: CommandCall) -> str:
 
 def first_contact_text(settings) -> str:
     return reply_help(settings)
+
+
+# The games register after the built-ins (their order on the page and in help).
+from app.othex.bot import games as _games  # noqa: E402, F401

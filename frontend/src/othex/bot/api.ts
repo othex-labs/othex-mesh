@@ -82,6 +82,8 @@ export interface CommandInfo {
   aliases: string[];
   dm_only: boolean;
   needs_prefix: boolean;
+  /** The switch that turns this command on and off, when it is not its own (the games). */
+  group?: string | null;
 }
 
 export interface BotStatus {

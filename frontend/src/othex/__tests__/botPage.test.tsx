@@ -227,7 +227,8 @@ describe('BotPage', () => {
     expect(within(reasons).getByText('Master switch')).toBeInTheDocument();
     expect(container.querySelector('[data-check="master"]')).toHaveAttribute('data-ok', 'false');
     expect(screen.getByTestId('bot-saved-summary')).toHaveTextContent(
-      'Saved settings: master off · 0 channels · DM allow-list · 5 commands on'
+      // The registry here is ping and status: only ping is on.
+      'Saved settings: master off · 0 channels · DM allow-list · 1 command on'
     );
     // Summary tiles
     expect(container).toHaveTextContent('Answered today3');
@@ -302,6 +303,56 @@ describe('BotPage', () => {
     // Admin commands are listed apart, typed with !
     expect(screen.getByText('Admin commands')).toBeInTheDocument();
     expect(screen.getByRole('switch', { name: '!status' })).toBeInTheDocument();
+  });
+
+  it('the games have one switch: each game row follows it and cannot be switched alone', async () => {
+    const game = (name: string, usage: string, who = 'all') => ({
+      name,
+      usage,
+      help: `${name} help.`,
+      who,
+      budget: 135,
+      default_on: false,
+      aliases: [],
+      dm_only: who === 'admin',
+      needs_prefix: true,
+      group: 'games',
+    });
+    const base = status().commands;
+    const registry = [
+      ...base,
+      game('games', '!games'),
+      game('bj', '!bj <bet>'),
+      game('coins', '!coins give|take|reset <name> [n]', 'admin'),
+    ];
+    handlers['GET settings'] = () => ({
+      json: { settings: settings(), status: status({ commands: registry }) },
+    });
+    handlers['PATCH settings'] = (body) => {
+      const commands = (strip(body).commands ?? {}) as Record<string, boolean>;
+      return {
+        json: {
+          settings: settings({ commands: { ...settings().commands, ...commands } }),
+          status: status({ commands: registry }),
+        },
+      };
+    };
+    await renderPage();
+    expect(screen.getByTestId('bot-saved-summary')).toHaveTextContent('1 command on');
+    jump('Rules');
+    expect(screen.getByText('Games')).toBeInTheDocument();
+    const bj = screen.getByRole('switch', { name: '!bj <bet>' });
+    const coins = screen.getByRole('switch', { name: '!coins give|take|reset <name> [n]' });
+    expect(bj).toBeDisabled();
+    expect(coins).toBeDisabled();
+    expect(bj).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getAllByText(/Turned on and off with !games\./)).toHaveLength(2);
+    fireEvent.click(screen.getByRole('switch', { name: '!games' }));
+    await waitFor(() => expect(patches().map(strip)).toEqual([{ commands: { games: true } }]));
+    await waitFor(() => expect(bj).toHaveAttribute('aria-checked', 'true'));
+    expect(coins).toHaveAttribute('aria-checked', 'true');
+    // The count is every command the games switch turned on.
+    expect(screen.getByTestId('bot-saved-summary')).toHaveTextContent('4 commands on');
   });
 
   it('puts a switch back when its save fails', async () => {
