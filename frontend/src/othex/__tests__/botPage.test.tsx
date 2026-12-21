@@ -406,15 +406,15 @@ describe('BotPage', () => {
     expect(body.llm.model).toBe('opencode-go/deepseek-v4.1-flash');
   });
 
-  it('Bot name in replies sits under the intro with a gray hint and saves with the rules', async () => {
+  it('Bot name sits under the intro with a gray hint and saves with the rules', async () => {
     await renderPage();
     jump('Rules');
-    const field = screen.getByLabelText('Bot name in replies') as HTMLInputElement;
+    const field = screen.getByLabelText('Bot name') as HTMLInputElement;
     expect(field.value).toBe('Othex bot');
     expect(field.maxLength).toBe(20);
     const intro = screen.getByLabelText('Intro before the command list');
     expect(intro.compareDocumentPosition(field) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    const hint = screen.getByText(/Starts help and usage replies/);
+    const hint = screen.getByText(/The name the bot gives when asked who it is/);
     expect(hint.className).toContain('text-muted-foreground');
     fireEvent.change(field, { target: { value: 'acme-bot' } });
     expect(patches()).toEqual([]);

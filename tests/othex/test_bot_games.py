@@ -734,10 +734,14 @@ class TestHelpAndQuiet:
         _, replies = await off.say("help games")
         assert not any(r.startswith("games: !bj") for r in replies)
 
+        _, replies = await off.say("help")
+        assert len(replies) == 1 and "!games" not in replies[0]
+
         on = Table()
         _, replies = await on.say("help")
-        assert replies[-1].startswith("games: !bj")
-        assert not any("!bj" in r for r in replies[:-1])  # not in the main list
+        # one message: the list, then a pointer to the games
+        assert len(replies) == 1 and " | !games | help <cmd> for more" in replies[0]
+        assert "!bj" not in replies[0]
         _, replies = await on.say("help games")
         assert len(replies) == 1 and replies[0].startswith("games: !bj")
         _, replies = await on.say("help bj")
@@ -747,9 +751,7 @@ class TestHelpAndQuiet:
         t = Table()
         room = t.eng._room(chan("x", EMOJI_NAME, ADA))
         _, replies = await t.say("help", EMOJI_NAME, ADA)
-        assert len(replies) >= 2
-        for r in replies:
-            assert blen(r) <= room
+        assert len(replies) == 1 and blen(replies[0]) <= room
 
     @pytest.mark.parametrize("private", [False, True])
     async def test_help_for_each_game_fits_135(self, bot_db, private):
@@ -765,13 +767,15 @@ class TestHelpAndQuiet:
     async def test_dm_help_with_a_long_intro_fits_135(self, bot_db):
         t = Table(onboarding={"text": "x" * 55})
         _, replies = await t.say("help", "Ada", ADA, private=True)
-        assert len(replies) >= 2
-        assert all(len(r) <= 135 for r in replies), [len(r) for r in replies]
+        assert len(replies) == 1 and len(replies[0]) <= 135, replies
 
     async def test_help_for_an_off_game_says_so_first(self, bot_db):
         t = Table(games_on=False)
         reply = await t.one("help mines")
-        assert reply.startswith("Othex bot: !mines <bet> [1-5] (off) - ")
+        assert reply == (
+            "!mines <bet> [1-5] (off) - minefield, 4x4 grid, 1-5 mines (default 3):"
+            " !mines <1-16> digs, !mines cash cashes out"
+        )
 
     async def test_no_sender_name_no_game(self, bot_db):
         """Review: an unresolved sender ("name [x]: text" not split) plays nothing."""

@@ -77,8 +77,8 @@ LOG_SIZE = 500
 # When the LLM fails. Never "ask: ...": that parses as the ask command (see
 # commands._ASK_COLON). Like every reply it goes out behind the "bot: " mark;
 # the first choice that fits in one radio message is used.
-ASK_BUSY = "{label}: busy, ask again in a minute"
-ASK_BUSY_SHORT = ("{label}: busy, try again soon", "busy, try again soon")
+ASK_BUSY = "busy, ask again in a minute"
+ASK_BUSY_SHORT = ("busy, try again soon",)
 ASK_BUDGET_SECONDS = 40.0
 # One-turn follow-up memory for "ask": the sender's previous question and
 # answer, kept in memory only, for this long.
@@ -958,8 +958,7 @@ class BotEngine:
 
     def _busy(self, s: BotSettings, ctx: Context) -> str:
         """The "busy" reply, shortened until it fits one radio message."""
-        choices = [ASK_BUSY.format(label=s.label)]
-        choices += [c.format(label=s.label) for c in ASK_BUSY_SHORT]
+        choices = [ASK_BUSY, *ASK_BUSY_SHORT]
         return fit_fixed(choices, self._room(ctx))
 
     @staticmethod

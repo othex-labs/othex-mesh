@@ -121,18 +121,25 @@ class TestHelp:
     async def test_help_lists_admin_commands_only_to_admins(self, bot_db):
         eng, _, sent = make_engine(admin_settings(dm_allow=[ADA, BOB]))
         await eng.process(dm("help", key=ADA))
-        assert "!status" not in sent[-1][1] and "whois <name>" in sent[-1][1]
+        assert sent[-1][1] == (
+            "bot: ping, test, path, weather, nodes, repeaters, whois | help <cmd> for more"
+        )
         eng.rate = policy.RateState()
         eng._reply_tx_global = None
         await eng.process(dm("help", key=BOB, sender="Bob"))
-        assert "!status" in sent[-1][1]
+        assert sent[-1][1] == (
+            "bot: ping, test, path, weather, nodes, repeaters, whois,"
+            " !status, !stats, !off, !on, !mute | help <cmd> for more"
+        )
 
     async def test_onboarding_text_comes_first(self, bot_db):
-        s = on_settings(onboarding={"text": "Hi, I am the Acme Outdoor club bot."})
+        s = on_settings(onboarding={"text": "Hi from Acme."})
         eng, _, sent = make_engine(s)
         await eng.process(chan("help"))
-        assert sent[0][1].startswith(
-            "@[Ada] bot: Othex bot: Hi, I am the Acme Outdoor club bot. Try: ping"
+        assert len(sent) == 1
+        assert sent[0][1] == (
+            "@[Ada] bot: Hi from Acme. Try: ping, test, path, weather, nodes, repeaters, whois"
+            " | help <cmd> for more"
         )
 
     def test_onboarding_text_is_short(self):
@@ -608,7 +615,10 @@ class TestFirstContact:
         eng, clock, sent = make_engine(s)
         out = await eng.process(dm("hello there"))
         assert out.decision == policy.REPLIED and out.note == "first contact"
-        assert sent[0][1].startswith("bot: Othex bot: Welcome to the Acme mesh. Try: ping")
+        assert sent[0][1] == (
+            "bot: Welcome to the Acme mesh. Try: ping, test, path, help, weather <place>,"
+            " nodes, repeaters, whois <name>"
+        )
         clock.t += 1000
         assert await eng.process(dm("are you a bot?")) is None
         fresh, _, sent2 = make_engine(s)  # remembered across restarts
@@ -904,13 +914,34 @@ class TestReviewFixes:
         await asyncio.gather(eng.process(dm("hello")), eng.process(dm("anyone there?")))
         assert len(sent) == 1 and not eng._greeting
 
-    async def test_custom_intro_cannot_start_a_bot_loop(self):
+    async def test_custom_intro_cannot_start_a_bot_loop(self, bot_db):
+        # The help text itself has no label any more ("ping me anytime Try: ..."
+        # would parse as ping); what keeps two bots from answering each other is
+        # the "bot: " mark every sent part starts with.
+        listing = "Try: ping, test, path, weather, nodes, repeaters, whois | help <cmd> for more"
         for intro in ("Help is available here.", "ping me anytime", "test me"):
-            s = on_settings(onboarding={"text": intro})
-            text = builtin_help(s)
-            assert text.startswith("Othex bot: ")
-            assert parse_command(text, is_dm=False) is None
-            assert parse_command(text, is_dm=True) is None
+            s = on_settings(onboarding={"text": intro}, dm_allow=[ADA, BOB])
+            assert builtin_help(s).startswith(intro + " Try: ")
+            eng, _, sent = make_engine(s)
+            await eng.process(chan("help"))
+            await eng.process(dm("help", key=BOB, sender="Bob"))
+            texts = [t for _, t in sent]
+            assert texts == [f"@[Ada] bot: {intro} {listing}", f"bot: {intro} {listing}"]
+            # a second bot with the same commands on hears them: no reply
+            other, _, sent2 = make_engine(
+                on_settings(onboarding={"text": intro, "first_contact": True}, dm_open=True)
+            )
+            for text in texts:
+                assert parse_command(text, is_dm=False) is None, text
+                assert parse_command(text, is_dm=True) is None, text
+                assert other.command_for(chan(text)) is None, text
+                assert await other.process(chan(text, sender="Base")) is None, text
+                assert await other.process(dm(text, sender="Base")) is None, text
+                other.on_message(
+                    {"type": "CHAN", "conversation_key": CHAN, "text": f"Base: {text}"}
+                )
+                other.on_message({"type": "PRIV", "conversation_key": ADA, "text": text})
+            assert other._tasks == set() and sent2 == []
 
     async def test_help_with_a_long_intro_stays_one_message(self):
         from app.othex.bot.commands import reply_help
@@ -920,10 +951,36 @@ class TestReviewFixes:
         full = reply_help(s)
         assert "lighthouse" in full
         short = reply_help(s, room=blen(full) - 1)
-        assert "lighthouse" not in short and short.startswith("Othex bot: ping")
+        assert short == "ping, test, path, help, weather <place>, nodes, repeaters, whois <name>"
         assert blen(short) < blen(full)
         tiny = reply_help(s, room=30)
         assert blen(tiny) <= 30 or tiny.count(",") == 0
+
+    async def test_help_with_no_commands_on_stays_one_message(self):
+        from app.othex.bot.commands import HELP_MORE, reply_help
+
+        off = dict.fromkeys(COMMANDS, False)
+        long_intro = "Hi from the Acme Outdoor mesh. " * 4
+        only_help = on_settings(commands={**off, "help": True}, onboarding={"text": long_intro})
+        games = ("!games", HELP_MORE)
+        assert reply_help(only_help, room=100, more=games) == "!games"
+        assert reply_help(only_help, room=100, more=(HELP_MORE,)) == "no commands on"
+        short = on_settings(commands={**off, "help": True}, onboarding={"text": "Hi."})
+        assert reply_help(short, room=100, more=games) == "Hi. | !games"
+        bare = on_settings(commands={**off, "help": True})
+        assert reply_help(bare, room=100, more=games) == "!games"
+        assert reply_help(bare, room=100, more=(HELP_MORE,)) == "no commands on"
+
+    async def test_a_long_path_stays_one_message(self):
+        from app.othex.bot.commands import PathInfo, reply_path
+
+        ids = [f"{i:02x}{i:02x}" for i in range(1, 13)]
+        info = PathInfo(hops=12, hop_ids=ids, snr=None)
+        assert reply_path(info) == "path: " + " > ".join(ids) + " (12 hops)"
+        short = reply_path(info, room=60)
+        assert blen(short) <= 60
+        assert short.startswith("path: 0101 > ") and short.endswith(" > 0c0c (12 hops)")
+        assert "..." in short
 
     async def test_draft_limits_never_raise_the_real_llm_cap(self, bot_db, monkeypatch):
         from app.othex.bot.llm import LlmResult

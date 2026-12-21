@@ -1275,18 +1275,14 @@ def fits_one_message(texts, name, *, channel=True):
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("bot_db")
 class TestHelp:
-    async def test_bare_help_is_the_list_then_ask_then_its_keywords(self):
+    async def test_bare_help_is_one_listing_with_a_pointer(self):
         eng, sent = engine()
         await eng.process(chan("help"))
         texts = [t for _, t in sent]
-        assert len(texts) >= 3
-        assert texts[-2] == (
-            "@[Ada] bot: ask <anything>: answers from what it knows, or searches the web, "
-            "in 135 chars or less"
-        )
-        assert texts[-1].startswith(
-            "@[Ada] bot: ask keywords: tide sun uv air quake storms kp solar launch iss"
-        )
+        assert texts == [
+            "@[Ada] bot: ping, test, path, weather, ask, nodes, repeaters, whois"
+            " | help <cmd> for more"
+        ]
         fits_one_message(texts, "Acme Base")
 
     async def test_help_ask_is_one_message(self):
@@ -1305,11 +1301,7 @@ class TestHelp:
         assert sent[0][1].startswith(
             "bot: ask <anything>: answers from what it knows or the web, 120 chars or less | "
         )
-        await eng.process(dm("help"))
-        assert sent[2][1] == (
-            "bot: ask <anything>: answers from what it knows, or searches the web, "
-            "in 120 chars or less"
-        )
+        assert len(sent) == 1
 
     async def test_a_long_name_trims_the_keywords_to_one_message(self):
         long_name = "Acme Outdoor Ridge Repeater 01"
@@ -1332,13 +1324,19 @@ class TestHelp:
             update={"commands": {**eng.settings.commands, "ask": False}}
         )
         await eng.process(chan("help"))
-        assert not any(" ask <anything>" in t or "ask keywords:" in t for _, t in sent)
+        assert sent[-1][1].endswith(
+            "bot: ping, test, path, weather, nodes, repeaters, whois | help <cmd> for more"
+        )
 
     async def test_first_contact_is_one_welcome(self):
         eng, sent = engine(onboarding={"text": "Welcome to the Acme mesh.", "first_contact": True})
         await eng.process(dm("hello there"))
         texts = [t for _, t in sent]
-        assert texts and texts[0].startswith("bot: Othex bot: Welcome to the Acme mesh.")
+        assert len(texts) == 1
+        assert texts == [
+            "bot: Welcome to the Acme mesh. Try: ping, test, path, help, weather <place>,"
+            " ask <question>, nodes, repeaters, whois <name>"
+        ]
         assert not any("ask keywords:" in t for t in texts)
 
 

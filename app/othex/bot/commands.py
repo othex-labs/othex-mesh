@@ -13,11 +13,13 @@ if TYPE_CHECKING:
     from app.othex.bot.config import BotSettings
 
 PREFIXES = ("!", "/")
-# The default "Bot name in replies" (settings.label). Every help reply starts
-# with "<label>: "; texts starting with the label, any earlier label or
-# "Othex bot:" (the 1.1 help prefix) are never commands.
+# The default "Bot name" (settings.label). Replies carry only the
+# "bot: " mark since 1.1.5; texts starting with the label, a kept old label
+# or "Othex bot:" (help replies up to 1.1.4) are still never commands.
 DEFAULT_LABEL = "Othex bot"
 HELP_PREFIX = DEFAULT_LABEL + ": "
+# The last pointer in a bare "help" reply.
+HELP_MORE = "help <cmd> for more"
 # No ":" here: "weather: no place called X" is a bot reply, not a command.
 # With ":" stripped, two bots on one channel answered each other forever.
 _TRAILING = ",.!?"
@@ -320,7 +322,7 @@ def parse_command(
     Admin commands only parse in a direct message and only with a ``!`` or
     ``/`` prefix, so channel chatter like "on my way" is never a command.
     ``labels`` are this bot's reply labels (texts starting "<label>:" are its
-    replies); ``names`` are what people call it in front of "ask".
+    replies, as help was up to 1.1.4); ``names`` are what people call it in front of "ask".
     """
     text = (text or "").strip()
     if not text or is_marked_reply(text, labels):
@@ -452,20 +454,31 @@ def reply_test(sender: str | None, info: PathInfo, away: str = "", room: int | N
     return text
 
 
-def reply_path(info: PathInfo) -> str:
+def reply_path(info: PathInfo, room: int | None = None) -> str:
+    """ "path: a1 > b2 (2 hops)". With ``room`` (bytes) a long route loses
+    hops from the middle ("a1 > ... > f6"), keeping the ends and the count."""
+    from app.othex.bot.split import ELLIPSIS, blen
+
     if info.hops is None:
         return "path: unknown"
     if info.hops == 0:
         return "path: direct (0 hops)"
-    if info.hop_ids:
-        return f"path: {' > '.join(info.hop_ids)} ({_hops_text(info)})"
-    return f"path: {_hops_text(info)}"
+    if not info.hop_ids:
+        return f"path: {_hops_text(info)}"
+    ids = list(info.hop_ids)
+    text = f"path: {' > '.join(ids)} ({_hops_text(info)})"
+    while room is not None and blen(text) > room and len(ids) > 2:
+        del ids[len(ids) // 2]
+        half = len(ids) // 2
+        shown = [*ids[:half], ELLIPSIS, *ids[half:]]
+        text = f"path: {' > '.join(shown)} ({_hops_text(info)})"
+    return text
 
 
 def reply_help_for(
     s: BotSettings, name: str, *, admin: bool = False, room: int | None = None
 ) -> str | None:
-    """ "<label>: ask <question> - live web answer, 135 chars": one command's usage.
+    """ "ask <question> - live web answer, 135 chars": one command's usage.
 
     A command that is off says so before its description ("(off) - ..."), so
     trimming never hides it. With ``room`` (bytes) the description loses
@@ -483,7 +496,7 @@ def reply_help_for(
         what = spec.help.rstrip(".")
         what = what[:1].lower() + what[1:]
     off = "" if registry.is_on(s.commands, name) else " (off)"
-    head = f"{s.label}: {spec.usage}{off} - "
+    head = f"{spec.usage}{off} - "
     words = what.split()
     text = head + what
     while room is not None and len(words) > 1 and blen(text) > room:
@@ -492,16 +505,25 @@ def reply_help_for(
     return text
 
 
-def reply_help(s: BotSettings, *, admin: bool = False, room: int | None = None) -> str:
+def reply_help(
+    s: BotSettings,
+    *,
+    admin: bool = False,
+    room: int | None = None,
+    more: tuple[str, ...] = (),
+) -> str:
     """The help reply: the operator's short intro (if any), then the commands on.
 
-    Always starts with "<label>: " ("Othex bot: " by default), even with an
-    intro: the parser never takes that as a command, so two bots on one
-    channel cannot keep answering each other's help (an intro like "Help is
-    available" would parse as help).
-    Admin commands are listed only to admins, the games in a message of
-    their own (see games.games_line). With ``room`` (bytes) the reply stays
-    one radio message: a long intro is left out, then commands from the end.
+    No bot name in front: the "bot: " mark every sent part starts with
+    already tells other bots it is a reply, so an intro like "Help is
+    available" never parses as help once sent (this text alone, without
+    the mark, may).
+    Admin commands are listed only to admins; the games are one "!games"
+    pointer. ``more`` are pointers put after the list ("!games", "help <cmd>
+    for more"); with them the list is command names only, without "help"
+    itself. With ``room`` (bytes)
+    the reply stays one radio message: a long intro is left out, then
+    commands from the end, then the pointers.
     """
     from app.othex.bot.split import blen
 
@@ -510,22 +532,34 @@ def reply_help(s: BotSettings, *, admin: bool = False, room: int | None = None) 
         for name, spec in registry.REGISTRY.items()
         if s.commands.get(name) and (spec.who == "all" or admin) and not spec.group
     ]
+    if more:
+        # The short form: command names only, no label ("bot: " in front
+        # already marks it as a bot reply), "help" itself left out.
+        on = [u.split()[0] for u in on if u != "help"]
+    tail = "".join(f" | {m}" for m in more)
     intro = (s.onboarding.text or "").strip()
-    head = f"{s.label}: "
-    if not intro:
-        if not on:
-            return head + "no commands on"
-        while room is not None and len(on) > 1 and blen(head + ", ".join(on)) > room:
-            on.pop()
-        return head + ", ".join(on)
+    head = ""
     if not on:
-        return head + intro
-    text = f"{head}{intro} Try: " + ", ".join(on)
-    if room is None or blen(text) <= room:
-        return text
-    while len(on) > 1 and blen(head + ", ".join(on)) > room:
+        # Nothing to list: the intro and "!games" if they fit, never
+        # "help <cmd> for more" (there is nothing to ask about).
+        ptrs = " | ".join(m for m in more if m != HELP_MORE)
+        for text in (f"{intro} | {ptrs}" if intro and ptrs else intro, ptrs):
+            if text and (room is None or blen(text) <= room):
+                return text
+        return "no commands on"
+    if intro:
+        text = f"{head}{intro} Try: " + ", ".join(on) + tail
+        if room is None or blen(text) <= room:
+            return text
+
+    def text_of(cmds: list[str], t: str) -> str:
+        return head + ", ".join(cmds) + t
+
+    while room is not None and len(on) > 1 and blen(text_of(on, tail)) > room:
         on.pop()
-    return head + ", ".join(on)
+    if room is not None and blen(text_of(on, tail)) > room:
+        tail = ""
+    return text_of(on, tail)
 
 
 # The ask keywords listed by "help" and "help ask", most useful first. A long

@@ -122,7 +122,7 @@ More screenshots, at phone and desktop size, are in [docs/screens](docs/screens)
 Turn it on, pick its channels, and anyone on the mesh can type to it. Every answer fits one radio message (135 characters by default), with no apologies or refusals.
 
 - `ping`, `test`, `path`: hops, signal and route. `test` puts it all in one line: hops, rough distance, SNR, RSSI and the repeaters on the way.
-- `help`: the command list. With `ask` turned on it sends three messages: the commands, how `ask` works, and the ask keywords. `help ask` sends just the last two; `help <command>` gives that command's usage. With the games on, one more message lists them (`help games` sends just that one).
+- `help`: one message with the commands that are on, then `!games` (when the games are on) and `help <cmd> for more`. `help ask` explains `ask` and lists its keywords, `help games` lists the games, and `help <command>` gives that command's usage, each in one message.
 - `weather <place>`: current weather, a city or a US ZIP code.
 - `nodes`, `repeaters`, `whois <name>`: from the app's own node table.
 - Games, off until you turn them on (one switch on the Bot page). Play money only, every reply one radio message, and every game command starts with `!` so ordinary chat never starts one:

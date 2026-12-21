@@ -573,8 +573,8 @@ class TestOnePacket:
         await eng.process(chan("ask anything"))
         await eng.process(chan("ask"))
         assert [t for _, t in sent] == [
-            "@[Ada] bot: acme-bot: busy, ask again in a minute",
-            "@[Ada] bot: acme-bot: ask <question>, e.g. ask what is meshcore",
+            "@[Ada] bot: busy, ask again in a minute",
+            "@[Ada] bot: ask <question>, e.g. ask what is meshcore",
         ]
 
 

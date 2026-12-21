@@ -754,7 +754,7 @@ class TestEngineAsk:
         eng, sent = engine(label="acme-bot")  # the conftest network: refuses everything
         eng.llm = FailingLlm()
         await eng.process(chan("ask how long is the acme ridge trail"))
-        assert sent[-1][1] == "@[Ada] bot: acme-bot: busy, ask again in a minute"
+        assert sent[-1][1] == "@[Ada] bot: busy, ask again in a minute"
 
     async def test_slow_lookups_give_a_best_effort_answer(self):
         eng, sent = engine(label="acme-bot")

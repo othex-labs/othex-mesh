@@ -175,20 +175,15 @@ class TestGeneratedRepliesRoundTrip:
         assert reply.startswith("whois: Ada ")
         assert parse_command(reply) is None
 
-    async def test_long_help_continuations_are_marked(self, bot_db):
+    async def test_long_intro_help_is_one_listing(self, bot_db):
         eng, sent = engine(onboarding={"text": "help " * 27, "first_contact": False})
         out = await eng.process(chan("help"))
         assert out.decision == policy.REPLIED
         texts = [t for _, t in sent]
-        # an intro too long for one message is left out of the list, then
-        # the two ask messages of their own
-        listing, ask = texts[:-2], texts[-2:]
-        assert listing == [
-            "@[Ada] bot: Othex bot: ping, test, path, help, weather <place>,"
-            " ask <question>, nodes, repeaters, whois <name>"
+        # an intro too long for one message is left out: one listing only
+        assert texts == [
+            "@[Ada] bot: ping, test, path, weather, ask, nodes, repeaters, whois | help <cmd> for more"
         ]
-        assert ask[0].startswith("@[Ada] bot: ask <anything>: ")
-        assert ask[1].startswith("@[Ada] bot: ask keywords: tide ")
         for t in texts:
             never_a_command(t)
 
@@ -223,7 +218,10 @@ class TestBotShapedIntake:
         eng, sent = engine(onboarding={"text": "", "first_contact": True}, dm_open=True)
         eng.on_message({"type": "PRIV", "conversation_key": ADA, "text": "hello there"})
         await asyncio.gather(*list(eng._tasks))
-        assert len(sent) == 1 and sent[0][1].startswith("bot: Othex bot: ")
+        assert [t for _, t in sent] == [
+            "bot: ping, test, path, help, weather <place>, ask <question>, nodes, repeaters,"
+            " whois <name>"
+        ]
 
     async def test_our_marked_parts_heard_back_start_nothing(self, bot_db):
         eng, sent = engine(llm={"answer_max_chars": 400})
@@ -303,8 +301,8 @@ class TestAskRepliesNeverAskColon:
         await eng.process(chan("ask: anything", sender="Cy"))
         texts = [t for _, t in sent]
         assert texts == [
-            "@[Ada] bot: Othex bot: ask <question>, e.g. ask what is meshcore",
-            "@[Cy] bot: Othex bot: busy, ask again in a minute",
+            "@[Ada] bot: ask <question>, e.g. ask what is meshcore",
+            "@[Cy] bot: busy, ask again in a minute",
         ]
         for t in texts:
             never_a_command(t)
@@ -633,9 +631,7 @@ class TestAskFormsLive:
         eng, sent = self._engine(limits={**NO_GAPS, "llm_user_daily": 0, "llm_global_daily": 0})
         out = await eng.process(chan(text))
         assert out.decision == policy.REPLIED, out
-        assert [t for _, t in sent] == [
-            f"@[Ada] bot: {LABEL}: ask <question>, e.g. ask what is meshcore"
-        ]
+        assert [t for _, t in sent] == ["@[Ada] bot: ask <question>, e.g. ask what is meshcore"]
         assert eng.llm.calls == []
         assert await store.llm_calls_on(eng.day(eng.settings), store.GLOBAL) == 0
         never_a_command(sent[0][1])
@@ -700,26 +696,39 @@ class TestReplyLabel:
         assert saved.old_labels == ["Othex bot", "Acme Two"]
 
     @pytest.mark.asyncio
-    async def test_help_parts_carry_the_new_label(self, bot_db):
+    async def test_help_parts_carry_no_label(self, bot_db):
         eng, sent = engine(
             label="Acme Two", onboarding={"text": "help " * 27, "first_contact": False}
         )
         await eng.process(chan("help"))
+        await eng.process(chan("help ask", sender="Bob"))
         texts = [t for _, t in sent]
-        listing = texts[:-2]
-        assert len(listing) == 1 and listing[0].startswith("@[Ada] bot: Acme Two: ping")
+        assert (
+            len(texts) == 2
+            and texts[0]
+            == "@[Ada] bot: ping, test, path, weather, ask, nodes, repeaters, whois | help <cmd> for more"
+        )
         labels = reply_labels(eng.settings)
-        assert all(t.startswith("@[Ada] bot: ask ") for t in texts[-2:])
+        assert texts[1].startswith("@[Bob] bot: ask ")
+        assert not any(label in t for t in texts for label in labels)
         for t in texts:
             assert parse_command(t, labels=labels, names=labels) is None
             assert parse_command(t, is_dm=True, labels=labels, names=labels) is None
 
     @pytest.mark.asyncio
-    async def test_test_console_uses_the_draft_label(self, bot_db):
+    async def test_test_console_reply_carries_no_draft_label(self, bot_db):
         eng, _ = engine()
         draft = on_settings(label="Acme Two", commands={"help": True}, limits=NO_GAPS)
         res = await eng.dry_run(chan("help"), use_llm=False, settings=draft)
-        assert res["parts"][0]["text"].startswith("@[Ada] bot: Acme Two: ")
+        assert [p["text"] for p in res["parts"]] == [
+            "@[Ada] bot: ping, test, path, weather, nodes, repeaters, whois | help <cmd> for more"
+        ]
+        # the draft label is still the bot's name in the console ("<label> ask ...")
+        text = chan("Acme Two ask what is meshcore")
+        res = await eng.dry_run(text, use_llm=False, settings=draft)
+        assert res["command"] == "ask" and res["decision"] != policy.IGNORED
+        res = await eng.dry_run(text, use_llm=False)
+        assert res["decision"] == policy.IGNORED
 
     @pytest.mark.asyncio
     async def test_old_and_new_labels_are_both_ignored(self, bot_db):
@@ -800,19 +809,18 @@ class TestSenderMention:
         eng.llm = TalkativeLlm("MeshCore is a LoRa mesh.")
         for text in ("ping", "help", "nodes", "weather Springfield", "ask what is meshcore"):
             await eng.process(chan(text, sender="Cy"))
-        assert len(sent) == 7  # help is three messages: the list, ask, its keywords
+        assert len(sent) == 5  # one message each
         for _, t in sent:
             assert t.startswith("@[Cy] "), t
             never_a_command(t)
 
-    async def test_only_the_first_part_is_mentioned(self, bot_db):
+    async def test_help_is_one_mentioned_message(self, bot_db):
         eng, sent = engine(onboarding={"text": "help " * 27, "first_contact": False})
         await eng.process(chan("help"))
         texts = [t for _, t in sent]
-        listing, ask = texts[:-2], texts[-2:]
-        assert len(listing) == 1 and listing[0].startswith("@[Ada] ")
-        # each further message of the help is its own radio message, mentioned
-        assert all(t.startswith("@[Ada] bot: ask ") for t in ask)
+        assert texts == [
+            "@[Ada] bot: ping, test, path, weather, ask, nodes, repeaters, whois | help <cmd> for more"
+        ]
         for t in texts:
             assert blen(t) + blen("Acme Base: ") <= 160
 
@@ -965,14 +973,14 @@ class TestAskAboutAndFallback:
         assert "You are acme-bot, a MeshCore bot. Radio: Acme T1, firmware v1.2." in system
         assert "Your operator Ada says:" in system and "home-lab server" in system
 
-    async def test_a_failed_llm_says_busy_under_the_label(self, bot_db):
+    async def test_a_failed_llm_says_busy_with_no_label(self, bot_db):
         eng, sent = engine(label="acme-bot", dm_open=True)
         eng.llm = type("Down", (), {"ask": lambda self, q, **kw: _failed()})()
         await eng.process(chan("ask anything"))
         await eng.process(dm("ask anything", key=BOB, sender="Bob"))
         assert [t for _, t in sent] == [
-            "@[Ada] bot: acme-bot: busy, ask again in a minute",
-            "bot: acme-bot: busy, ask again in a minute",
+            "@[Ada] bot: busy, ask again in a minute",
+            "bot: busy, ask again in a minute",
         ]
         assert not any("no answer right now" in t for _, t in sent)
         for _, t in sent:
@@ -1023,7 +1031,7 @@ class TestStrictHelp:
             "@[Ada] bot: ask <anything>: answers from what it knows or the web, "
             "135 chars or less | keywords: tide sun uv air quake"
         )
-        assert texts[1:] == ["@[Ada] bot: acme-bot: weather <place> - current weather for a place"]
+        assert texts[1:] == ["@[Ada] bot: weather <place> - current weather for a place"]
         for _, t in sent:
             never_a_command(t)
 

@@ -587,7 +587,7 @@ class TestLlmClient:
         eng, _, sent = make_engine(s)
         out = await eng.process(chan("ask what is meshcore"))
         assert out.decision == policy.REPLIED
-        assert sent[0][1] == "@[Ada] bot: Othex bot: busy, ask again in a minute"
+        assert sent[0][1] == "@[Ada] bot: busy, ask again in a minute"
         assert out.llm["ok"] is False
         # no tokens were used, so the reserved call was given back
         day = eng.day(s)
@@ -913,7 +913,7 @@ class TestAtomicReservations:
         out = await eng.process(chan("ask why?"))
         assert (
             out.decision == policy.REPLIED
-            and sent[0][1] == "@[Ada] bot: Othex bot: busy, ask again in a minute"
+            and sent[0][1] == "@[Ada] bot: busy, ask again in a minute"
         )
         assert await store.llm_calls_on(eng.day(s), store.GLOBAL) == 0
         eng.llm = SlowLlm()
@@ -1284,6 +1284,11 @@ class TestNoBotLoops:
         "weather:",
         "path:",
         "Othex bot: ask <question>, e.g. ask what is meshcore",
+        # what 1.1.5+ sends: no label, the "bot: " mark only
+        "@[Ada] bot: busy, ask again in a minute",
+        "bot: ask <question>, e.g. ask what is meshcore",
+        "bot: ping, test, path, weather, ask | help <cmd> for more",
+        "bot: weather <place> - current weather for a place",
     ]
 
     @pytest.mark.parametrize("text", LOOP_TEXTS)
@@ -1832,7 +1837,7 @@ class TestLlmDeadlineAndShape:
         out = await eng.process(chan("ask why?"))
         assert (
             out.decision == policy.REPLIED
-            and sent[0][1] == "@[Ada] bot: Othex bot: busy, ask again in a minute"
+            and sent[0][1] == "@[Ada] bot: busy, ask again in a minute"
         )
         assert out.llm["error"] == "bad response"
         assert await store.llm_calls_on(eng.day(s), store.GLOBAL) == 0

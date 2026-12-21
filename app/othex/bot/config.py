@@ -187,7 +187,8 @@ OLD_LABELS_MAX = 10
 
 def _clean_label(value: str) -> str:
     """One line, 1-20 characters, no ":", not a command (or "!"/"/"/"@"/"(")
-    in front: help replies start with "<label>: " and must never parse."""
+    in front: texts starting "<label>: " are this bot's replies and must never
+    parse."""
     from app.othex.bot.commands import _ask_arg
 
     value = " ".join((value or "").split())
@@ -209,8 +210,9 @@ def _clean_label(value: str) -> str:
 
 class BotSettings(BaseModel):
     enabled: bool = False  # master switch; ships off
-    # "Bot name in replies": help starts "<label>: ". Earlier labels are kept
-    # (old_labels, set by the server) so replies under them stay ignored.
+    # "Bot name": how ask names itself, and texts starting "<label>: " are
+    # never commands. Earlier labels are kept (old_labels, set by the
+    # server) so replies under them stay ignored.
     label: str = Field(default="Othex bot", max_length=LABEL_MAX)
     old_labels: list[str] = Field(default_factory=list)
     dm_enabled: bool = True

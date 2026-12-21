@@ -11,11 +11,10 @@ from __future__ import annotations
 
 from app.othex.bot import registry
 from app.othex.bot.commands import (
+    HELP_MORE,
     fit_fixed,
     path_info,
-    reply_ask_about,
     reply_ask_help,
-    reply_ask_keywords,
     reply_help,
     reply_help_for,
     reply_path,
@@ -98,35 +97,33 @@ async def _test(call: CommandCall) -> str:
 
 @command("path", help="Shows the hops the message came through.", budget=320)
 async def _path(call: CommandCall) -> str:
-    return reply_path(path_info(call.ctx.paths))
+    room = call.one_message(320)
+    return fit(reply_path(path_info(call.ctx.paths), room), room)
 
 
 @command("help", help="Lists the commands that are on.", budget=320, aliases=("?",))
 async def _help(call: CommandCall) -> str | list[str]:
-    # A bare "help" is the command list, then (with ask on) what ask does and
-    # its keywords, then (with games on) the games, each in its own radio
-    # message of at most 135 characters; "help ask" and "help games" are one
-    # message each. A first-contact welcome stays the one list message.
+    # One radio message: the commands that are on, then "!games" (games on)
+    # and "help <cmd> for more". "help ask" (what ask does and its keywords),
+    # "help games" and "help <cmd>" are one message each.
     from app.othex.bot.games import games_line
 
     s = call.settings
     room = call.one_message(HELP_MAX)
-    ask_on = bool(s.commands.get("ask"))
     games_on = registry.is_on(s.commands, "games")
     if call.cmd.arg:
-        if call.cmd.arg == "ask" and ask_on:
+        if call.cmd.arg == "ask" and s.commands.get("ask"):
             return reply_ask_help(s, room)
         if call.cmd.arg == "games" and games_on:
             return games_line(room)
         one = reply_help_for(s, call.cmd.arg, admin=call.admin, room=room)
         if one is not None:
             return fit(one, room)
-    listing = reply_help(s, admin=call.admin, room=room)
     if getattr(call.ctx, "greeting", False):
-        return listing
-    about = [reply_ask_about(s, room), reply_ask_keywords(room)] if ask_on else []
-    more = about + ([games_line(room)] if games_on else [])
-    return [listing, *more] if more else listing
+        # A first-contact welcome: the operator's intro first, then the list.
+        return reply_help(s, admin=call.admin, room=room)
+    more = ("!games",) if games_on else ()
+    return reply_help(s, admin=call.admin, room=room, more=(*more, HELP_MORE))
 
 
 @command(
@@ -153,13 +150,11 @@ async def _weather(call: CommandCall) -> str:
 )
 async def _ask(call: CommandCall):
     if not call.cmd.arg:
-        # One part under the real byte budget: shorter wording, then no label
+        # One part under the real byte budget: the shorter wording if needed
         # (the "bot: " mark in front makes it a reply either way).
-        label = call.settings.label
         return fit_fixed(
             [
-                f"{label}: ask <question>, e.g. ask what is meshcore",
-                f"{label}: ask <question>",
+                "ask <question>, e.g. ask what is meshcore",
                 "ask <question>",
             ],
             call.room,

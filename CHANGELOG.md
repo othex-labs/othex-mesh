@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.5] - 2026-12-20
+
+- `help` is one message: the commands, then `!games` and `help <cmd> for more`. `help ask` explains ask and its keywords, `help games` lists the games.
+- A first-contact welcome still shows the intro (when it fits one message) and the commands.
+- Replies no longer start with the bot name: the `bot:` mark in front is enough.
+- `path` stays one radio message: a long route leaves out hops from the middle.
+
 ## [1.1.4] - 2026-12-20
 
 - Bot games, off until you turn them on (one switch): blackjack, minefield, roulette, Russian roulette and tic-tac-toe for play coins, plus `!work`, `!crime`, `!bal` and `!top`.

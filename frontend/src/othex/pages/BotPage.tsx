@@ -1148,8 +1148,8 @@ export default function BotPage() {
                 />
               </FieldRow>
               <FieldRow
-                label="Bot name in replies"
-                hint="Starts help and usage replies, for example othex-bot: ask <question>. Up to 20 characters, no colon. Replies under an old name are still ignored."
+                label="Bot name"
+                hint="The name the bot gives when asked who it is. Replies start with just bot: so other bots know them. Up to 20 characters, no colon. Texts starting with this or an old name are never taken as commands."
                 htmlFor="bot-label"
               >
                 <input
