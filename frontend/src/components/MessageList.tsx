@@ -45,14 +45,14 @@ import {
   clockTime,
   dayLabel,
   isNewDay,
-  offersResend,
   receivedLabel,
   sentLabel,
   startsGroup,
 } from '../othex/chat/messageMeta'; // Othex: plain-word delivery, days and groups
 import { useResendTick } from '../othex/chat/useResendTick'; // Othex: when to offer Resend
 import { HOP_PILL_CLASS } from '../othex/HopChain'; // Othex: shared hop pill
-import { DeliveryChip, ResendChip } from '../othex/chat/DeliveryChip'; // Othex
+import { OwnDelivery } from '../othex/chat/DeliveryChip'; // Othex
+import { peekMeshHeard } from '../othex/chat/meshHeard'; // Othex 1.1.7: "mesh 33"
 
 interface MessageListProps {
   messages: Message[];
@@ -1526,20 +1526,23 @@ export function MessageList({
                           />
                         </>
                       )}
-                      {/* Othex: delivery in plain words; a tap opens the breakdown */}
+                      {/* Othex: delivery in plain words (and "mesh 33"); a tap opens the breakdown */}
                       {msg.outgoing && (
-                        <DeliveryChip
-                          label={sentLabel(msg)}
+                        <OwnDelivery
+                          msg={msg}
+                          nowSeconds={othexNow}
                           onOpen={
                             (msg.paths && msg.paths.length > 0) ||
                             (onResendChannelMessage && msg.type === 'CHAN')
                               ? () => openOthexDetails(msg, selfSenderInfo)
                               : null
                           }
+                          onResend={
+                            onResendChannelMessage
+                              ? () => openOthexDetails(msg, selfSenderInfo)
+                              : null
+                          }
                         />
-                      )}
-                      {msg.outgoing && onResendChannelMessage && offersResend(msg, othexNow) && (
-                        <ResendChip onOpen={() => openOthexDetails(msg, selfSenderInfo)} />
                       )}
                       <MessageActions
                         messageId={msg.id}
@@ -1566,7 +1569,7 @@ export function MessageList({
                         }
                         detailsLabel={
                           msg.outgoing
-                            ? sentLabel(msg).text
+                            ? sentLabel(msg, peekMeshHeard(msg.id)).text
                             : (receivedLabel(msg.paths)?.text ?? null)
                         }
                       />

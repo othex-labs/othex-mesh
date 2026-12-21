@@ -93,6 +93,22 @@ Every page, from a fake radio with fictional nodes. Pictures marked "tap for the
 | <img src="docs/screens/channel-finder-1280x720.png" alt="Channel Finder"> | <img src="docs/screens/recently-deleted-1280x720.png" alt="Recently deleted"> |
 | Channel Finder: works out the names of hashtag channels you hear but can't read yet. | Recently deleted: your own sent messages, removed from the archive, with Undo. |
 
+#### Images (meshpic)
+
+<p align="center">
+  <a href="docs/screens/meshpic-send-1280x720.png"><img src="docs/screens/meshpic-send-1280x720.png" width="640" alt="Send an image"></a>
+  <a href="docs/screens/meshpic-send-374x827.png"><img src="docs/screens/meshpic-send-374x827.png" width="163" alt="Send an image on a small screen"></a>
+</p>
+
+Send an image: paste an image into the message box. It is cleaned of location and camera details, and the message carries a short meshpic.org link. Previews wait for a tap by default.
+
+| | |
+| --- | --- |
+| [<img src="docs/screens/meshpic-link-1280x720.png" alt="Link in the message box">](docs/screens/meshpic-link-1280x720.png) | [<img src="docs/screens/meshpic-chat-1280x720.png" alt="Received images">](docs/screens/meshpic-chat-1280x720.png) |
+| Link added: the image is already on meshpic.org and its short link goes in at the cursor. The radio message waits until you press Send. | Received images: previews under other people's messages, loaded straight from meshpic.org. |
+| [<img src="docs/screens/meshpic-chat-tap-1280x720.png" alt="Tap to load">](docs/screens/meshpic-chat-tap-1280x720.png) | [<img src="docs/screens/meshpic-full-1280x720.png" alt="Full size">](docs/screens/meshpic-full-1280x720.png) |
+| Tap to load: by default each preview waits for a tap on "Show image", because loading shows meshpic.org your address. | Full size: tap a preview to see it whole, with an "Open on meshpic.org" link. |
+
 ### Command center
 
 | | |

@@ -31,6 +31,10 @@ from app.othex import paths as _paths  # noqa: E402
 
 router.include_router(_paths.router)
 router.include_router(_analyzer.router)
+# Othex 1.1.7: analyzer lookups after our own channel sends ("mesh heard" badge).
+from app.othex import meshheard as _meshheard  # noqa: E402
+
+router.include_router(_meshheard.router)
 router.include_router(_chanradio.router)  # Othex: put on / clear from radio
 router.include_router(_radioinfo.router)  # Othex: radio summary, backup, key reveal
 

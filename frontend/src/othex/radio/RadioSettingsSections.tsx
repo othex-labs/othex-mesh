@@ -804,7 +804,7 @@ export function MessagingSection({ ctx }: { ctx: RadioCtx }) {
       />
       <SwitchRow
         name="Resend unheard channel messages"
-        hint="If no repeater echoes a channel message within 2 s, it is sent once more. Repeaters drop the copy if they already heard it."
+        hint="If no repeater echoes a channel message within 2 s, it is sent once more. Repeaters drop the copy if they already heard it. With analyzer lookups on (Settings, Mesh analyzer), it waits for the first lookup, about 10 s, and skips a message the mesh already heard."
         checked={form.autoResend}
         onCheckedChange={(on) => set('autoResend', on)}
       />

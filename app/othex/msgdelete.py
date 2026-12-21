@@ -318,6 +318,11 @@ async def purge(now: int | None = None) -> int:
                     "DELETE FROM othex_message_heard "
                     f"WHERE message_id IN (SELECT message_id FROM {PURGED_TABLE})"
                 )
+            if await _has_table(conn, "othex_mesh_heard"):
+                await conn.execute(
+                    "DELETE FROM othex_mesh_heard "
+                    f"WHERE message_id IN (SELECT message_id FROM {PURGED_TABLE})"
+                )
         _deleted.difference_update(ids)
     if ids:
         logger.info("Othex: %d deleted message(s) removed for good", len(ids))

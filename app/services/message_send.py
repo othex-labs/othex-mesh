@@ -78,6 +78,99 @@ def _othex_is_deleted(message_id: int | None) -> bool:
     return is_deleted(message_id)
 
 
+def _othex_sender_name(message, radio_name: str) -> str:
+    """Othex: the name the radio put in front when it sent the message.
+
+    A send records the radio's key and name ("" for a radio without a name, which
+    stores the bare text), so "Harbor: meeting at 9" from an unnamed radio is all
+    body, never a radio named Harbor. Only a row with neither recorded falls back
+    to the stored prefix.
+    """
+    name = getattr(message, "sender_name", None)
+    if name or getattr(message, "sender_key", None):
+        return name or ""
+    text = message.text or ""
+    return radio_name if radio_name and text.startswith(f"{radio_name}: ") else ""
+
+
+def _othex_body(message, radio_name: str) -> str:
+    """Othex: the text as written, without the "name: " the app stores in front."""
+    text = message.text or ""
+    name = _othex_sender_name(message, radio_name)
+    if name and text.startswith(f"{name}: "):
+        return text[len(name) + 2 :]
+    return text
+
+
+def _othex_same_radio(message, radio_name: str, public_key: str | None) -> bool:
+    """Othex: the connected radio sent this message, under the same name, so a
+    resend with the stored timestamp puts the very same packet on air."""
+    stored_key = (getattr(message, "sender_key", None) or "").lower()
+    if stored_key and stored_key != (public_key or "").lower():
+        return False
+    return _othex_sender_name(message, radio_name) == (radio_name or "")
+
+
+async def _othex_mesh_schedule(message, on_air_text: str) -> None:
+    """Othex: plan the analyzer lookups for our own channel send (app.othex.meshheard).
+
+    ``on_air_text`` is what the radio sent, "name: text" (meshheard.firmware_text).
+    Does nothing while the "analyzer lookups" switch is off; never raises."""
+    try:
+        from app.othex import meshheard
+
+        await meshheard.schedule(
+            message_id=message.id,
+            conversation_key=message.conversation_key,
+            sender_timestamp=message.sender_timestamp,
+            text=on_air_text,
+        )
+    except Exception:
+        logger.debug("Othex: mesh heard lookups not planned", exc_info=True)
+
+
+def _othex_firmware_text(radio_name: str, text: str) -> str:
+    """Othex: what the radio puts on air for ``text`` (meshheard.firmware_text)."""
+    from app.othex.meshheard import firmware_text
+
+    return firmware_text(radio_name, text)
+
+
+async def _othex_mesh_heard_count(message_id: int) -> int | None:
+    """Othex: how often the analyzer saw the send (None: lookups off or no record)."""
+    try:
+        from app.othex import meshheard
+
+        return await meshheard.heard_count(message_id)
+    except Exception:
+        logger.debug("Othex: mesh heard count unavailable", exc_info=True)
+        return None
+
+
+async def _othex_refuse_if_heard(message_id: int) -> None:
+    """Othex: an exact copy of a send the mesh analyzer already saw adds nothing (409)."""
+    heard = await _othex_mesh_heard_count(message_id)
+    if heard:
+        raise HTTPException(
+            status_code=409,
+            detail=f"The mesh analyzer already saw this message {heard} "
+            f"{'time' if heard == 1 else 'times'}, so an exact copy adds nothing. "
+            "Use Resend as new to send it again as a new message.",
+        )
+
+
+async def _othex_mesh_heard_first(message_id: int) -> bool:
+    """Othex: with analyzer lookups on, wait for the first check (about 10 s after
+    the send); True when the wider mesh heard the message. False at once when off."""
+    try:
+        from app.othex import meshheard
+
+        return bool(await meshheard.wait_first_check(message_id))
+    except Exception:
+        logger.debug("Othex: mesh heard check unavailable", exc_info=True)
+        return False
+
+
 async def allocate_outgoing_sender_timestamp(
     *,
     message_repository,
@@ -160,11 +253,14 @@ async def send_channel_message_with_effective_scope(
     flood_scope_override: str | _ScopeUnset = SCOPE_UNSET,
     app_settings_repository=AppSettingsRepository,
     othex_message_id: int | None = None,
+    othex_exact_copy: bool = False,
 ) -> Any:
     """Send a channel message, temporarily overriding flood scope and/or path hash mode.
 
     Othex: ``othex_message_id`` is the stored message being resent; if it was
-    deleted from the archive meanwhile, nothing is transmitted (404).
+    deleted from the archive meanwhile, nothing is transmitted (404). With
+    ``othex_exact_copy``, nothing is transmitted either once the mesh analyzer
+    saw it (409), checked again after the radio was prepared.
 
     ``flood_scope_override`` lets a single send override the channel's persisted
     ``flood_scope_override``: pass a region name to scope this send, an empty
@@ -331,8 +427,11 @@ async def send_channel_message_with_effective_scope(
                 action_label,
             )
 
+        if othex_exact_copy and othex_message_id is not None:
+            await _othex_refuse_if_heard(othex_message_id)  # heard while preparing
         if othex_message_id is not None and _othex_is_deleted(othex_message_id):
             # Othex: deleted from the archive while the radio was being prepared
+            # (checked last, with no wait before the send)
             raise HTTPException(status_code=404, detail="Message not found")
         send_result = await mc.commands.send_chan_msg(
             chan=channel_slot,
@@ -817,6 +916,12 @@ async def _channel_echo_watchdog(
     try:
         await asyncio.sleep(ECHO_WATCHDOG_DELAY_SECONDS)
 
+        # Othex: with analyzer lookups on, wait for the first check and skip the
+        # resend when the wider mesh heard it (echoes that came meanwhile count too).
+        if await _othex_mesh_heard_first(message_id):
+            logger.info("Echo watchdog: message %d heard on the mesh, resend skipped", message_id)
+            return
+
         msg = await MessageRepository.get_by_id(message_id)
         if not msg:
             return
@@ -859,9 +964,13 @@ async def _channel_echo_watchdog(
                 logger.info("Echo watchdog: message %d deleted, resend skipped", message_id)
                 return
             radio_name = mc.self_info.get("name", "") if mc.self_info else ""
-            text_to_send = msg.text
-            if radio_name and text_to_send.startswith(f"{radio_name}: "):
-                text_to_send = text_to_send[len(f"{radio_name}: ") :]
+            # Othex: only the radio that sent it, under the same name, can put the
+            # same packet on air again; another radio would send a different one.
+            public_key = (mc.self_info.get("public_key") or None) if mc.self_info else None
+            if not _othex_same_radio(msg, radio_name, public_key):
+                logger.info("Echo watchdog: message %d radio changed, resend skipped", message_id)
+                return
+            text_to_send = _othex_body(msg, radio_name)
 
             result = await send_channel_message_with_effective_scope(
                 mc=mc,
@@ -875,6 +984,7 @@ async def _channel_echo_watchdog(
                 temp_radio_slot=WATCHDOG_TEMP_RADIO_SLOT,
                 error_broadcast_fn=error_broadcast_fn,
                 othex_message_id=message_id,
+                othex_exact_copy=True,
             )
             if result is not None and result.type != EventType.ERROR:
                 logger.info("Echo watchdog: resent message %d successfully", message_id)
@@ -883,6 +993,13 @@ async def _channel_echo_watchdog(
 
     except RadioOperationBusyError:
         logger.debug("Echo watchdog: radio busy, skipping resend for message %d", message_id)
+    except HTTPException as exc:
+        # Othex: deleted or heard by the mesh while the radio was being prepared
+        logger.info(
+            "Echo watchdog: resend of message %d ended without a confirmed send (%s)",
+            message_id,
+            exc.detail,
+        )
     except Exception:
         logger.debug("Echo watchdog: resend failed for message %d", message_id, exc_info=True)
 
@@ -1001,6 +1118,9 @@ async def send_channel_message_to_channel(
         channel_name=channel.name,
         message_repository=message_repository,
     )
+    await _othex_mesh_schedule(  # Othex: mesh heard badge
+        outgoing_message, _othex_firmware_text(radio_name, text)
+    )
     broadcast_message(message=outgoing_message, broadcast_fn=broadcast_fn)
 
     # Spawn echo watchdog if auto-resend is enabled
@@ -1052,6 +1172,7 @@ async def resend_channel_message_record(
     radio_name = ""
     new_message = None
     stored_text = message.text
+    text_to_send = ""
 
     try:
         async with radio_manager.radio_operation("resend_channel_message") as mc:
@@ -1059,10 +1180,23 @@ async def resend_channel_message_record(
                 raise HTTPException(status_code=404, detail="Message not found")
             radio_name = mc.self_info.get("name", "") if mc.self_info else ""
             resend_public_key = (mc.self_info.get("public_key") or None) if mc.self_info else None
-            text_to_send = message.text
-            if radio_name and text_to_send.startswith(f"{radio_name}: "):
-                text_to_send = text_to_send[len(f"{radio_name}: ") :]
+            # Othex: the radio always puts its own "name: " in front, so send the
+            # bare text, and store and hash what actually goes on air.
+            text_to_send = _othex_body(message, radio_name)
+            if not new_timestamp and not _othex_same_radio(message, radio_name, resend_public_key):
+                raise HTTPException(
+                    status_code=409,
+                    detail="The radio changed since this message was sent, so a resend "
+                    "would not be the same packet. Use Resend as new.",
+                )
+            if not new_timestamp:
+                # Othex: the mesh analyzer already saw it (lookups on), so an exact
+                # copy adds nothing; the chat does not offer it either. Asked with
+                # the radio held, and once more right before the send (below), so a
+                # switch turned on or a count that came in meanwhile still counts.
+                await _othex_refuse_if_heard(message.id)
             if new_timestamp:
+                stored_text = f"{radio_name}: {text_to_send}" if radio_name else text_to_send
                 sent_at = int(now_fn())
                 sender_timestamp = await allocate_outgoing_sender_timestamp(
                     message_repository=message_repository,
@@ -1074,7 +1208,7 @@ async def resend_channel_message_record(
                 timestamp_bytes = sender_timestamp.to_bytes(4, "little")
                 new_message = await create_outgoing_channel_message(
                     conversation_key=message.conversation_key,
-                    text=message.text,
+                    text=stored_text,
                     sender_timestamp=sender_timestamp,
                     received_at=sent_at,
                     sender_name=radio_name or None,
@@ -1102,6 +1236,7 @@ async def resend_channel_message_record(
                 temp_radio_slot=temp_radio_slot,
                 error_broadcast_fn=error_broadcast_fn,
                 othex_message_id=message.id,
+                othex_exact_copy=not new_timestamp,
             )
             if result is None:
                 logger.warning(
@@ -1135,13 +1270,16 @@ async def resend_channel_message_record(
         new_message = await build_stored_outgoing_channel_message(
             message_id=new_message.id,
             conversation_key=message.conversation_key,
-            text=message.text,
+            text=stored_text,
             sender_timestamp=sender_timestamp,
             received_at=sent_at,
             sender_name=radio_name or None,
             sender_key=resend_public_key,
             channel_name=channel.name,
             message_repository=message_repository,
+        )
+        await _othex_mesh_schedule(  # Othex: mesh heard badge
+            new_message, _othex_firmware_text(radio_name, text_to_send)
         )
         broadcast_message(message=new_message, broadcast_fn=broadcast_fn)
 

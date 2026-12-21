@@ -3,6 +3,11 @@ import type { Channel, HealthStatus, Contact, Message, MessagePath, RawPacket } 
 import { parseWsEvent } from './wsEvents';
 import { refreshRadios } from './othex/radioChoice'; // Othex
 import { invalidateHeard } from './othex/HeardBy'; // Othex
+import {
+  applyAnalyzerSwitchEvent,
+  applyMeshHeardEvent,
+  refreshMeshHeard,
+} from './othex/chat/meshHeard'; // Othex 1.1.7
 import { handleSocketClose } from './othex/session'; // Othex
 import { applyDeletedEvent, isDeletedEvent, isHidden } from './othex/deletedMessages'; // Othex
 import { handleOthexChatEvent } from './othex/chat/chatEvents'; // Othex
@@ -92,6 +97,7 @@ export function useWebSocket(options: UseWebSocketOptions) {
       }
       if (hasConnectedRef.current) {
         optionsRef.current.onReconnect?.();
+        refreshMeshHeard(); // Othex 1.1.7: "mesh N" events may have been missed
       }
       hasConnectedRef.current = true;
     };
@@ -216,6 +222,14 @@ export function useWebSocket(options: UseWebSocketOptions) {
                   (msg.data as { message?: Message } | null)?.message ?? null
                 );
               }
+              break;
+            }
+            if (msg.rawType === 'othex_mesh_heard') {
+              applyMeshHeardEvent(msg.data); // Othex 1.1.7: the mesh analyzer saw our send
+              break;
+            }
+            if (msg.rawType === 'othex_analyzer_lookups') {
+              applyAnalyzerSwitchEvent(msg.data); // Othex 1.1.7: the switch changed
               break;
             }
             if (msg.rawType === 'othex_heard') {

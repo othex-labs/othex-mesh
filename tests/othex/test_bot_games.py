@@ -510,12 +510,25 @@ class TestMines:
             await t.one(f"!mines {cell}")
         assert await t.one("!mines 15") == "all safe cells dug! x15.52: 155 coins (+145), bal 645"
 
+    async def test_dig_prompts_match_the_help(self, bot_db, monkeypatch):
+        monkeypatch.setattr(games, "rng", Rig(sample=[16]))
+        t = Table()
+        await t.one("!mines 10 1")
+        reply = await t.one("!mines 1")
+        assert reply.endswith("!mines <1-16> or cash"), reply
+        for cell in range(2, 15):
+            await t.one(f"!mines {cell}")
+        # The longest field: 14 dug, a lead in front, the long radio name.
+        reply = await t.one("!mines 14")
+        assert reply.startswith("14 is dug already | ")
+        assert "!mines <1-16>" in reply and "<cell" not in reply, reply
+
     async def test_bad_cell(self, bot_db, monkeypatch):
         monkeypatch.setattr(games, "rng", Rig(sample=[1, 2, 3]))
         t = Table()
         await t.one("!mines 10")
         for text in ("!mines 17", "!mines 0", "!mines 50 3", "!mines x"):
-            assert await t.one(text) == "mines: finish this one first: !mines <cell 1-16> or cash"
+            assert await t.one(text) == "mines: finish this one first: !mines <1-16> or cash"
 
     async def test_expired_bets_come_back(self, bot_db, monkeypatch):
         monkeypatch.setattr(games, "rng", Rig(sample=[1, 2, 3]))

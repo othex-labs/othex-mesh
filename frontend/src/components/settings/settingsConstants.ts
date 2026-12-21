@@ -8,6 +8,7 @@ import {
   SlidersHorizontal,
   Volume2, // Othex
   ImageIcon, // Othex
+  Telescope, // Othex 1.1.7
   type LucideIcon,
 } from 'lucide-react';
 
@@ -15,6 +16,7 @@ export type SettingsSection =
   | 'radio'
   | 'sounds' // Othex
   | 'images' // Othex
+  | 'analyzer' // Othex 1.1.7
   | 'local'
   | 'radio-app'
   | 'database'
@@ -26,6 +28,7 @@ export const SETTINGS_SECTION_ORDER: SettingsSection[] = [
   'radio',
   'sounds', // Othex
   'images', // Othex
+  'analyzer', // Othex 1.1.7
   'local',
   'fanout',
   'radio-app',
@@ -38,6 +41,7 @@ export const SETTINGS_SECTION_LABELS: Record<SettingsSection, string> = {
   radio: 'Radio',
   sounds: 'Sounds and alerts', // Othex
   images: 'Images (meshpic)', // Othex
+  analyzer: 'Mesh analyzer', // Othex 1.1.7
   local: 'Local Configuration',
   'radio-app': 'Radio-App Management',
   database: 'Database',
@@ -50,6 +54,7 @@ export const SETTINGS_SECTION_ICONS: Record<SettingsSection, LucideIcon> = {
   radio: RadioTower,
   sounds: Volume2, // Othex
   images: ImageIcon, // Othex
+  analyzer: Telescope, // Othex 1.1.7
   local: MonitorCog,
   'radio-app': SlidersHorizontal,
   database: Database,

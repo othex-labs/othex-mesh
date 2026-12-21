@@ -29,6 +29,7 @@ import { SettingsAboutSection } from './settings/SettingsAboutSection';
 import { withRadioConfirms } from '../othex/radioConfirm'; // Othex
 import { SoundSettings } from '../othex/sound/SoundSettings'; // Othex
 import { MeshpicSettings } from '../othex/meshpic/MeshpicSettings'; // Othex
+import { AnalyzerSettings } from '../othex/AnalyzerSettings'; // Othex 1.1.7
 import { RadioSettingsCard } from '../othex/settings/RadioSettingsCard'; // Othex
 import { parseHashSettingsSection } from '../utils/urlHash';
 import { scrollBehavior } from '../othex/useReducedMotion';
@@ -289,6 +290,14 @@ export function SettingsModal(props: SettingsModalProps) {
         <section className={sectionWrapperClass} data-section="images">
           {renderSectionHeader('images')}
           {isSectionVisible('images') && <MeshpicSettings className={sectionContentClass} />}
+        </section>
+      )}
+
+      {/* Othex 1.1.7: analyzer lookups after our own channel sends (server-wide) */}
+      {shouldRenderSection('analyzer') && (
+        <section className={sectionWrapperClass} data-section="analyzer">
+          {renderSectionHeader('analyzer')}
+          {isSectionVisible('analyzer') && <AnalyzerSettings className={sectionContentClass} />}
         </section>
       )}
 

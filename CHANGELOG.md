@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.1.7] - 2026-12-21
+
+- Your channel messages show how often the mesh analyzer saw them: "2 echoes · mesh 33", or "mesh 33" when no echo came back here but the mesh heard it. Tap "mesh 33" to open the analyzer's page for the message in a new tab.
+- The analyzer is asked about 10 s and 60 s after each channel message this server sends (bot replies included), for that message's packet hash only, read-only; nothing from the radio is sent anywhere. The analyzer sees the hash and this server's IP address. At most 3 lookups run at once. Answers are kept in the app's database.
+- A new server-wide switch, Settings > Mesh analyzer > Analyzer lookups, turns this on. It ships off. Turning it off cancels every lookup still waiting (turning it on again does not bring them back), and "mesh N" no longer shows anywhere. Every open page follows the switch at once, even when it was changed on another page or while the connection was down. A deleted message is never looked up.
+- A count never goes down: a later "not found" for the same packet keeps the count already seen.
+- A message nobody echoed back still gets its packet hash: it is rebuilt from the channel key, the time and the text, the same hash the radio's own packet has. The hop panel's analyzer link works for these messages too.
+- With lookups on, Resend is offered only when neither an echo nor the analyzer heard the message after the last check, and the automatic resend waits for the first check (about 10 s) and skips a message the mesh already heard. With lookups off, both work as before.
+- Message status: with no echo, it shows the analyzer's count and a link to its page. Once the mesh heard a message, only Resend as new is offered, with a note that everyone who got the first copy sees a duplicate; the server refuses an exact-copy Resend of it too (409).
+- Resend puts the very same packet on air only from the radio that sent it, under the same name. After a rename or with another radio connected it is refused (use Resend as new), and the automatic resend skips the message. Resend as new stores the text under the radio's current name. The name a message went out under is the one stored with it (every message sent since 1.1.6 records it), never read from the text, so "Harbor: meeting at 9" written on a radio with no name stays the whole text.
+- The analyzer's "not found" answer now counts as not found rather than as the analyzer being unavailable.
+- Mines: the in-game prompts say `!mines <1-16>`, the same as the help.
+
 ## [1.1.6] - 2026-12-21
 
 - `help` ends with `help ask for extras` when ask is on.

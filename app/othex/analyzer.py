@@ -2,7 +2,9 @@
 
 Looks up how a packet was heard across the wider mesh and finds nodes by key
 prefix. Found results are cached in memory for 10 minutes, "not found" for
-30 seconds (a packet may reach the analyzer a moment later). Any failure
+30 seconds (a packet may reach the analyzer a moment later); the analyzer
+answers an unknown packet with HTTP 404, which is "not found", not a failure.
+Any failure
 (timeout, HTTP error, bad JSON, an oversized body or an unexpected shape, such
 as an error object without the result fields) fails soft and is not cached: an
 empty result with available=False, so the UI can say "analyzer unavailable" and
@@ -18,6 +20,7 @@ import logging
 import math
 import re
 import time
+from collections.abc import Callable
 from typing import Any
 
 import httpx
@@ -50,6 +53,11 @@ def _now() -> float:
     return time.monotonic()
 
 
+def packet_page_url(packet_hash: str) -> str:
+    """The analyzer's own page for a packet (opened in the browser)."""
+    return f"{BASE_URL}/#/packets/{packet_hash.lower()}"
+
+
 def clear_cache() -> None:
     _cache.clear()
 
@@ -75,6 +83,10 @@ class _TooLarge(Exception):
     pass
 
 
+# _fetch_json's answer for HTTP 404: the analyzer does not have it (yet).
+NOT_FOUND: Any = {"packet": None, "observations": [], "observation_count": 0}
+
+
 async def _fetch_json(path: str, params: dict | None) -> Any | None:
     async with httpx.AsyncClient(
         base_url=BASE_URL,
@@ -88,6 +100,8 @@ async def _fetch_json(path: str, params: dict | None) -> Any | None:
         transport=_transport,
     ) as client:
         async with client.stream("GET", path, params=params) as resp:
+            if resp.status_code == 404:
+                return NOT_FOUND
             if resp.status_code != 200:
                 logger.info("Analyzer %s answered %s", path, resp.status_code)
                 return None
@@ -155,7 +169,13 @@ def _observation(o: dict) -> dict:
     }
 
 
-async def lookup_packet(packet_hash: str) -> dict:
+async def lookup_packet(
+    packet_hash: str, *, fresh: bool = False, gate: Callable[[], bool] | None = None
+) -> dict:
+    """How the wider mesh heard a packet. ``fresh`` skips the cached answer
+    (the result is still cached for other callers). ``gate`` is asked right
+    before the request, with no wait in between; False sends nothing and
+    answers ``{"skipped": True, ...}``."""
     h = (packet_hash or "").strip().lower()
     empty = {
         "available": False,
@@ -168,9 +188,11 @@ async def lookup_packet(packet_hash: str) -> dict:
     if not _HASH_RE.match(h):
         return {**empty, "available": True, "error": "invalid hash"}
     key = f"packet:{h}"
-    cached = _cache_get(key)
+    cached = None if fresh else _cache_get(key)
     if cached is not None:
         return cached
+    if gate is not None and not gate():
+        return {**empty, "skipped": True}
     data = await _get_json(f"/api/packets/{h}")
     # Not cached, so a later try can succeed. "packet" must be there (an
     # object, or null when not found); an error object has no such field.
@@ -194,7 +216,7 @@ async def lookup_packet(packet_hash: str) -> dict:
         "observations": [
             _observation(o) for o in (observations or [])[:100] if isinstance(o, dict)
         ],
-        "url": f"{BASE_URL}/#/packets/{h}",
+        "url": packet_page_url(h),
     }
     _cache_put(key, result, CACHE_SECONDS if result["found"] else NEGATIVE_CACHE_SECONDS)
     return result

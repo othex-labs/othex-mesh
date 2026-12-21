@@ -1,5 +1,5 @@
 import { useState, lazy, Suspense } from 'react';
-import { Map as MapIcon, RotateCw } from 'lucide-react';
+import { ExternalLink, Map as MapIcon, RotateCw } from 'lucide-react';
 import type { Contact, RadioConfig, MessagePath } from '../types';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from './ui/dialog';
 import {
@@ -18,6 +18,8 @@ import { HopChain, type HopChainNode } from '../othex/HopChain';
 import { openNodePage } from '../othex/nav';
 import { fmt } from '../othex/format';
 import { confirmRadioAction } from '../othex/ConfirmDialog';
+import { useMeshHeard } from '../othex/chat/meshHeard'; // Othex 1.1.7: "mesh 33"
+import { meshAllowsResend, meshCount, type MeshInfo } from '../othex/chat/messageMeta';
 
 const PathRouteMap = lazy(() =>
   import('./PathRouteMap').then((m) => ({ default: m.PathRouteMap }))
@@ -119,6 +121,14 @@ export function PathModal({
   const othexHops = messageId !== undefined;
   const hasResendActions = isOutgoingChan && messageId !== undefined && onResend;
   const hasPaths = paths.length > 0;
+  // Othex 1.1.7: what the mesh analyzer saw (the record the chat chip uses; no
+  // extra lookup). Once the mesh heard it, the same packet is not sent again.
+  const tracksMesh = !!isOutgoingChan && messageId !== undefined;
+  const meshRecord = useMeshHeard(messageId ?? -1, tracksMesh);
+  const mesh: MeshInfo = tracksMesh ? (meshRecord === undefined ? 'loading' : meshRecord) : null;
+  const meshSeen = meshCount(mesh);
+  const meshTimes = `${meshSeen} ${meshSeen === 1 ? 'time' : 'times'}`;
+  const offerSameResend = !!isResendable && meshAllowsResend(mesh);
   const showAnalyzePacket = hasPaths && packetId != null && onAnalyzePacket;
 
   const resolvedPaths = hasPaths
@@ -155,7 +165,10 @@ export function PathModal({
       newTimestamp
         ? {
             title: 'Resend as a new message?',
-            sends: 'A fresh copy of this message on the channel. Others see it as a duplicate.',
+            sends:
+              meshSeen > 0
+                ? `The mesh analyzer already saw this message ${meshTimes}. A fresh copy goes out on the channel, and everyone who got the first one sees a duplicate.`
+                : 'A fresh copy of this message on the channel. Others see it as a duplicate.',
             confirmLabel: 'Resend as new',
           }
         : {
@@ -239,10 +252,35 @@ export function PathModal({
           </DialogTitle>
           <DialogDescription>
             {!hasPaths
-              ? 'No echoes heard yet. Echoes show up when repeaters pass your message on.'
+              ? meshSeen > 0
+                ? `No echo heard here, but the mesh analyzer saw it ${meshTimes}.`
+                : 'No echoes heard yet. Echoes show up when repeaters pass your message on.'
               : `${hasSinglePath ? 'One route' : `${paths.length} routes`} through the mesh. Repeaters are matched from adverts we have heard; a ? marks a best guess.`}
           </DialogDescription>
         </DialogHeader>
+
+        {/* Othex 1.1.7: no echo here; the analyzer's count and page (with echoes, the hop panel has them) */}
+        {!hasPaths && mesh && mesh !== 'loading' && (
+          <div className="space-y-1 rounded-othex bg-surface-1 p-3" data-testid="othex-mesh-block">
+            <p className="text-sm text-foreground">
+              {meshSeen > 0
+                ? `Mesh analyzer: seen ${meshTimes}`
+                : mesh.done
+                  ? mesh.observers === null
+                    ? 'Mesh analyzer: no answer'
+                    : 'Mesh analyzer: not seen'
+                  : 'Mesh analyzer: checking'}
+            </p>
+            <a
+              href={mesh.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex min-h-[44px] items-center gap-1 text-sm text-primary underline-offset-2 hover:underline"
+            >
+              Open in the mesh analyzer <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+            </a>
+          </div>
+        )}
 
         {hasPaths && (
           <div className="flex-1 space-y-3 overflow-y-auto py-1">
@@ -307,7 +345,7 @@ export function PathModal({
         <div className="flex flex-col gap-2">
           {hasResendActions && (
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              {isResendable && (
+              {offerSameResend && (
                 <button type="button" className={RESEND_BUTTON} onClick={() => void resend(false)}>
                   <span className="inline-flex items-center gap-2">
                     <RotateCw className="h-4 w-4" aria-hidden="true" />
@@ -321,7 +359,11 @@ export function PathModal({
                   <RotateCw className="h-4 w-4" aria-hidden="true" />
                   Resend as new
                 </span>
-                <span className="text-xs opacity-80">Shows as a duplicate to others</span>
+                <span className="text-xs opacity-80">
+                  {meshSeen > 0
+                    ? `The mesh saw it ${meshTimes}; a copy is a duplicate`
+                    : 'Shows as a duplicate to others'}
+                </span>
               </button>
             </div>
           )}

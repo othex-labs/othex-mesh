@@ -1,6 +1,6 @@
 [project]
 name = "othex-mesh"
-version = "1.1.6"
+version = "1.1.7"
 description = "Othex Mesh: an all-in-one MeshCore command center"
 readme = "README.md"
 license = "MIT"

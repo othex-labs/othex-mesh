@@ -37,7 +37,7 @@ describe('SettingsAboutSection', () => {
           radio_connected: true,
           radio_initializing: false,
           connection_info: 'Serial: /dev/ttyUSB0',
-          app_info: { version: '1.1.6', commit_hash: 'abc1234' },
+          app_info: { version: '1.1.7', commit_hash: 'abc1234' },
           database_size_mb: 1.2,
           oldest_undecrypted_timestamp: null,
           fanout_statuses: {},
@@ -45,7 +45,7 @@ describe('SettingsAboutSection', () => {
         }}
       />
     );
-    expect(screen.getByRole('heading', { name: 'Othex Mesh 1.1.6' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Othex Mesh 1.1.7' })).toBeInTheDocument();
     expect(screen.getByText('abc1234')).toBeInTheDocument();
     expect(
       screen.getByText('Many open-source projects, brought together into one tool.')

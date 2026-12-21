@@ -4,6 +4,7 @@
 
 import type { Message, MessagePath } from '../../types';
 import { getHopCount } from '../../utils/pathUtils';
+import type { MeshHeard } from './meshHeard';
 
 /** A pause this long (seconds) starts a new group, even from the same sender. */
 export const GROUP_GAP_SECONDS = 10 * 60;
@@ -18,6 +19,31 @@ export interface DeliveryLabel {
   /** Longer words for screen readers and the tooltip. */
   detail: string;
   tone: DeliveryTone;
+  /** Othex 1.1.7: the echo part alone ("2 echoes"), when the mesh part follows it. */
+  base?: string | null;
+  /** Othex 1.1.7: the mesh analyzer saw the send this many times; `url` is its page. */
+  mesh?: { count: number; url: string } | null;
+}
+
+/**
+ * What is known about a channel send on the wider mesh: a MeshHeard record,
+ * null when there are no analyzer lookups for it (switch off), 'loading' while
+ * the record is on its way, undefined when the caller does not track it.
+ */
+export type MeshInfo = Pick<MeshHeard, 'observers' | 'done' | 'url'> | null | 'loading' | undefined;
+
+/** How often the mesh analyzer saw it; 0 while unknown or off. */
+export function meshCount(mesh: MeshInfo): number {
+  return mesh && mesh !== 'loading' ? (mesh.observers ?? 0) : 0;
+}
+
+/**
+ * The byte-perfect Resend is allowed by the analyzer: lookups off, or the
+ * last check is done and the mesh did not see it. Never while still unknown.
+ */
+export function meshAllowsResend(mesh: MeshInfo): boolean {
+  if (mesh === 'loading') return false;
+  return !mesh || (mesh.done && meshCount(mesh) === 0);
 }
 
 function plural(n: number, one: string, many: string): string {
@@ -52,27 +78,55 @@ export function receivedLabel(
 
 /**
  * Where one of our sends stands. A direct message is "Delivered" once the other
- * side confirms; a channel message counts the repeats we heard ("2 echoes").
+ * side confirms; a channel message counts the repeats we heard ("2 echoes"),
+ * plus how often the mesh analyzer saw it ("2 echoes · mesh 33", or "mesh 33").
  */
-export function sentLabel(msg: Pick<Message, 'type' | 'acked'>): DeliveryLabel {
+export function sentLabel(msg: Pick<Message, 'type' | 'acked'>, mesh?: MeshInfo): DeliveryLabel {
   if (msg.type === 'PRIV') {
     return msg.acked > 0
       ? { text: 'Delivered', detail: 'Delivered, confirmed by the other side', tone: 'ok' }
       : { text: 'Sent', detail: 'Sent, waiting for the other side to confirm', tone: 'wait' };
   }
+  const seen = meshCount(mesh);
+  const meshPart = seen > 0 && mesh && mesh !== 'loading' ? { count: seen, url: mesh.url } : null;
+  const meshWords = meshPart ? `the mesh analyzer saw it ${plural(seen, 'time', 'times')}` : '';
   if (msg.acked > 0) {
-    const text = plural(msg.acked, 'echo', 'echoes');
-    return { text, detail: `${text} heard: repeaters passed it on`, tone: 'ok' };
+    const base = plural(msg.acked, 'echo', 'echoes');
+    if (meshPart) {
+      return {
+        text: `${base} · mesh ${seen}`,
+        detail: `${base} heard; ${meshWords}`,
+        tone: 'ok',
+        base,
+        mesh: meshPart,
+      };
+    }
+    return { text: base, detail: `${base} heard: repeaters passed it on`, tone: 'ok' };
+  }
+  if (meshPart) {
+    return {
+      text: `mesh ${seen}`,
+      detail: `No echo heard here, but ${meshWords}`,
+      tone: 'ok',
+      base: null,
+      mesh: meshPart,
+    };
   }
   return { text: 'Not heard yet', detail: 'No repeater has passed it on yet', tone: 'wait' };
 }
 
-/** True when an unanswered channel send has waited long enough to offer Resend. */
+/**
+ * True when an unanswered channel send has waited long enough to offer Resend.
+ * With analyzer lookups (`mesh` a record), only once the last check is done and
+ * neither an echo nor the mesh analyzer heard it; never while that is unknown.
+ */
 export function offersResend(
   msg: Pick<Message, 'type' | 'outgoing' | 'acked' | 'sender_timestamp' | 'received_at'>,
-  nowSeconds: number
+  nowSeconds: number,
+  mesh?: MeshInfo
 ): boolean {
   if (!msg.outgoing || msg.type !== 'CHAN' || msg.acked > 0) return false;
+  if (!meshAllowsResend(mesh)) return false;
   const sentAt = msg.sender_timestamp ?? msg.received_at;
   return nowSeconds - sentAt >= RESEND_HINT_AFTER_SECONDS;
 }

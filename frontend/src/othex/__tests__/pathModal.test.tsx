@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type React from 'react';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 
@@ -23,6 +23,24 @@ vi.mock('../HopPanel', () => ({
 
 import { PathModal, hopChainFromResolved } from '../../components/PathModal';
 import { resolvePath } from '../../utils/pathUtils';
+import { peekMeshHeard, resetMeshHeardForTests, type MeshHeard } from '../chat/meshHeard';
+
+const ANALYZER = 'https://analyzer.mc.flmesh.us/#/packets/63afe935a1459022';
+function meshRec(over: Partial<MeshHeard> = {}): MeshHeard {
+  return {
+    message_id: 7,
+    hash: '63afe935a1459022',
+    sent_at: 100,
+    checks: 2,
+    observers: 33,
+    done: true,
+    ask_again_in: null,
+    url: ANALYZER,
+    ...over,
+  };
+}
+/** The server's answer for message 7; null: analyzer lookups off. */
+let meshAnswer: MeshHeard | null = null;
 
 function contact(key: string, name: string, extra: Partial<Contact> = {}): Contact {
   return {
@@ -66,6 +84,21 @@ describe('PathModal (Othex look)', () => {
   beforeEach(() => {
     nav.openNodePage.mockReset();
     confirm.confirmRadioAction.mockReset();
+    resetMeshHeardForTests();
+    meshAnswer = null;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({ enabled: meshAnswer !== null, items: meshAnswer ? [meshAnswer] : [] })
+          )
+      )
+    );
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    resetMeshHeardForTests();
   });
 
   it('maps a resolved route to a hop chain with ambiguous candidates', () => {
@@ -98,12 +131,12 @@ describe('PathModal (Othex look)', () => {
     expect(nav.openNodePage).toHaveBeenCalledWith(KELP);
   });
 
-  const renderResend = (onResend = vi.fn(), onClose = vi.fn()) => {
+  const renderResend = (onResend = vi.fn(), onClose = vi.fn(), withPaths = paths) => {
     render(
       <PathModal
         open
         onClose={onClose}
-        paths={paths}
+        paths={withPaths}
         senderInfo={sender}
         contacts={contacts}
         config={null}
@@ -129,7 +162,7 @@ describe('PathModal (Othex look)', () => {
   ] as const)('%s asks first; Cancel sends nothing', async (_label, name, fresh) => {
     confirm.confirmRadioAction.mockResolvedValue(false);
     const { onResend, onClose } = renderResend();
-    fireEvent.click(screen.getByRole('button', { name }));
+    fireEvent.click(await screen.findByRole('button', { name }));
     await act(async () => {});
     expect(confirm.confirmRadioAction).toHaveBeenCalledTimes(1);
     expect(onResend).not.toHaveBeenCalled();
@@ -142,11 +175,78 @@ describe('PathModal (Othex look)', () => {
     expect(onClose).toHaveBeenCalled();
   });
 
-  it('resend buttons use the teal fill, never red', () => {
+  it('resend buttons use the teal fill, never red', async () => {
     renderResend();
+    await screen.findByRole('button', { name: /^Resend Only/ });
     for (const b of screen.getAllByRole('button', { name: /^Resend/ })) {
       expect(b.className).toContain('bg-primary');
       expect(b.className).not.toContain('destructive');
     }
+  });
+
+  // Othex 1.1.7: what the mesh analyzer saw decides the byte-perfect Resend.
+  it('once the mesh heard it: no byte-perfect Resend; Resend as new warns', async () => {
+    meshAnswer = meshRec({ observers: 33 });
+    confirm.confirmRadioAction.mockResolvedValue(false);
+    renderResend();
+    const asNew = await screen.findByRole('button', { name: /^Resend as new/ });
+    await waitFor(() => expect(asNew).toHaveTextContent('The mesh saw it 33 times'));
+    expect(screen.queryByRole('button', { name: /^Resend Only/ })).toBeNull();
+    fireEvent.click(asNew);
+    await act(async () => {});
+    expect(confirm.confirmRadioAction.mock.calls[0][0].sends).toContain(
+      'already saw this message 33 times'
+    );
+  });
+
+  it('no byte-perfect Resend while the checks are still running', async () => {
+    meshAnswer = meshRec({ observers: null, done: false, checks: 1, ask_again_in: 50 });
+    renderResend();
+    await screen.findByRole('button', { name: /^Resend as new/ });
+    await waitFor(() => expect(peekMeshHeard(7)).toMatchObject({ checks: 1 }));
+    expect(screen.queryByRole('button', { name: /^Resend Only/ })).toBeNull();
+  });
+
+  it('checked and not heard: Resend is offered, with the plain note', async () => {
+    meshAnswer = meshRec({ observers: 0 });
+    renderResend();
+    expect(await screen.findByRole('button', { name: /^Resend Only/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /^Resend as new/ })).toHaveTextContent(
+      'Shows as a duplicate to others'
+    );
+  });
+
+  it('no echoes: shows the analyzer count and its page', async () => {
+    meshAnswer = meshRec({ observers: 33 });
+    renderResend(vi.fn(), vi.fn(), []);
+    const block = await screen.findByTestId('othex-mesh-block');
+    expect(block).toHaveTextContent('Mesh analyzer: seen 33 times');
+    const link = screen.getByRole('link', { name: /Open in the mesh analyzer/ });
+    expect(link).toHaveAttribute('href', ANALYZER);
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(
+      screen.getByText(/No echo heard here, but the mesh analyzer saw it 33 times/)
+    ).toBeInTheDocument();
+  });
+
+  it.each([
+    [meshRec({ observers: 0 }), 'Mesh analyzer: not seen'],
+    [meshRec({ observers: null }), 'Mesh analyzer: no answer'],
+    [
+      meshRec({ observers: null, done: false, checks: 0, ask_again_in: 13 }),
+      'Mesh analyzer: checking',
+    ],
+  ])('no echoes, %#: says what the analyzer answered', async (answer, words) => {
+    meshAnswer = answer;
+    renderResend(vi.fn(), vi.fn(), []);
+    expect(await screen.findByTestId('othex-mesh-block')).toHaveTextContent(words);
+  });
+
+  it('lookups off: no mesh block, Resend as before', async () => {
+    renderResend(vi.fn(), vi.fn(), []);
+    expect(await screen.findByRole('button', { name: /^Resend Only/ })).toBeInTheDocument();
+    expect(screen.queryByTestId('othex-mesh-block')).toBeNull();
+    expect(screen.getByText(/No echoes heard yet/)).toBeInTheDocument();
   });
 });

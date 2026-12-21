@@ -549,9 +549,9 @@ def _mines_show(call: CommandCall, g: dict, lead: str = "") -> str:
     now = f"x{now_x:.2f} = {mines_pay(bet, n, len(dug))}"
     return _say(
         call,
-        f"{lead}{_grid(dug, True)} | {now} | {nxt} | !mines <cell> or cash",
-        f"{lead}{_grid(dug, False)} | {now} | {nxt} | !mines <cell>/cash",
-        f"{lead}{now}, {nxt}, !mines <cell>/cash",
+        f"{lead}{_grid(dug, True)} | {now} | {nxt} | !mines <1-16> or cash",
+        f"{lead}{_grid(dug, False)} | {now} | {nxt} | !mines <1-16>/cash",
+        f"{lead}{now}, {nxt}, !mines <1-16>/cash",
     )
 
 
@@ -590,7 +590,7 @@ async def _mines(call: CommandCall) -> str:
                 return _mines_cash(call, p, g)
             cell = _int(words[0]) if len(words) == 1 else None
             if cell is None or not 1 <= cell <= CELLS:
-                return _say(call, "mines: finish this one first: !mines <cell 1-16> or cash")
+                return _say(call, "mines: finish this one first: !mines <1-16> or cash")
             if cell in g["dug"]:
                 return _mines_show(call, g, f"{cell} is dug already | ")
             if cell in g["mines"]:

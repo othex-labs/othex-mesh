@@ -547,7 +547,15 @@ async def _packet_hash_for(message_id: int) -> str | None:
         "SELECT data FROM raw_packets WHERE message_id = ? ORDER BY id LIMIT 1", (message_id,)
     )
     if not rows or not rows[0].get("data"):
-        return None
+        # Othex 1.1.7: our own channel send nobody echoed: rebuild its hash.
+        from app.othex.meshheard import own_send_hash
+
+        sent = await _fetchall(
+            "SELECT type, outgoing, conversation_key, sender_timestamp, text, sender_name "
+            "FROM messages WHERE id = ?",
+            (message_id,),
+        )
+        return own_send_hash(sent[0]) if sent else None
     h = calculate_packet_hash(bytes(rows[0]["data"]))
     return None if h == "0" * 16 else h.lower()
 
