@@ -63,6 +63,8 @@ Pick your system in the [install guide](docs/INSTALL.md):
 | Windows 10 or 11 | [docs/WINDOWS.md](docs/WINDOWS.md) |
 | Docker, with the published image `ghcr.io/othex-labs/othex-mesh` | [docs/INSTALL.md](docs/INSTALL.md#docker) |
 
+For 1.1.6 the install steps were run from start to finish on Ubuntu 24.04, Debian 13, Arch Linux, Windows and Docker.
+
 Each release on the [Releases page](https://github.com/othex-labs/othex-mesh/releases) also has a zip with the web pages already built, for a computer without Node.js. Already at home in a terminal? See the [Quick start](#quick-start).
 
 ## What's inside
@@ -158,7 +160,7 @@ Turn it on, pick its channels, and anyone on the mesh can type to it. Every answ
 - `nodes`, `repeaters`, `whois <name>`: from the app's own node table.
 - Games, off until you turn them on (one switch on the Bot page). Play money only, every reply one radio message, and every game command starts with `!` so ordinary chat never starts one:
   - `!bj <bet>`: blackjack, then `!bj hit`, `stand` or `double`. Dealer stands on 17, blackjack pays 3:2.
-  - `!mines <bet> [1-5]`: minefield on a 4x4 grid, `!mines <cell>` digs, `!mines cash` cashes out.
+  - `!mines <bet> [1-5]`: minefield on a 4x4 grid with 1 to 5 mines (3 if not given), `!mines <1-16>` digs, `!mines cash` cashes out.
   - `!roulette <bet> <red|black|odd|even|low|high|0-36>`: a European wheel.
   - `!rr <bet> <1-5>`: Russian roulette, more bullets pay more.
   - `!ttt`: tic-tac-toe against the bot, `!ttt <1-9>` moves.

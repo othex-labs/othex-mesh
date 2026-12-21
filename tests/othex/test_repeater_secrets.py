@@ -67,6 +67,10 @@ async def test_password_commands_and_replies_are_not_logged(test_db, caplog):
     mc.start_auto_message_fetching = AsyncMock()
 
     prev = radio_manager._meshcore
+    # The command takes the radio operation lock; leave no lock behind that a
+    # later test's event loop would inherit.
+    prev_lock = radio_manager._operation_lock
+    radio_manager._operation_lock = None
     try:
         with (
             caplog.at_level(logging.DEBUG),
@@ -82,6 +86,7 @@ async def test_password_commands_and_replies_are_not_logged(test_db, caplog):
             got = await send_repeater_command(KEY, CommandRequest(command="get guest.password"))
     finally:
         radio_manager._meshcore = prev
+        radio_manager._operation_lock = prev_lock
 
     assert sent.response == SECRET and got.response == SECRET  # the operator still sees it
     logged = "\n".join(r.getMessage() for r in caplog.records)

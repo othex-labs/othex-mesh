@@ -21,6 +21,13 @@
 - An [install guide](docs/INSTALL.md) for Ubuntu, Debian, Raspberry Pi OS, Arch, macOS, Windows and Docker, with start at boot, updates and backups. With HTTPS on, the Docker setup script serves on port 8444.
 - Each release publishes a container image, `ghcr.io/othex-labs/othex-mesh` for x86-64 and 64-bit ARM, and a zip with the web pages already built, for installs without Node.js ([install guide](docs/INSTALL.md)).
 - New README front page, issue forms, the full Code of Conduct and a social preview image.
+- Review fixes: every one of the 34 `help ask` keywords typed bare skips the AI; web results count as DuckDuckGo only on duckduckgo.com itself; the control-character clean-up uses explicit ranges.
+- Contacts on radio: only the radio's "not found" answer uncounts a contact; a check that times out or fails leaves the count alone.
+- Radio page auto-add: the "replace the oldest" note shows only when the server allows it, a save checks it is still the same radio, and a failed read keeps Save off.
+- Docker: the image builds again; password login is on from the first start; the generated `docker-compose.yml` is readable only by you; the guide covers TCP radios and that Docker listens on every address.
+- Install guides: env file comments go on their own lines (systemd keeps an inline comment as part of the value), and `set-password` is given the password file. The Windows guide uses the selector event loop (needed for MQTT), starts Othex Mesh before sign-in as your own user, and pairs Bluetooth radios with the radio link's pairing helper.
+- Small screens: Nodes keeps two-line rows below 1024 px, the map legend sits clear of the zoom buttons, and the header shows the radio name from 768 px.
+- Tests: a repeater test no longer leaves the radio lock behind for the next test, and a timing test allows for the Windows clock tick.
 
 ## [1.1.5] - 2026-12-20
 

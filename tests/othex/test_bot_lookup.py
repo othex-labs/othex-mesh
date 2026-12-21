@@ -838,8 +838,11 @@ class TestEngineAsk:
         kw = llm.calls[0][1]
         # The LLM gets the same absolute deadline the pre-search had: no
         # fresh second on top of a used-up budget.
+        # The event loop may wake a timer up to one clock tick early (about
+        # 16 ms on Windows), so allow that much.
         loop = asyncio.get_running_loop()
-        assert kw["deadline"] <= loop.time() and kw["timeout"] <= 0.3
+        tick = time.get_clock_info("monotonic").resolution
+        assert kw["deadline"] <= loop.time() + tick and kw["timeout"] <= 0.3
         assert "budget" not in kw
 
     async def test_sports_follow_up_reruns_scores(self):
