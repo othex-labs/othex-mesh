@@ -1,0 +1,420 @@
+/* ============================================================
+   Othex theme — the default theme.
+   Near-black background, #96969c text, #85858c muted text,
+   filled deep-teal buttons (#173b41 on #8ccbd3), no bold,
+   no decorative borders (border color = background).
+   --primary is the light teal so text/ring/tint accents stay
+   readable; filled primary buttons are re-colored below.
+   ============================================================ */
+
+/* Othex UI tokens. Defaults follow whatever theme is active, so the
+   shared components (src/othex/ui) also work in the upstream themes. */
+:root {
+  --surface-1: var(--background);
+  --surface-2: var(--card);
+  --surface-3: var(--muted);
+  --text: var(--foreground);
+  --text-muted: var(--muted-foreground);
+  --text-faint: var(--muted-foreground);
+  --accent-teal: var(--primary);
+  --othex-radius: 10px;
+  --ox-tone-ok: var(--status-connected);
+  --ox-tone-warn: var(--warning);
+  --ox-tone-off: var(--status-disconnected);
+  --ox-tone-info: var(--primary);
+  --ox-switch-on: var(--primary);
+  --ox-switch-knob-on: var(--primary-foreground);
+  --ox-switch-off: var(--muted);
+  --ox-switch-knob-off: var(--muted-foreground);
+}
+
+/* Body text: 15 px on phones, 14 px on larger screens (scales with text size). */
+.ox-body {
+  font-size: 0.875rem;
+  line-height: 1.45;
+}
+@media (max-width: 767px) {
+  .ox-body {
+    font-size: 0.9375rem;
+  }
+}
+
+:root[data-theme='othex'] {
+  /* Othex UI tokens */
+  --surface-1: 240 8% 5%; /* page */
+  --surface-2: 240 5% 8%; /* cards, rows */
+  --surface-3: 240 5% 12%; /* raised, pressed, chips */
+  --text: 240 3% 60%; /* #96969c */
+  --text-muted: 240 3% 54%; /* #85858c */
+  --text-faint: 240 3% 45%;
+  --accent-teal: 187 45% 69%; /* #8ccbd3 */
+  --ox-tone-ok: 165 32% 48%;
+  --ox-tone-warn: 38 45% 56%;
+  --ox-tone-off: 240 3% 42%;
+  --ox-tone-info: 187 45% 62%;
+  --ox-switch-on: 189 48% 24%;
+  --ox-switch-knob-on: 187 45% 69%;
+  --ox-switch-off: 240 5% 17%;
+  --ox-switch-knob-off: 240 3% 50%;
+
+  --background: 240 8% 5%; /* #0c0c0e */
+  --foreground: 240 3% 60%; /* #96969c */
+  --card: 240 5% 8%;
+  --card-foreground: 240 3% 60%;
+  --popover: 240 5% 9%;
+  --popover-foreground: 240 3% 60%;
+  --primary: 187 45% 69%; /* #8ccbd3 */
+  --primary-foreground: 189 48% 17%; /* #173b41 */
+  --secondary: 240 5% 12%;
+  --secondary-foreground: 240 3% 60%;
+  --muted: 240 5% 11%;
+  --muted-foreground: 240 3% 54%; /* #85858c */
+  --accent: 240 5% 14%;
+  --accent-foreground: 240 3% 66%;
+  --destructive: 0 32% 30%;
+  --destructive-foreground: 0 0% 93%; /* raised contrast on dark red */
+  --border: 240 8% 5%;
+  --input: 240 5% 20%;
+  --ring: 187 45% 69%;
+  --radius: 10px;
+
+  --othex-button: 189 48% 17%; /* #173b41 */
+  --othex-button-hover: 189 46% 21%;
+  --othex-button-foreground: 187 45% 69%; /* #8ccbd3 */
+
+  --msg-outgoing: 189 28% 11%;
+  --msg-incoming: 240 5% 10%;
+  --status-connected: 165 32% 48%;
+  --status-disconnected: 240 3% 40%;
+  --warning: 38 45% 56%;
+  --warning-foreground: 38 50% 10%;
+  --success: 165 32% 48%;
+  --success-foreground: 240 8% 5%;
+  --info: 187 45% 62%;
+  --info-foreground: 240 8% 5%;
+  --region-override: 270 30% 66%;
+  --favorite: 43 55% 56%;
+  --console: 187 30% 62%;
+  --console-command: 187 45% 72%;
+  --console-bg: 240 8% 3%;
+  --badge-unread: var(--othex-button);
+  --badge-unread-foreground: var(--othex-button-foreground);
+  /* Mentions: the same teal turned around (light fill, deep text), so they stand out without red. */
+  --badge-mention: 187 32% 52%;
+  --badge-mention-foreground: 189 48% 10%;
+  --toast-error: 0 22% 12%;
+  --toast-error-foreground: 0 35% 76%;
+  --toast-error-border: 0 22% 12%;
+  --code-editor-bg: 240 6% 10%;
+  --scrollbar: 240 5% 16%;
+  --scrollbar-hover: 240 5% 22%;
+  --overlay: 0 0% 0%;
+}
+
+/* Othex light: the same look inverted. Soft dark-gray text on a pale page,
+   the deep-teal filled buttons kept, no borders, no bold. */
+:root[data-theme='othex-light'] {
+  color-scheme: light;
+  --surface-1: 240 6% 95%;
+  --surface-2: 240 8% 99%;
+  --surface-3: 240 5% 90%;
+  --text: 240 4% 30%;
+  --text-muted: 240 3% 40%;
+  --text-faint: 240 3% 50%;
+  --accent-teal: 188 57% 28%;
+  --ox-tone-ok: 165 40% 34%;
+  --ox-tone-warn: 35 60% 40%;
+  --ox-tone-off: 240 3% 58%;
+  --ox-tone-info: 188 57% 32%;
+  --ox-switch-on: 189 48% 24%;
+  --ox-switch-knob-on: 187 45% 69%;
+  --ox-switch-off: 240 5% 84%;
+  --ox-switch-knob-off: 0 0% 100%;
+
+  --background: 240 6% 95%;
+  --foreground: 240 4% 30%;
+  --card: 240 8% 99%;
+  --card-foreground: 240 4% 30%;
+  --popover: 240 8% 99%;
+  --popover-foreground: 240 4% 30%;
+  --primary: 188 57% 28%;
+  --primary-foreground: 187 45% 69%;
+  --secondary: 240 5% 90%;
+  --secondary-foreground: 240 4% 30%;
+  --muted: 240 5% 91%;
+  --muted-foreground: 240 3% 40%;
+  --accent: 240 5% 88%;
+  --accent-foreground: 240 5% 22%;
+  --destructive: 0 40% 42%;
+  --destructive-foreground: 0 0% 98%;
+  --border: 240 6% 95%;
+  --input: 240 5% 82%;
+  --ring: 188 57% 28%;
+  --radius: 10px;
+
+  --othex-button: 189 48% 17%; /* #173b41, kept */
+  --othex-button-hover: 189 46% 22%;
+  --othex-button-foreground: 187 45% 69%; /* #8ccbd3, kept */
+
+  --msg-outgoing: 187 30% 90%;
+  --msg-incoming: 240 8% 99%;
+  --status-connected: 165 40% 34%;
+  --status-disconnected: 240 3% 58%;
+  --warning: 35 60% 40%;
+  --warning-foreground: 0 0% 100%;
+  --success: 165 40% 34%;
+  --success-foreground: 0 0% 100%;
+  --info: 188 57% 32%;
+  --info-foreground: 0 0% 100%;
+  --region-override: 270 35% 45%;
+  --favorite: 40 70% 40%;
+  --console: 188 40% 30%;
+  --console-command: 188 57% 24%;
+  --console-bg: 240 6% 92%;
+  --badge-unread: var(--othex-button);
+  --badge-unread-foreground: var(--othex-button-foreground);
+  /* Mentions: pale teal with deep-teal text, next to the dark unread badge. */
+  --badge-mention: 187 42% 80%;
+  --badge-mention-foreground: 189 55% 18%;
+  --toast-error: 0 40% 95%;
+  --toast-error-foreground: 0 40% 32%;
+  --toast-error-border: 0 40% 95%;
+  --code-editor-bg: 240 6% 92%;
+  --scrollbar: 240 5% 80%;
+  --scrollbar-hover: 240 5% 70%;
+  --overlay: 240 10% 10%;
+}
+
+[data-theme^='othex'] body {
+  background: hsl(var(--background));
+}
+
+/* No bold anywhere: cap every heavy weight at 500. */
+[data-theme^='othex'] .font-semibold,
+[data-theme^='othex'] .font-bold,
+[data-theme^='othex'] .font-extrabold,
+[data-theme^='othex'] .font-black,
+[data-theme^='othex'] .\[\&_\.name\]\:font-semibold .name,
+[data-theme^='othex'] b,
+[data-theme^='othex'] strong,
+[data-theme^='othex'] th,
+[data-theme^='othex'] h1,
+[data-theme^='othex'] h2,
+[data-theme^='othex'] h3,
+[data-theme^='othex'] h4,
+[data-theme^='othex'] h5,
+[data-theme^='othex'] h6,
+[data-theme^='othex'] optgroup {
+  font-weight: 500 !important;
+}
+
+/* Touch targets stay at least 44 px at every text size. The 11 steps are in
+   rem, so Small text (90%) would shrink a 44 px button to 39.6 px. */
+[data-theme^='othex'] .h-11,
+[data-theme^='othex'] .min-h-11 {
+  min-height: 44px;
+}
+[data-theme^='othex'] .w-11,
+[data-theme^='othex'] .min-w-11 {
+  min-width: 44px;
+}
+
+/* Filled buttons: deep teal with light teal text. */
+[data-theme^='othex'] .bg-primary,
+[data-theme^='othex'] .focus\:bg-primary:focus {
+  background-color: hsl(var(--othex-button));
+}
+
+[data-theme^='othex'] .text-primary-foreground,
+[data-theme^='othex'] .focus\:text-primary-foreground:focus {
+  color: hsl(var(--othex-button-foreground));
+}
+
+[data-theme^='othex'] .bg-primary:hover:not(:disabled),
+[data-theme^='othex'] .hover\:bg-primary\/90:hover:not(:disabled) {
+  background-color: hsl(var(--othex-button-hover));
+}
+
+/* Outline buttons become filled too (Othex look: filled buttons, no outlines). */
+[data-theme^='othex'] button.border-input,
+[data-theme^='othex'] a.border-input {
+  border-color: transparent;
+  background-color: hsl(var(--othex-button));
+  color: hsl(var(--othex-button-foreground));
+}
+
+[data-theme^='othex'] button.border-input:hover:not(:disabled),
+[data-theme^='othex'] a.border-input:hover {
+  background-color: hsl(var(--othex-button-hover));
+}
+
+/* Toast action buttons (e.g. Undo): filled deep teal, a 44px tap target.
+   Sonner's own [data-button] rule outranks the shared actionButton class. */
+[data-theme^='othex'] [data-sonner-toast] [data-button]:not([data-cancel]) {
+  background: hsl(var(--othex-button));
+  color: hsl(var(--othex-button-foreground));
+  font-weight: 500;
+  min-height: 2.75rem;
+  padding: 0 1rem;
+}
+[data-theme^='othex'] [data-sonner-toast] [data-button]:not([data-cancel]):hover {
+  background: hsl(var(--othex-button-hover));
+}
+[data-theme^='othex'] [data-sonner-toast] [data-button]:not([data-cancel]):focus-visible {
+  box-shadow: 0 0 0 2px hsl(var(--ring));
+}
+
+/* ── Calm controls (both Othex themes) ─────────────────────── */
+
+/* Inputs: filled, no outline border (the focus ring still shows). */
+[data-theme^='othex'] input.border-input,
+[data-theme^='othex'] textarea.border-input,
+[data-theme^='othex'] select {
+  border-color: transparent;
+  background-color: hsl(var(--card));
+}
+/* On a card, a field takes the next step up so it stays visible. */
+[data-theme^='othex'] .bg-card input.border-input,
+[data-theme^='othex'] .bg-card textarea.border-input,
+[data-theme^='othex'] .bg-card select {
+  background-color: hsl(var(--secondary));
+}
+
+/* No divider lines inside settings forms. */
+[data-theme^='othex'] [data-settings-body] [role='separator'],
+[data-theme^='othex'] [data-settings-body] hr {
+  display: none;
+}
+
+/* Red and amber buttons fold back into the palette: the label carries the meaning. */
+[data-theme^='othex'] button.bg-destructive,
+[data-theme^='othex'] button.bg-warning,
+[data-theme^='othex'] button[class*='bg-destructive/'],
+[data-theme^='othex'] button[class*='bg-warning/'],
+[data-theme^='othex'] button.border-destructive,
+[data-theme^='othex'] button.border-warning,
+[data-theme^='othex'] button[class*='border-destructive/'],
+[data-theme^='othex'] button[class*='border-warning/'],
+[data-theme^='othex'] button.text-destructive,
+[data-theme^='othex'] button.text-warning {
+  border-color: transparent;
+  background-color: hsl(var(--othex-button));
+  color: hsl(var(--othex-button-foreground));
+}
+[data-theme^='othex'] button.bg-destructive:hover:not(:disabled),
+[data-theme^='othex'] button.bg-warning:hover:not(:disabled),
+[data-theme^='othex'] button[class*='bg-destructive/']:hover:not(:disabled),
+[data-theme^='othex'] button[class*='bg-warning/']:hover:not(:disabled),
+[data-theme^='othex'] button.border-destructive:hover:not(:disabled),
+[data-theme^='othex'] button.border-warning:hover:not(:disabled),
+[data-theme^='othex'] button[class*='border-destructive/']:hover:not(:disabled),
+[data-theme^='othex'] button[class*='border-warning/']:hover:not(:disabled),
+[data-theme^='othex'] button.text-destructive:hover:not(:disabled),
+[data-theme^='othex'] button.text-warning:hover:not(:disabled) {
+  background-color: hsl(var(--othex-button-hover));
+}
+
+/* Warning, error and success boxes (tinted fill + tinted border): card fill,
+   muted text and a small tone dot. */
+[data-theme^='othex']
+  :is(div, p)[class*='bg-destructive/'][class*='border-destructive/']:not(.rounded-full),
+[data-theme^='othex']
+  :is(div, p)[class*='bg-warning/'][class*='border-warning/']:not(.rounded-full),
+[data-theme^='othex']
+  :is(div, p)[class*='bg-success/'][class*='border-success/']:not(.rounded-full),
+[data-theme^='othex']
+  :is(div, p)[class*='bg-status-connected/'][class*='border-status-connected/']:not(.rounded-full) {
+  position: relative;
+  border-color: transparent;
+  background-color: hsl(var(--card));
+  color: hsl(var(--muted-foreground));
+  padding-left: 1.75rem;
+}
+[data-theme^='othex']
+  :is(div, p)[class*='bg-destructive/'][class*='border-destructive/']:not(.rounded-full)::before,
+[data-theme^='othex']
+  :is(div, p)[class*='bg-warning/'][class*='border-warning/']:not(.rounded-full)::before,
+[data-theme^='othex']
+  :is(div, p)[class*='bg-success/'][class*='border-success/']:not(.rounded-full)::before,
+[data-theme^='othex']
+  :is(div, p)[class*='bg-status-connected/'][class*='border-status-connected/']:not(
+    .rounded-full
+  )::before {
+  content: '';
+  position: absolute;
+  left: 0.75rem;
+  top: 0.95em;
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 9999px;
+  background-color: hsl(var(--ox-tone-warn));
+}
+[data-theme^='othex']
+  :is(div, p)[class*='bg-success/'][class*='border-success/']:not(.rounded-full)::before,
+[data-theme^='othex']
+  :is(div, p)[class*='bg-status-connected/'][class*='border-status-connected/']:not(
+    .rounded-full
+  )::before {
+  background-color: hsl(var(--ox-tone-ok));
+}
+[data-theme^='othex']
+  :is(div, p)[class*='bg-destructive/'][class*='border-destructive/']:not(.rounded-full)
+  :not(button):not(a),
+[data-theme^='othex']
+  :is(div, p)[class*='bg-warning/'][class*='border-warning/']:not(.rounded-full)
+  :not(button):not(a),
+[data-theme^='othex']
+  :is(div, p)[class*='bg-success/'][class*='border-success/']:not(.rounded-full)
+  :not(button):not(a),
+[data-theme^='othex']
+  :is(div, p)[class*='bg-status-connected/'][class*='border-status-connected/']:not(.rounded-full)
+  :not(button):not(a) {
+  color: inherit;
+}
+
+/* Disabled buttons: the same teal, half strength. */
+[data-theme^='othex'] button:disabled {
+  opacity: 0.5;
+}
+[data-theme^='othex'] button.bg-primary:disabled,
+[data-theme^='othex'] button.border-input:disabled {
+  background-color: hsl(var(--othex-button));
+  color: hsl(var(--othex-button-foreground));
+}
+
+/* Map zoom buttons: 44 px targets in the theme's colors (Othex maps use .ox-map). */
+.ox-map .leaflet-bar a {
+  width: 44px;
+  height: 44px;
+  line-height: 44px;
+  background: hsl(var(--card));
+  color: hsl(var(--foreground));
+  border-bottom: none;
+}
+
+/* ── Motion ─────────────────────────────────────────────────── */
+
+/* Pages fade in; opacity only, so nothing shifts. */
+@keyframes ox-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+.ox-page-fade {
+  animation: ox-fade-in 140ms ease-out both;
+}
+
+/* Reduced motion: no animations or smooth scrolling, in every theme. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

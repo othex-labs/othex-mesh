@@ -1,0 +1,22 @@
+# Othex Mesh radio link for a USB companion plugged into this host.
+# Install: cp othex-radio-link.service ~/.config/systemd/user/
+#          cp usb.example.json ~/.config/othex-mesh/radio-link.json  (edit serial_port)
+#          systemctl --user daemon-reload && systemctl --user enable --now othex-radio-link
+# Paths below assume the checkout is ~/othex-mesh with its venv in .venv; edit them if not.
+# Log and status files go to othex/radio-link/logs/ (relative paths in the config).
+# Undo:    systemctl --user disable --now othex-radio-link && rm ~/.config/systemd/user/othex-radio-link.service
+[Unit]
+Description=Othex Mesh radio link (USB companion -> TCP 127.0.0.1)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/othex-mesh/othex/radio-link
+ExecStart=%h/othex-mesh/.venv/bin/python othex_radio_link.py --config %h/.config/othex-mesh/radio-link.json
+Restart=always
+RestartSec=5
+Nice=5
+MemoryMax=256M
+
+[Install]
+WantedBy=default.target

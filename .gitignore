@@ -1,0 +1,39 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+!scripts/build/
+!scripts/build/**
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+frontend/node_modules/
+frontend/test-results/
+
+# Frontend build output (built from source by end users)
+frontend/dist/
+frontend/prebuilt/
+frontend/.eslintcache
+
+# Release artifacts
+remoteterm-prebuilt-frontend-v*.zip
+
+# reference libraries
+references/
+
+# ancillary LLM files
+.claude/
+.codex
+
+# local Docker compose files
+docker-compose.yml
+docker-compose.yaml
+.docker-certs/
+
+# HA test environment (created by scripts/setup/start_ha_test_env.sh)
+ha_test_config/
+
+# Othex: a symlinked node_modules (no trailing slash, so links match too)
+frontend/node_modules

@@ -1,0 +1,1098 @@
+"""Multi-radio profiles: extra radios feed one shared archive.
+
+Every radio here is the in-process fake radio served by the real radio link
+over TCP on 127.0.0.1 (ephemeral ports), so the server's meshcore client talks
+to it exactly as it would to a real link. Nothing reaches a real radio.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import importlib
+import sys
+import time
+from pathlib import Path
+
+import httpx
+import pytest
+from fastapi import FastAPI, HTTPException
+
+LINK_DIR = Path(__file__).resolve().parents[2] / "othex" / "radio-link"
+if str(LINK_DIR) not in sys.path:
+    sys.path.insert(0, str(LINK_DIR))
+
+link = importlib.import_module("othex_radio_link")
+fake = importlib.import_module("fake_radio")
+
+from app.othex import hooks, radio_store, radios, radios_api, readonly  # noqa: E402
+
+# ----------------------------------------------------------------- helpers
+
+
+async def until(cond, timeout: float = 10.0, what: str = "condition"):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        value = cond()
+        if asyncio.iscoroutine(value):
+            value = await value
+        if value:
+            return value
+        await asyncio.sleep(0.05)
+    raise AssertionError(f"timed out waiting for {what}")
+
+
+class FakeLink:
+    """A fake radio behind the real radio link, on an ephemeral port."""
+
+    def __init__(self, seed: int, read_only: bool = True):
+        self.lk = link.Link(
+            link.FakeBackend(traffic=False, seed=seed),
+            ["127.0.0.1"],
+            0,
+            allow=["127.0.0.1/32"],
+            read_only=read_only,
+        )
+        self.task: asyncio.Task | None = None
+        self.port = 0
+
+    @property
+    def radio(self):
+        return self.lk.backend.radio
+
+    async def start(self):
+        self.task = asyncio.create_task(self.lk.backend.run())
+        await self.lk.bind()
+        await until(lambda: self.lk.backend.connected, 3, "fake radio up")
+        self.port = self.lk.servers[0].sockets[0].getsockname()[1]
+        return self
+
+    async def stop(self):
+        for srv in self.lk.servers:
+            srv.close()
+        await self.lk.backend.close()
+        if self.task:
+            self.task.cancel()
+
+
+@pytest.fixture
+async def profile(test_db, monkeypatch):
+    monkeypatch.setattr(radio_store, "db", test_db)
+    monkeypatch.setattr(radios, "BACKOFF_BASE", 0.05)
+    monkeypatch.setattr(radios, "BACKOFF_MAX", 0.5)
+    monkeypatch.setattr(radios, "LIVENESS_POLL", 0.1)
+    mgr = radios.ProfileRadios()
+    monkeypatch.setattr(radios, "manager", mgr)
+    monkeypatch.setattr(radios_api, "manager", mgr)
+    # no background DM retries outliving the test
+    from app.services import message_send
+
+    monkeypatch.setattr(message_send, "DM_SEND_MAX_ATTEMPTS", 1)
+    await mgr.start()
+    links: list[FakeLink] = []
+
+    async def new_link(seed: int, read_only: bool = True) -> FakeLink:
+        fl = await FakeLink(seed, read_only).start()
+        links.append(fl)
+        return fl
+
+    mgr.new_link = new_link  # type: ignore[attr-defined]
+    try:
+        yield mgr
+    finally:
+        await mgr.stop()
+        for fl in links:
+            await fl.stop()
+
+
+async def add_ready(mgr, label: str, fl: FakeLink) -> int:
+    row = await mgr.add(label, "tcp", "127.0.0.1", fl.port)
+    rid = row["id"]
+    await until(lambda: rid in mgr.links and mgr.links[rid].ready, 15, f"{label} ready")
+    return rid
+
+
+async def message_ids(db, text_like: str) -> list[int]:
+    async with db.readonly() as conn:
+        async with conn.execute(
+            "SELECT id FROM messages WHERE text LIKE ? ORDER BY id", (f"%{text_like}",)
+        ) as cur:
+            return [r["id"] for r in await cur.fetchall()]
+
+
+def api_client() -> httpx.AsyncClient:
+    app = FastAPI()
+    app.include_router(radios_api.router, prefix="/api")
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t")
+
+
+# ----------------------------------------------------------------- tests
+
+
+async def test_same_channel_packet_on_two_radios_is_one_message_with_two_heard_rows(
+    profile, test_db
+):
+    a_link, b_link = await profile.new_link(7), await profile.new_link(8)
+    a = await add_ready(profile, "Truck", a_link)
+    b = await add_ready(profile, "Base", b_link)
+
+    ra = a_link.radio
+    raw = ra.emit_channel_message(
+        1, ra.chatters[1], "net check from the north side", path=[ra.repeaters[0]]
+    )
+    b_link.radio._rx_log(raw, 4.5, -90)  # the same packet reaches the second radio
+
+    async def two_heard():
+        ids = await message_ids(test_db, "net check from the north side")
+        if len(ids) != 1:
+            return False
+        rows = (await radio_store.heard_for_messages(ids))[ids[0]]
+        return rows if {r["radio_id"] for r in rows} == {a, b} else False
+
+    rows = await until(two_heard, 10, "two heard rows")
+    assert len(await message_ids(test_db, "net check from the north side")) == 1
+    by_radio = {r["radio_id"]: r for r in rows}
+    assert by_radio[a]["path"] == ra.repeaters[0].hash(ra.path_hash_mode + 1).hex()
+    assert by_radio[a]["path_len"] == 1
+    assert by_radio[b]["snr"] == 4.5 and by_radio[b]["rssi"] == -90
+    assert {r["label"] for r in rows} == {"Truck", "Base"}
+    assert all(r["kind"] == "heard" for r in rows)
+
+    mid = (await message_ids(test_db, "net check from the north side"))[0]
+    async with api_client() as client:
+        res = await client.get(f"/api/othex/radios/heard?ids=0,{mid}")
+    assert res.status_code == 200
+    body = res.json()
+    assert body["0"] == [] and len(body[str(mid)]) == 2
+
+
+async def test_dm_to_a_secondary_is_stored_with_its_via_tag(profile, test_db):
+    fl = await profile.new_link(7)
+    rid = await add_ready(profile, "Truck", fl)
+    gull = fl.radio.chatters[0]
+    fl.radio.emit_dm(gull, "meet at the north gate")
+
+    ids = await until(lambda: message_ids(test_db, "meet at the north gate"), 10, "DM stored")
+    async with test_db.readonly() as conn:
+        async with conn.execute(
+            "SELECT type, conversation_key, outgoing FROM messages WHERE id = ?", (ids[0],)
+        ) as cur:
+            row = await cur.fetchone()
+    assert row["type"] == "PRIV" and row["outgoing"] == 0
+    assert row["conversation_key"] == gull.pub.hex()
+
+    async def via_recorded():  # the heard row lands just after the message row
+        heard = (await radio_store.heard_for_messages(ids))[ids[0]]
+        return any(r["kind"] == "received" for r in heard)
+
+    await until(via_recorded, 10, "via tag")
+    async with api_client() as client:
+        res = await client.get(f"/api/othex/messages/{ids[0]}/heard")
+    assert res.status_code == 200
+    via = [r for r in res.json() if r["kind"] == "received"]
+    assert [r["radio_id"] for r in via] == [rid]
+    assert via[0]["label"] == "Truck"
+    # the DM thread now prefers this radio for replies to Gull
+    assert await profile.pick_for_dm(gull.pub.hex()) == rid
+
+
+async def test_queue_drains_into_the_profile_on_connect(profile, test_db):
+    fl = await profile.new_link(7)
+    assert len(fl.radio.queue) == 3  # 2 channel + 1 DM waiting on the radio
+    rid = await add_ready(profile, "Truck", fl)
+    assert profile.links[rid].drained == 3
+    assert fl.radio.queue == []
+    chan = await message_ids(test_db, "anyone on tonight?")
+    dm = await message_ids(test_db, "hey, are you around? (queued while you were away)")
+    assert len(chan) == 1 and len(dm) == 1
+    heard = await radio_store.heard_for_messages(chan + dm)
+    assert [r["radio_id"] for r in heard[chan[0]]] == [rid]
+    assert [(r["radio_id"], r["kind"]) for r in heard[dm[0]]] == [(rid, "received")]
+    # the radio's own contacts joined the profile without touching routes
+    from app.repository import ContactRepository
+
+    gull = await ContactRepository.get_by_key(fl.radio.chatters[0].pub.hex())
+    assert gull is not None and gull.direct_path_len == -1
+    route = await radio_store.get_radio_contact(rid, gull.public_key)
+    assert route is not None and route["out_path_len"] >= 0  # kept per radio
+
+
+async def test_reconnects_after_the_link_drops(profile):
+    fl = await profile.new_link(7)
+    rid = await add_ready(profile, "Truck", fl)
+    sec = profile.links[rid]
+    assert sec.connects >= 1
+    status = await profile.status_of(rid)
+    assert status["online"] is True and status["pubkey"] == fl.radio.pub.hex()
+    before = sec.connects  # a slow first handshake under load may already have retried
+
+    fl.lk.backend._set_state(False, "test: radio lost")
+    await until(lambda: not sec.online, 10, "offline")
+    assert (await profile.status_of(rid))["online"] is False
+
+    fl.lk.backend._set_state(True, "test: radio back")
+    await until(lambda: sec.ready and sec.connects > before, 30, "reconnected")
+    assert (await profile.status_of(rid))["online"] is True
+
+
+async def test_remove_a_radio_keeps_the_archive(profile, test_db):
+    fl = await profile.new_link(7)
+    rid = await add_ready(profile, "Truck", fl)
+    chan = await message_ids(test_db, "anyone on tonight?")
+    assert chan
+
+    async with api_client() as client:
+        listed = (await client.get("/api/othex/radios")).json()
+        assert [r["id"] for r in listed["radios"] if not r["is_primary"]] == [rid]
+        assert "own keys" in listed["note"]
+        primary = next(r for r in listed["radios"] if r["is_primary"])
+        assert (await client.delete(f"/api/othex/radios/{primary['id']}")).status_code == 409
+        res = await client.delete(f"/api/othex/radios/{rid}")
+        assert res.status_code == 200
+        listed = (await client.get("/api/othex/radios")).json()
+        assert [r["id"] for r in listed["radios"] if not r["is_primary"]] == []
+
+    assert rid not in profile.links
+    await until(lambda: fl.lk.client is None, 5, "link client closed")
+    assert await message_ids(test_db, "anyone on tonight?") == chan  # archive stays
+    heard = (await radio_store.heard_for_messages(chan))[chan[0]]
+    assert heard and heard[0]["label"] == "Removed radio"
+
+
+async def test_add_radio_validation(profile):
+    fl = await profile.new_link(7)
+    async with api_client() as client:
+        ok = await client.post(
+            "/api/othex/radios",
+            json={"label": "Truck", "transport": "tcp", "address": "127.0.0.1", "port": fl.port},
+        )
+        assert ok.status_code == 200 and ok.json()["label"] == "Truck"
+        dup = await client.post(
+            "/api/othex/radios",
+            json={"label": "Again", "transport": "tcp", "address": "127.0.0.1", "port": fl.port},
+        )
+        assert dup.status_code == 409  # a link serves one client; no self-kicking
+        ble = await client.post(
+            "/api/othex/radios", json={"label": "BT", "transport": "ble", "address": "AA:BB"}
+        )
+        assert ble.status_code == 422
+        no_port = await client.post(
+            "/api/othex/radios", json={"label": "X", "transport": "tcp", "address": "10.0.0.9"}
+        )
+        assert no_port.status_code == 422
+        prof = await client.patch("/api/othex/profile", json={"name": "Rowan"})
+        assert prof.status_code == 200
+        assert (await client.get("/api/othex/profile")).json()["name"] == "Rowan"
+
+
+async def test_read_only_guard_covers_secondaries(profile, monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "radio_read_only", True)
+    readonly.install_command_guard()
+    fl = await profile.new_link(7, read_only=False)  # link filter OFF: only the server guard
+    rid = await add_ready(profile, "Truck", fl)  # connect, sync and drain all still work
+    assert profile.links[rid].drained == 3
+
+    res = await profile.links[rid].mc.commands.send_advert(flood=False)
+    assert res.type.name == "ERROR" and res.payload.get("reason") == "read_only"
+
+    with pytest.raises(HTTPException) as exc:
+        await radios_api.send_channel(
+            radios_api.RadioSendChannel(
+                channel_key=fake.hashtag_key("#test").hex().upper(), text="hello", radio_id=rid
+            )
+        )
+    assert exc.value.status_code == 422
+    assert fl.radio.transmitted == []
+    assert hooks.is_transmit_route("POST", "/api/othex/radios/send/channel")
+    assert hooks.is_transmit_route("POST", "/api/othex/radios/send/direct")
+    assert not hooks.is_transmit_route("POST", "/api/othex/radios")  # config, not a transmit
+
+
+async def test_sends_pick_a_radio_and_own_echo_shows_once(profile, test_db):
+    from app.repository import ChannelRepository
+
+    a_link = await profile.new_link(7, read_only=False)
+    b_link = await profile.new_link(8, read_only=False)
+    a = await add_ready(profile, "Truck", a_link)
+    b = await add_ready(profile, "Base", b_link)
+
+    # channel: explicit radio choice
+    key = fake.hashtag_key("#test").hex().upper()
+    assert await ChannelRepository.get_by_key(key) is not None
+    msg = await radios_api.send_channel(
+        radios_api.RadioSendChannel(channel_key=key, text="hello from the truck", radio_id=a)
+    )
+    assert msg.outgoing and msg.text == "Othex Test Radio: hello from the truck"
+    assert a_link.radio.transmitted  # the fake radio logged the send
+    assert b_link.radio.transmitted == []
+
+    # the other radio hears our own transmission: still one message
+    payload = fake.group_text_payload(
+        fake.hashtag_key("#test"), "Othex Test Radio", "hello from the truck", msg.sender_timestamp
+    )
+    raw = fake.build_packet(fake.ROUTE_FLOOD, fake.PT_GRP_TXT, [], payload, 1)
+    b_link.radio._rx_log(raw, 9.0, -60)
+
+    async def heard_by_b():
+        rows = (await radio_store.heard_for_messages([msg.id]))[msg.id]
+        return rows if any(r["radio_id"] == b for r in rows) else False
+
+    rows = await until(heard_by_b, 10, "echo heard by the second radio")
+    assert len(await message_ids(test_db, "hello from the truck")) == 1
+    assert {(r["radio_id"], r["kind"]) for r in rows} == {(a, "sent"), (b, "heard")}
+
+    # DM: auto picks the radio with the freshest path to the contact
+    gull_b = b_link.radio.chatters[0]
+    b_link.radio.emit_dm(gull_b, "are you at the base?")
+    in_ids = await until(lambda: message_ids(test_db, "are you at the base?"), 10, "DM on Base")
+
+    async def via_base():
+        rows = (await radio_store.heard_for_messages(in_ids))[in_ids[0]]
+        return any(r["radio_id"] == b and r["kind"] == "received" for r in rows)
+
+    await until(via_base, 10, "via tag on Base")
+    dm = await radios_api.send_direct(
+        radios_api.RadioSendDirect(destination=gull_b.pub.hex(), text="yes, at the base")
+    )
+    heard = (await radio_store.heard_for_messages([dm.id]))[dm.id]
+    assert [(r["radio_id"], r["kind"]) for r in heard] == [(b, "sent")]
+    assert any(t["cmd"] for t in b_link.radio.transmitted)
+    # manual override still wins
+    assert await profile.pick_for_dm(gull_b.pub.hex(), a) == a
+
+
+# ----------------------------------------------------------------- edge cases
+
+
+async def _message(mid: int):
+    from app.repository import MessageRepository
+
+    return await MessageRepository.get_by_id(mid)
+
+
+async def test_own_send_heard_directly_by_another_radio_is_not_an_echo(profile, test_db):
+    a_link = await profile.new_link(7, read_only=False)
+    b_link = await profile.new_link(8, read_only=False)
+    a = await add_ready(profile, "Truck", a_link)
+    b = await add_ready(profile, "Base", b_link)
+    key = fake.hashtag_key("#test")
+    msg = await radios_api.send_channel(
+        radios_api.RadioSendChannel(channel_key=key.hex().upper(), text="local only", radio_id=a)
+    )
+    payload = fake.group_text_payload(key, "Othex Test Radio", "local only", msg.sender_timestamp)
+    hs = b_link.radio.path_hash_mode + 1
+
+    # zero hops: the Base radio heard the Truck itself, not a repeater
+    b_link.radio._rx_log(
+        fake.build_packet(fake.ROUTE_FLOOD, fake.PT_GRP_TXT, [], payload, hs), 9, -60
+    )
+
+    async def heard_by_b():
+        rows = (await radio_store.heard_for_messages([msg.id]))[msg.id]
+        return [r for r in rows if r["radio_id"] == b]
+
+    rows = await until(heard_by_b, 10, "local reception recorded")
+    assert rows[0]["path_len"] == 0 and rows[0]["kind"] == "heard"
+    assert (await _message(msg.id)).acked == 0  # the echo watchdog may still resend
+
+    # the main radio's handler takes the same view
+    assert await radios.primary_heard_own_send(
+        fake.build_packet(fake.ROUTE_FLOOD, fake.PT_GRP_TXT, [], payload, hs), 5.0, -70
+    )
+    heard = (await radio_store.heard_for_messages([msg.id]))[msg.id]
+    assert any(r["radio_id"] == profile.primary_id for r in heard)
+    assert (await _message(msg.id)).acked == 0
+
+    # one hop through a repeater: a real echo, counted as before
+    rep = b_link.radio.repeaters[0].hash(hs)
+    b_link.radio._rx_log(
+        fake.build_packet(fake.ROUTE_FLOOD, fake.PT_GRP_TXT, [rep], payload, hs), 3, -80
+    )
+
+    async def echoed():
+        return (await _message(msg.id)).acked >= 1
+
+    await until(echoed, 10, "repeater echo counted")
+    assert len(await message_ids(test_db, "local only")) == 1
+
+
+async def test_primary_hook_inactive_without_extra_radios(profile):
+    key = fake.hashtag_key("#test")
+    payload = fake.group_text_payload(key, "Othex Test Radio", "anything", 1)
+    raw = fake.build_packet(fake.ROUTE_FLOOD, fake.PT_GRP_TXT, [], payload, 1)
+    assert profile.links == {}
+    assert await radios.primary_heard_own_send(raw, 1.0, -90) is False
+
+
+async def test_channel_message_without_raw_packet_is_kept(profile, test_db):
+    fl = await profile.new_link(7)
+    rid = await add_ready(profile, "Truck", fl)
+    ra = fl.radio
+
+    # the raw packet never reaches the server: only the firmware's decoded copy
+    ra._rx_log = lambda *a, **k: None
+    ra.emit_channel_message(1, ra.chatters[1], "only the firmware saw this", path=[ra.repeaters[0]])
+    ids = await until(lambda: message_ids(test_db, "only the firmware saw this"), 10, "stored")
+    heard = (await radio_store.heard_for_messages(ids))[ids[0]]
+    assert [(r["radio_id"], r["kind"]) for r in heard] == [(rid, "heard")]
+    del ra._rx_log
+
+    # both copies arrive: one message, one heard row, no extra path for the second copy
+    ra.emit_channel_message(1, ra.chatters[1], "both ways in", path=[ra.repeaters[0]])
+    ids = await until(lambda: message_ids(test_db, "both ways in"), 10, "stored")
+    await until(lambda: not ra.queue, 10, "firmware copy fetched")
+    await asyncio.sleep(0.3)
+    assert len(await message_ids(test_db, "both ways in")) == 1
+    heard = (await radio_store.heard_for_messages(ids))[ids[0]]
+    assert [r["radio_id"] for r in heard] == [rid]
+    msg = await _message(ids[0])
+    assert len(msg.paths or []) == 1
+
+
+def _fake_dispatch_failing(radio, code_fail: int, slot: int | None = None):
+    real = radio._dispatch
+
+    def dispatch(code, f):
+        if code == code_fail and (slot is None or (len(f) > 1 and f[1] == slot)):
+            return radio._err(1)  # a failed read, not "no such slot" (2)
+        return real(code, f)
+
+    radio._dispatch = dispatch
+
+
+async def test_unreadable_channel_slot_is_never_written_and_queue_stays(profile):
+    fl = await profile.new_link(7, read_only=False)
+    _fake_dispatch_failing(fl.radio, 31, slot=1)  # #test cannot be read
+    rid = await add_ready(profile, "Truck", fl)
+    sec = profile.links[rid]
+    assert sec.slot_unknown == {1}
+    assert 0 in sec.slot_by_key.values() and 1 not in sec.slot_empty
+    assert sec.drain_stopped and sec.drained == 0
+    assert "stay on the radio" in (sec.last_error or "")
+    assert len(fl.radio.queue) == 3  # nothing consumed
+    assert getattr(sec.mc, "_auto_fetch_subscription", None) is None
+
+    # a new channel goes to a slot the radio confirmed empty, never to slot 1
+    empty_before = set(sec.slot_empty)
+    slot, needs_configure, _ = sec.runtime.plan_channel_send_slot("AB" * 16)
+    assert needs_configure and slot in empty_before and slot != 1
+    assert slot in sec.slot_unknown  # pending until the write is confirmed
+    for idx in sorted(sec.slot_empty):
+        sec.runtime.note_channel_slot_loaded(f"{idx:02X}" * 16, idx)
+    with pytest.raises(HTTPException) as exc:
+        sec.runtime.plan_channel_send_slot("CD" * 16)
+    assert exc.value.status_code == 422 and "could not be read" in exc.value.detail
+    # a slot whose contents are no longer known is not reused either
+    sec.runtime.invalidate_cached_channel_slot(f"{min(sec.slot_by_key.values()):02X}" * 16)
+    assert sec.slot_unknown
+
+
+async def test_channel_slot_read_is_retried_once(profile):
+    fl = await profile.new_link(7)
+    real = fl.radio._dispatch
+    failed: list[int] = []
+
+    def flaky(code, f):
+        if code == 31 and f[1] == 1 and not failed:
+            failed.append(1)
+            return fl.radio._err(1)
+        return real(code, f)
+
+    fl.radio._dispatch = flaky
+    rid = await add_ready(profile, "Truck", fl)
+    sec = profile.links[rid]
+    assert failed and sec.slot_unknown == set()
+    assert sec.drained == 3 and not sec.drain_stopped
+
+
+async def test_drain_stops_at_a_message_it_cannot_store(profile, monkeypatch):
+    real = radios.SecondaryLink._store_channel
+
+    async def fail_second(self, payload):
+        if "radio check" in payload.get("text", ""):
+            return False
+        return await real(self, payload)
+
+    monkeypatch.setattr(radios.SecondaryLink, "_store_channel", fail_second)
+    fl = await profile.new_link(7)
+    rid = await add_ready(profile, "Truck", fl)
+    sec = profile.links[rid]
+    assert sec.drained == 1  # the first channel message only
+    assert sec.drain_stopped and "could not be stored" in (sec.last_error or "")
+    assert len(fl.radio.queue) == 1  # the DM after it stays on the radio
+    assert getattr(sec.mc, "_auto_fetch_subscription", None) is None
+
+
+class _FakeTransport:
+    def __init__(self):
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+
+
+class _FakeMC:
+    """Stands in for meshcore.MeshCore in connect-failure tests."""
+
+    instances: list[_FakeMC] = []
+
+    def __init__(self, mode: str):
+        self.mode = mode
+        self.disconnected = False
+        self.stopped = False
+        self.transport = _FakeTransport()
+        self.connection_manager = type("CM", (), {})()
+        self.connection_manager.connection = type("CX", (), {})()
+        self.connection_manager.connection.transport = self.transport
+        self.commands = type("Cmds", (), {})()
+        _FakeMC.instances.append(self)
+
+    async def connect(self):
+        if self.mode == "raise":
+            raise ConnectionError("refused")
+        if self.mode == "none":
+            return None
+        await asyncio.sleep(3600)  # hangs: timeout or cancel
+
+    async def disconnect(self):
+        self.disconnected = True
+
+    def stop(self):
+        self.stopped = True
+
+    async def stop_auto_message_fetching(self):
+        return None
+
+
+@pytest.mark.parametrize("mode", ["raise", "none", "hang"])
+async def test_failed_connect_always_closes_the_instance(profile, monkeypatch, mode):
+    _FakeMC.instances = []
+    monkeypatch.setattr(radios, "CONNECT_TIMEOUT", 0.2)
+    monkeypatch.setattr(radios.SecondaryLink, "_build", lambda self: _FakeMC(mode))
+    row = await radio_store.add_radio("Ghost", "tcp", "192.0.2.50", 5000, True)
+    link = radios.SecondaryLink(profile, row)
+    link.start()
+    await until(lambda: len(_FakeMC.instances) >= 2, 10, "two attempts")
+    await link.stop()
+    assert link.mc is None
+    for mc in _FakeMC.instances:
+        assert mc.stopped and mc.transport.closed
+        assert mc.disconnected
+    assert link.last_error
+
+
+async def test_cancel_during_connect_closes_the_instance(profile, monkeypatch):
+    _FakeMC.instances = []
+    monkeypatch.setattr(radios.SecondaryLink, "_build", lambda self: _FakeMC("hang"))
+    row = await radio_store.add_radio("Ghost", "tcp", "192.0.2.51", 5000, True)
+    link = radios.SecondaryLink(profile, row)
+    link.start()
+    await until(lambda: _FakeMC.instances, 5, "connecting")
+    await asyncio.sleep(0.05)
+    await link.stop()
+    (mc,) = _FakeMC.instances
+    assert mc.disconnected and mc.stopped and mc.transport.closed
+
+
+async def test_routes_follow_resets_and_path_updates(profile):
+    fl = await profile.new_link(7, read_only=False)
+    rid = await add_ready(profile, "Truck", fl)
+    sec = profile.links[rid]
+    gull = fl.radio.chatters[0]
+    route = await radio_store.get_radio_contact(rid, gull.pub.hex())
+    assert route["out_path_len"] >= 0
+
+    # the radio fell back to flood and says so
+    fl.radio.contacts[gull.pub]["out_path_len"] = 0xFF
+    fl.radio.push(bytes([0x81]) + gull.pub)
+
+    async def flood():
+        r = await radio_store.get_radio_contact(rid, gull.pub.hex())
+        return r["out_path_len"] == -1 and r["out_path"] is None
+
+    await until(flood, 10, "route reset stored")
+
+    # a new route learned on the radio
+    rep = fl.radio.repeaters[0]
+    fl.radio.contacts[gull.pub]["out_path_len"] = 1
+    fl.radio.contacts[gull.pub]["out_path"] = rep.hash(1)
+    fl.radio.push(bytes([0x81]) + gull.pub)
+
+    async def learned():
+        r = await radio_store.get_radio_contact(rid, gull.pub.hex())
+        return r["out_path_len"] == 1 and r["out_path"] == rep.hash(1).hex().lower()
+
+    await until(learned, 10, "new route stored")
+
+    # a complete snapshot without the contact drops its route
+    del fl.radio.contacts[gull.pub]
+    async with sec.op_lock:
+        await sec._sync_contacts()
+    r = await radio_store.get_radio_contact(rid, gull.pub.hex())
+    assert r["out_path_len"] == -1
+
+
+async def test_reset_path_on_a_secondary_forgets_the_stored_route(profile):
+    from meshcore.events import Event, EventType
+
+    row = await radio_store.add_radio("Ghost", "tcp", "192.0.2.52", 5000, False)
+    link = radios.SecondaryLink(profile, row)
+    key = "ab" * 32
+    await radio_store.upsert_radio_contact_route(row["id"], key, "aa", 1, 0, 1)
+
+    class Cmds:
+        async def reset_path(self, k):
+            return Event(EventType.OK, {})
+
+    mc = type("MC", (), {})()
+    mc.commands = Cmds()
+    link._wrap_reset_path(mc)
+    res = await mc.commands.reset_path(key)
+    assert res.type == EventType.OK
+    assert (await radio_store.get_radio_contact(row["id"], key))["out_path_len"] == -1
+
+
+async def test_secondary_reports_hash_mode_and_gets_the_flood_scope(profile):
+    fl = await profile.new_link(7, read_only=False)
+    rid = await add_ready(profile, "Truck", fl)
+    sec = profile.links[rid]
+    assert sec.runtime.path_hash_mode_supported is True
+    assert sec.runtime.path_hash_mode == fl.radio.path_hash_mode
+    scope_names = {k for k, v in fake.CMD.items() if v == 54} | {"54"}
+    assert any(e["cmd"] in scope_names for e in fl.radio.changed)
+
+
+async def test_read_only_secondary_does_not_set_the_flood_scope(profile, monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "radio_read_only", True)
+    readonly.install_command_guard()
+    fl = await profile.new_link(7, read_only=False)
+    await add_ready(profile, "Truck", fl)
+    assert fl.radio.changed == []
+
+
+async def test_primary_firmware_dm_gets_its_via_row(profile, test_db):
+    from types import SimpleNamespace
+
+    from app.event_handlers import on_contact_message
+    from app.models import ContactUpsert
+    from app.repository import ContactRepository
+
+    key = "c3" * 32
+    await ContactRepository.upsert(ContactUpsert.from_radio_dict(key, {"adv_name": "Heron"}))
+    await on_contact_message(
+        SimpleNamespace(
+            payload={
+                "public_key": key,
+                "text": "to the main radio",
+                "sender_timestamp": 1234,
+                "txt_type": 0,
+                "path_len": 1,
+            }
+        )
+    )
+    ids = await message_ids(test_db, "to the main radio")
+    heard = (await radio_store.heard_for_messages(ids))[ids[0]]
+    assert [(r["radio_id"], r["kind"]) for r in heard] == [(profile.primary_id, "received")]
+
+
+async def test_room_duplicate_lookup_keeps_the_author_apart(profile, test_db):
+    room = "d4" * 32
+    async with test_db.tx() as conn:
+        for author in ("aa" * 32, "bb" * 32):
+            await conn.execute(
+                "INSERT INTO messages (type, conversation_key, text, sender_timestamp, "
+                "received_at, outgoing, sender_key) VALUES ('PRIV', ?, 'same words', 99, 99, 0, ?)",
+                (room, author),
+            )
+    first = await radio_store.find_incoming_dm(room, "same words", 99, "aa" * 32)
+    second = await radio_store.find_incoming_dm(room, "same words", 99, "bb" * 32)
+    assert first and second and first != second
+
+
+async def test_resend_goes_through_the_radio_that_sent(profile, test_db):
+    a_link = await profile.new_link(7, read_only=False)
+    b_link = await profile.new_link(8, read_only=False)
+    a = await add_ready(profile, "Truck", a_link)
+    await add_ready(profile, "Base", b_link)
+    key = fake.hashtag_key("#test").hex().upper()
+    msg = await radios_api.send_channel(
+        radios_api.RadioSendChannel(channel_key=key, text="say again", radio_id=a)
+    )
+    sent_a = len(a_link.radio.transmitted)
+    res = await radios_api.resend_channel(msg.id, new_timestamp=False)
+    assert res.message_id == msg.id
+    res2 = await radios_api.resend_channel(msg.id, new_timestamp=True)
+    assert res2.message_id != msg.id and res2.message.text == msg.text  # no double prefix
+    assert len(a_link.radio.transmitted) == sent_a + 2
+    assert b_link.radio.transmitted == []
+    heard = (await radio_store.heard_for_messages([res2.message_id]))[res2.message_id]
+    assert [(r["radio_id"], r["kind"]) for r in heard] == [(a, "sent")]
+    assert hooks.is_transmit_route("POST", f"/api/othex/radios/send/resend/{msg.id}")
+
+
+async def test_secondary_on_the_main_radio_connection_is_not_started(test_db, monkeypatch):
+    monkeypatch.setattr(radio_store, "db", test_db)
+    monkeypatch.setattr(radios, "primary_connection", lambda: ("tcp", "127.0.0.1", 5999))
+    await radio_store.ensure_schema()
+    row = await radio_store.add_radio("Old truck", "tcp", "127.0.0.1", 5999, True)
+    mgr = radios.ProfileRadios()
+    monkeypatch.setattr(radios, "manager", mgr)
+    await mgr.start()
+    try:
+        link = mgr.links[row["id"]]
+        assert link._task is None
+        status = await mgr.status_of(row["id"])
+        assert status["online"] is False and status["last_error"] == radios.SAME_AS_PRIMARY
+    finally:
+        await mgr.stop()
+
+
+async def test_heard_rows_keep_hop_count_and_migrate(profile, test_db):
+    async with test_db.tx() as conn:
+        await conn.execute("DROP TABLE othex_message_heard")
+        await conn.execute(
+            "CREATE TABLE othex_message_heard (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+            "message_id INTEGER NOT NULL, radio_id INTEGER NOT NULL, "
+            "kind TEXT NOT NULL DEFAULT 'heard', path TEXT NOT NULL DEFAULT '', path_len INTEGER, "
+            "snr REAL, rssi INTEGER, heard_at INTEGER NOT NULL, "
+            "UNIQUE (message_id, radio_id, kind, path))"
+        )
+        await conn.execute(
+            "INSERT INTO othex_message_heard (message_id, radio_id, kind, path, path_len, heard_at) "
+            "VALUES (5, 1, 'heard', 'aabb', 1, 1)"
+        )
+    await radio_store.ensure_schema()
+    await radio_store.ensure_schema()  # idempotent
+    rows = (await radio_store.heard_for_messages([5]))[5]
+    assert [(r["path"], r["path_len"]) for r in rows] == [("aabb", 1)]
+    # same bytes read as two one-byte hops: a different path
+    await radio_store.record_heard(5, 1, "heard", path="aabb", path_len=2, heard_at=2)
+    await radio_store.record_heard(5, 1, "heard", path="aabb", path_len=2, heard_at=3)
+    rows = (await radio_store.heard_for_messages([5]))[5]
+    assert sorted(r["path_len"] for r in rows) == [1, 2]
+
+
+class _FakeSerial:
+    opened: list[tuple[bool, bool]] = []
+
+    def __init__(self):
+        self.port = None
+        self.baudrate = None
+        self.dtr = True
+        self.rts = True
+
+    def open(self):
+        _FakeSerial.opened.append((self.dtr, self.rts))
+
+    def close(self):
+        pass
+
+
+async def test_read_only_serial_open_keeps_reset_lines_low(monkeypatch):
+    import serial
+    import serial_asyncio_fast
+    from meshcore.serial_cx import SerialConnection
+
+    from app.config import settings
+
+    _FakeSerial.opened = []
+    monkeypatch.setattr(serial, "Serial", _FakeSerial)
+
+    async def fake_connection_for_serial(loop, factory, ser):
+        proto = factory()
+        proto.connection_made(_FakeTransport())
+        return None, proto
+
+    monkeypatch.setattr(serial_asyncio_fast, "connection_for_serial", fake_connection_for_serial)
+    monkeypatch.setattr(SerialConnection, "connect", SerialConnection.connect)  # restored after
+    monkeypatch.setattr(radios, "_serial_guard_installed", False)
+    radios.install_serial_no_reset()
+    radios.install_serial_no_reset()  # idempotent
+
+    monkeypatch.setattr(settings, "radio_read_only", True)
+    cx = SerialConnection("/dev/ttyFAKE0", 115200)
+    assert await cx.connect(timeout=1) == "/dev/ttyFAKE0"
+    assert _FakeSerial.opened == [(False, False)]  # both lines low BEFORE open()
+
+    with pytest.raises(ConnectionError, match="radio link for serial"):
+        await SerialConnection("socket://192.0.2.1:5000", 115200).connect(timeout=1)
+
+
+# ------------------------------------------------- more edge cases
+
+
+def test_slot_state_needs_the_full_empty_form():
+    zero, key = bytes(16), b"\x01" * 16
+    assert radios._slot_state({"channel_name": "", "channel_secret": zero}) == "empty"
+    assert radios._slot_state({"channel_name": "#x", "channel_secret": key}) == "occupied"
+    assert radios._slot_state({"channel_name": "", "channel_secret": key}) == "unknown"
+    assert radios._slot_state({"channel_name": "#x", "channel_secret": zero}) == "unknown"
+    assert radios._slot_state({"channel_name": "", "channel_secret": bytes(15)}) == "unknown"
+    assert radios._slot_state({"channel_name": None, "channel_secret": zero}) == "unknown"
+    assert radios._slot_state({}) == "unknown"
+
+
+async def test_answer_for_another_slot_or_half_empty_slot_is_unknown(profile):
+    fl = await profile.new_link(7)
+    real = fl.radio._dispatch
+
+    def odd(code, f):
+        if code == 31 and f[1] == 4:  # a late answer for slot 5
+            return [bytes([18, 5]) + bytes(32) + bytes(16)]
+        if code == 31 and f[1] == 6:  # no name but a secret: not the empty form
+            return [bytes([18, 6]) + bytes(32) + b"\x07" * 16]
+        return real(code, f)
+
+    fl.radio._dispatch = odd
+    rid = await add_ready(profile, "Truck", fl)
+    sec = profile.links[rid]
+    assert sec.slot_unknown == {4, 6}
+    assert sec.slot_empty == {5, 7}
+    assert sec.drain_stopped and len(fl.radio.queue) == 3
+    slot, _, _ = sec.runtime.plan_channel_send_slot("AB" * 16)
+    assert slot == 5
+
+
+async def test_planned_slot_is_pending_until_the_write_is_confirmed(profile):
+    fl = await profile.new_link(7)
+    rid = await add_ready(profile, "Truck", fl)
+    sec = profile.links[rid]
+    first, needs, _ = sec.runtime.plan_channel_send_slot("AB" * 16)
+    assert needs and first not in sec.slot_empty and first in sec.slot_unknown
+    # the write's answer was lost: the next channel never reuses that slot
+    second, _, _ = sec.runtime.plan_channel_send_slot("CD" * 16)
+    assert second != first
+    sec.runtime.note_channel_slot_loaded("CD" * 16, second)
+    assert second not in sec.slot_unknown and sec.slot_by_key["CD" * 16] == second
+    assert first in sec.slot_unknown
+
+
+async def test_unknown_slot_count_keeps_the_queue_and_device_state_resets(profile):
+    fl = await profile.new_link(7)
+    rid = await add_ready(profile, "Truck", fl)
+    sec = profile.links[rid]
+    assert sec.max_channels == 40 and sec.slots_complete and sec.drained == 3
+    real = fl.radio._dispatch
+
+    def no_device_no_end(code, f):
+        if code == 22:  # device query fails: the slot count is unknown
+            return fl.radio._err(1)
+        if code == 31 and f[1] >= 8:  # and the radio never says "no such slot"
+            return [bytes([18, f[1]]) + bytes(48)]
+        return real(code, f)
+
+    before = sec.connects
+    fl.lk.backend._set_state(False, "test: radio lost")
+    await until(lambda: not sec.online, 10, "offline")
+    fl.radio._dispatch = no_device_no_end
+    fl.radio.emit_channel_message(1, fl.radio.chatters[1], "after reconnect", path=[])
+    queued = len(fl.radio.queue)
+    fl.lk.backend._set_state(True, "test: radio back")
+    await until(lambda: sec.connects > before and sec.online, 30, "reconnected")
+    await until(lambda: sec.drain_stopped, 15, "drain held")
+    assert sec.max_channels is None  # nothing carried over from the last connection
+    assert not sec.slots_complete and sec.slot_unknown == set()
+    assert "did not report all its channel slots" in (sec.last_error or "")
+    assert len(fl.radio.queue) == queued and queued >= 1
+
+
+async def test_two_slots_with_one_key_both_resolve(profile):
+    fl = await profile.new_link(7)
+    fl.radio.channels[4] = fake.Channel("#test", fake.hashtag_key("#test"))
+    rid = await add_ready(profile, "Truck", fl)
+    sec = profile.links[rid]
+    key = fake.hashtag_key("#test").hex().upper()
+    assert sec.key_by_slot[1] == key and sec.key_by_slot[4] == key
+    assert sec.slot_by_key[key] == 1  # sends use the lowest slot
+    assert await sec._key_for_slot(4) == key  # messages arriving on slot 4 still map
+    assert await sec._key_for_slot(True) is None
+
+
+async def test_resend_refuses_a_changed_radio_identity(profile, test_db):
+    a_link = await profile.new_link(7, read_only=False)
+    await add_ready(profile, "Base", await profile.new_link(8, read_only=False))
+    a = await add_ready(profile, "Truck", a_link)
+    key = fake.hashtag_key("#test").hex().upper()
+    msg = await radios_api.send_channel(
+        radios_api.RadioSendChannel(channel_key=key, text="who sent", radio_id=a)
+    )
+    sent = await radio_store.sent_record(msg.id)
+    assert sent == {"radio_id": a, "radio_pubkey": a_link.radio.pub.hex()}
+    async with test_db.tx() as conn:
+        await conn.execute(
+            "UPDATE othex_message_heard SET radio_pubkey = ? WHERE message_id = ?",
+            ("ee" * 32, msg.id),
+        )
+    transmitted = len(a_link.radio.transmitted)
+    with pytest.raises(HTTPException) as exc:
+        await radios_api.resend_channel(msg.id, new_timestamp=True)
+    assert exc.value.status_code == 409 and exc.value.detail == radios_api.IDENTITY_CHANGED
+    assert len(a_link.radio.transmitted) == transmitted
+    # rows from before the key was kept are checked by radio id, as before
+    async with test_db.tx() as conn:
+        await conn.execute(
+            "UPDATE othex_message_heard SET radio_pubkey = NULL WHERE message_id = ?", (msg.id,)
+        )
+    res = await radios_api.resend_channel(msg.id, new_timestamp=True)
+    assert res.message_id != msg.id and len(a_link.radio.transmitted) == transmitted + 1
+
+
+async def test_send_succeeds_when_noting_the_radio_fails(profile, monkeypatch, caplog):
+    fl = await profile.new_link(7, read_only=False)
+    a = await add_ready(profile, "Truck", fl)
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(radios_api, "record_heard", broken)
+    key = fake.hashtag_key("#test").hex().upper()
+    msg = await radios_api.send_channel(
+        radios_api.RadioSendChannel(channel_key=key, text="still sent", radio_id=a)
+    )
+    assert msg.id and len(fl.radio.transmitted) == 1
+    assert "could not be noted" in caplog.text
+
+
+async def test_new_heard_row_is_broadcast_once(profile, test_db, monkeypatch):
+    from app import websocket
+
+    seen: list[tuple[str, dict]] = []
+    monkeypatch.setattr(websocket, "broadcast_event", lambda t, d, **k: seen.append((t, d)))
+    garage = await radio_store.add_radio("Garage", "tcp", "10.0.0.9", 5000, False)
+    assert await radios.record_heard(41, garage["id"], "heard", path="aa", path_len=1, heard_at=1)
+    assert not await radios.record_heard(
+        41, garage["id"], "heard", path="aa", path_len=1, heard_at=2
+    )
+    assert seen == [(radios.HEARD_EVENT, {"message_id": 41})]
+
+
+async def test_radio_still_starting_is_not_picked_or_used(profile):
+    fl = await profile.new_link(7)
+    rid = await add_ready(profile, "Truck", fl)
+    sec = profile.links[rid]
+    sec.ready = False  # online but still syncing
+    assert rid not in profile._online_ids()
+    with pytest.raises(HTTPException) as exc:
+        profile.pick_for_channel(rid)
+    assert exc.value.status_code == 423 and "still starting" in exc.value.detail
+    with pytest.raises(HTTPException) as exc:
+        sec.runtime.require_connected()
+    assert exc.value.status_code == 423 and "still starting" in exc.value.detail
+
+
+async def test_switching_on_a_radio_checks_its_connection(profile):
+    fl = await profile.new_link(7)
+    await add_ready(profile, "Truck", fl)
+    # stored while off with a connection another radio uses now
+    row = await radio_store.add_radio("Old truck", "tcp", "127.0.0.1", fl.port, False)
+    async with api_client() as client:
+        res = await client.patch(f"/api/othex/radios/{row['id']}", json={"enabled": True})
+    assert res.status_code == 409 and "Truck" in res.json()["detail"]
+    assert (await radio_store.get_radio(row["id"]))["enabled"] is False
+    # and the manager itself never starts it, whatever the caller checked
+    status = await profile.update(row["id"], enabled=True)
+    assert status["online"] is False and "Same connection as Truck" in status["last_error"]
+    assert profile.links[row["id"]]._task is None
+
+
+async def test_concurrent_updates_leave_one_running_link(profile, monkeypatch):
+    fl = await profile.new_link(7)
+    rid = await add_ready(profile, "Truck", fl)
+    started: list = []
+    real_start = radios.SecondaryLink.start
+
+    def track(self):
+        started.append(self)
+        real_start(self)
+
+    monkeypatch.setattr(radios.SecondaryLink, "start", track)
+    await asyncio.gather(
+        profile.update(rid, port=fl.port),
+        profile.update(rid, port=fl.port),
+        profile.update(rid, enabled=True),
+    )
+    running = [ln for ln in started if ln._task is not None and not ln._task.done()]
+    assert running == [profile.links[rid]]
+
+
+async def test_read_only_serial_without_the_safe_opener_is_not_opened(profile, monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "radio_read_only", True)
+    monkeypatch.setattr(radios, "_serial_guard_installed", False)
+    sec = radios.SecondaryLink(
+        profile, {"id": 99, "label": "Bench", "transport": "serial", "address": "/dev/ttyX"}
+    )
+    with pytest.raises(ConnectionError, match="safe serial opener"):
+        sec._build()
+    monkeypatch.setattr(settings, "radio_read_only", False)
+    if not readonly.listen_sync_enabled():  # live mode: upstream's opener is fine
+        assert sec._build() is not None
+
+
+async def _heard_sql(test_db) -> str | None:
+    async with test_db.readonly() as conn:
+        async with conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'othex_message_heard%'"
+        ) as cur:
+            return sorted(r["name"] for r in await cur.fetchall())
+
+
+async def _old_form(test_db, heard_at_null: bool) -> None:
+    async with test_db.tx() as conn:
+        await conn.execute("DROP TABLE othex_message_heard")
+        await conn.execute(
+            "CREATE TABLE othex_message_heard (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+            "message_id INTEGER NOT NULL, radio_id INTEGER NOT NULL, "
+            "kind TEXT NOT NULL DEFAULT 'heard', path TEXT NOT NULL DEFAULT '', path_len INTEGER, "
+            "snr REAL, rssi INTEGER, heard_at INTEGER, "
+            "UNIQUE (message_id, radio_id, kind, path))"
+        )
+        await conn.execute(
+            "INSERT INTO othex_message_heard (message_id, radio_id, kind, path, path_len, heard_at)"
+            " VALUES (5, 1, 'heard', 'aa', 1, 1), (6, 1, 'sent', '', NULL, ?)",
+            (None if heard_at_null else 2,),
+        )
+
+
+async def test_heard_migration_is_all_or_nothing(profile, test_db):
+    await _old_form(test_db, heard_at_null=True)  # one row cannot be copied
+    await radio_store.ensure_schema()
+    assert await _heard_sql(test_db) == ["othex_message_heard"]  # no stranded _old table
+    async with test_db.readonly() as conn:
+        async with conn.execute("SELECT message_id FROM othex_message_heard ORDER BY id") as cur:
+            assert [r[0] for r in await cur.fetchall()] == [5, 6]  # every row kept
+        async with conn.execute(
+            "SELECT sql FROM sqlite_master WHERE name = 'othex_message_heard'"
+        ) as cur:
+            assert "UNIQUE" in (await cur.fetchone())[0]  # still the old form
+    # fixed data: the next start migrates, keeping ids
+    async with test_db.tx() as conn:
+        await conn.execute("UPDATE othex_message_heard SET heard_at = 2 WHERE heard_at IS NULL")
+    await radio_store.ensure_schema()
+    rows = await radio_store.heard_for_messages([5, 6])
+    assert [r["path"] for r in rows[5]] == ["aa"] and [r["kind"] for r in rows[6]] == ["sent"]
+    assert await _heard_sql(test_db) == ["othex_message_heard"]
+
+
+async def test_heard_migration_recovers_rows_left_in_the_old_table(profile, test_db):
+    await radio_store.record_heard(5, 1, "heard", path="aa", path_len=1, heard_at=1)
+    async with test_db.tx() as conn:
+        await conn.execute(
+            "CREATE TABLE othex_message_heard_old (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+            "message_id INTEGER NOT NULL, radio_id INTEGER NOT NULL, "
+            "kind TEXT NOT NULL DEFAULT 'heard', path TEXT NOT NULL DEFAULT '', path_len INTEGER, "
+            "snr REAL, rssi INTEGER, heard_at INTEGER NOT NULL, "
+            "UNIQUE (message_id, radio_id, kind, path))"
+        )
+        await conn.execute(
+            "INSERT INTO othex_message_heard_old (message_id, radio_id, kind, path, path_len,"
+            " heard_at) VALUES (5, 1, 'heard', 'aa', 1, 1), (7, 2, 'received', 'bb', 1, 3)"
+        )
+    await radio_store.ensure_schema()
+    assert await _heard_sql(test_db) == ["othex_message_heard"]
+    rows = await radio_store.heard_for_messages([5, 7])
+    assert len(rows[5]) == 1 and [r["kind"] for r in rows[7]] == ["received"]

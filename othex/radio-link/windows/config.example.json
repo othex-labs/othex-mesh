@@ -1,0 +1,11 @@
+{
+  "_comment": "Set ble_address (find it with: python othex_radio_link.py --scan 10) and put your Othex Mesh server's Tailscale IP in allow, for example 100.64.0.10/32.",
+  "backend": "ble",
+  "ble_address": "AA:BB:CC:DD:EE:FF",
+  "listen": ["tailscale"],
+  "port": 5050,
+  "allow": ["127.0.0.1/32"],
+  "read_only": true,
+  "log_file": "logs\\link.log",
+  "status_file": "logs\\status.json"
+}

@@ -1,0 +1,12 @@
+{
+  "_comment": "USB companion on this host. Find the port with: ls /dev/serial/by-id/ (your user needs the uucp group for /dev/ttyACM*).",
+  "backend": "serial",
+  "serial_port": "/dev/ttyACM0",
+  "serial_baud": 115200,
+  "listen": ["127.0.0.1"],
+  "port": 5051,
+  "allow": ["127.0.0.1/32"],
+  "read_only": true,
+  "log_file": "logs/radio-link.log",
+  "status_file": "logs/radio-link-status.json"
+}

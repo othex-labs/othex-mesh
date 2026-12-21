@@ -1,0 +1,316 @@
+"""Read-only radio mode.
+
+When MESHCORE_RADIO_READ_ONLY=true the server only listens:
+  * post-connect setup reads self info, device info, contacts and channel slots
+    without clearing or rewriting anything, drains the offline queue into the
+    archive, and never sets the clock, flood scope or sends an advert;
+  * every companion command that would transmit or change radio state is
+    refused before it reaches the transport (CommandHandler.send guard);
+  * API routes that would transmit or reconfigure answer 409 "read-only".
+
+Protected radio (writes on and MESHCORE_OTHEX_PROTECT_RADIO=true):
+sends, adverts and repeater commands the operator starts go out, but the
+server keeps its hands off the radio's own lists:
+  * post-connect setup is the same listen-only sync as read-only mode (no
+    channel offload, no contact load/prune, no clock or flood-scope push, no
+    startup or periodic advert, no automatic telemetry requests);
+  * removing, importing or path-resetting contacts, writing channel slots,
+    setting the clock and changing auto-add are refused at the command choke
+    point; adding a contact the radio already holds is answered locally
+    without a write, and adding a new one is refused;
+  * contact delete, routing-override and channel flood-scope-override routes
+    answer 409; channel sends keep the radio's own flood scope and only use a
+    slot the radio already holds for that channel (checked by a read first).
+
+Both listen modes: if a channel slot cannot be read, or a queued message
+cannot be stored, the rest of the queue stays on the radio until the next
+connect (reading a queued message removes it from the radio).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from contextlib import contextmanager
+
+from app.config import settings
+
+logger = logging.getLogger(__name__)
+
+# Companion command codes that only read state.
+READ_ONLY_COMMANDS = frozenset({1, 4, 5, 10, 20, 22, 23, 28, 30, 31, 40, 42, 43, 56, 59, 60, 64})
+
+_guard_installed = False
+_blocked: list[dict] = []
+
+
+def enabled() -> bool:
+    return bool(getattr(settings, "radio_read_only", False))
+
+
+def protect_enabled() -> bool:
+    """Writes on, but the radio's contacts, channels and clock stay as they are."""
+    return not enabled() and bool(getattr(settings, "othex_protect_radio", False))
+
+
+def listen_sync_enabled() -> bool:
+    """Post-connect setup reads only (read-only or protected radio)."""
+    return enabled() or protect_enabled()
+
+
+# Commands that change the radio's own lists or clock (refused when protected):
+# 6 set time, 13 reset path, 15 remove contact, 18 import contact,
+# 32 set channel slot, 58 set auto-add config.
+PROTECTED_COMMANDS = frozenset({6, 13, 15, 18, 32, 58})
+ADD_UPDATE_CONTACT = 9
+
+
+def _radio_contact_keys(handler) -> set[str] | None:
+    """Public keys the library holds for this radio (from its contact sync)."""
+    getter = getattr(handler, "_get_contact_by_prefix", None)
+    mc = getattr(getter, "__self__", None)
+    contacts = getattr(mc, "_contacts", None)
+    if not isinstance(contacts, dict):
+        return None
+    return {str(k).lower() for k in contacts}
+
+
+def protected_decision(handler, data: bytes | bytearray) -> str:
+    """'send', 'noop' (answer OK without a write) or 'refuse' for a protected radio."""
+    if not data:
+        return "send"
+    code = data[0]
+    if code in PROTECTED_COMMANDS:
+        return "refuse"
+    if code == ADD_UPDATE_CONTACT:
+        key = bytes(data[1:33]).hex()
+        keys = _radio_contact_keys(handler)
+        if len(data) >= 33 and keys is not None and key in keys:
+            return "noop"
+        return "refuse"
+    return "send"
+
+
+# One-shot allowances for the operator's own "Put on radio" / "Clear from radio"
+# (app/othex/chanradio.py). Each is bound to one command handler (one radio),
+# the exact command-32 bytes and the asyncio task that opened it; it is used at
+# most once and removed when its block ends. Nothing else is ever let through.
+SET_CHANNEL = 32
+SET_CHANNEL_FRAME_LEN = 1 + 1 + 32 + 16
+_slot_write_allowances: list[dict] = []
+
+
+@contextmanager
+def allow_one_slot_write(handler, frame: bytes | bytearray):
+    """Let exactly this one channel-slot write through the protected guard."""
+    frame = bytes(frame)
+    if len(frame) != SET_CHANNEL_FRAME_LEN or frame[0] != SET_CHANNEL:
+        raise ValueError("only a single channel-slot write can be allowed")
+    if not protect_enabled():
+        # read-only refuses every write; outside protected mode nothing needs allowing
+        raise RuntimeError("a slot write allowance only exists in protected radio mode")
+    task = asyncio.current_task()
+    if task is None:
+        raise RuntimeError("a slot write allowance needs a running task")
+    allowance = {"handler": handler, "frame": frame, "task": task, "used": False}
+    _slot_write_allowances.append(allowance)
+    try:
+        yield allowance
+    finally:
+        allowance["used"] = True
+        try:
+            _slot_write_allowances.remove(allowance)
+        except ValueError:
+            pass
+
+
+def _take_slot_write_allowance(handler, data) -> bool:
+    """True once, for the handler, task and exact bytes an allowance was opened for."""
+    if not data or data[0] != SET_CHANNEL:
+        return False
+    try:
+        task = asyncio.current_task()
+    except RuntimeError:
+        return False
+    if task is None:
+        return False
+    payload = bytes(data)
+    for allowance in list(_slot_write_allowances):
+        if (
+            not allowance["used"]
+            and allowance["handler"] is handler
+            and allowance["task"] is task
+            and allowance["frame"] == payload
+        ):
+            allowance["used"] = True
+            _slot_write_allowances.remove(allowance)
+            return True
+    return False
+
+
+def open_slot_write_allowances() -> int:
+    return len(_slot_write_allowances)
+
+
+def blocked_log() -> list[dict]:
+    return list(_blocked[-50:])
+
+
+def command_allowed(data: bytes | bytearray) -> bool:
+    if not data:
+        return True
+    return data[0] in READ_ONLY_COMMANDS
+
+
+def install_command_guard() -> None:
+    """Wrap meshcore's single command choke point. Idempotent."""
+    global _guard_installed
+    if _guard_installed:
+        return
+    import time
+
+    from meshcore.commands.base import CommandHandlerBase
+    from meshcore.events import Event, EventType
+
+    original = CommandHandlerBase.send
+
+    async def guarded_send(self, data, expected_events=None, timeout=None):
+        if enabled() and not command_allowed(data):
+            code = data[0]
+            _blocked.append({"code": code, "at": int(time.time())})
+            del _blocked[:-200]
+            logger.warning("Read-only radio: refused command %d before transport", code)
+            return Event(EventType.ERROR, {"reason": "read_only", "command": code})
+        if protect_enabled():
+            decision = protected_decision(self, data)
+            if decision == "noop":
+                logger.debug("Protected radio: contact already on the radio, not rewritten")
+                return Event(EventType.OK, {"othex": "kept"})
+            if decision == "refuse" and _take_slot_write_allowance(self, data):
+                logger.info("Protected radio: operator-confirmed channel slot %d write", data[1])
+                return await original(self, data, expected_events, timeout)
+            if decision == "refuse":
+                code = data[0]
+                _blocked.append({"code": code, "at": int(time.time()), "reason": "protected"})
+                del _blocked[:-200]
+                logger.warning(
+                    "Protected radio: refused command %d (radio contacts/channels/clock kept)",
+                    code,
+                )
+                return Event(EventType.ERROR, {"reason": "protected", "command": code})
+        return await original(self, data, expected_events, timeout)
+
+    guarded_send.__othex_guard__ = True  # type: ignore[attr-defined]
+    CommandHandlerBase.send = guarded_send
+    _guard_installed = True
+
+
+# Firmware answer for a slot index the radio does not have.
+_ERR_NOT_FOUND = 2
+_SECRET_LEN = 16
+
+
+def queue_halted(radio_manager) -> bool:
+    return listen_sync_enabled() and getattr(radio_manager, "othex_queue_halted", None) is not None
+
+
+def halt_queue(radio_manager, reason: str) -> None:
+    """Leave the rest of the radio's queue alone until the next connect."""
+    if getattr(radio_manager, "othex_queue_halted", None) is not None:
+        return
+    radio_manager.othex_queue_halted = reason
+    logger.warning("%s; queued messages stay on the radio until the next connect", reason)
+    try:
+        from app.websocket import broadcast_error
+
+        broadcast_error(
+            "Queued messages left on the radio",
+            f"{reason}. They stay on the radio and are read after the next connect.",
+        )
+    except Exception:  # noqa: BLE001
+        logger.debug("Could not broadcast the queue hold", exc_info=True)
+
+
+async def _read_slot(mc, idx: int) -> tuple[str, dict]:
+    """One slot: ('channel', payload), ('empty', {}), ('absent', {}) or ('failed', {})."""
+    from meshcore.events import EventType
+
+    try:
+        result = await mc.commands.get_channel(idx)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("get_channel(%d) failed: %s", idx, exc)
+        return "failed", {}
+    if result is None:
+        return "failed", {}
+    payload = result.payload if isinstance(result.payload, dict) else {}
+    if result.type == EventType.ERROR:
+        # the radio says it has no such slot; a timeout or other error is a failure
+        return ("absent" if payload.get("error_code") == _ERR_NOT_FOUND else "failed"), {}
+    if result.type != EventType.CHANNEL_INFO or payload.get("channel_idx", idx) != idx:
+        return "failed", {}  # not an answer for this slot
+    name = payload.get("channel_name") or ""
+    if not name.strip("\x00"):
+        return "empty", {}
+    if len(bytes(payload.get("channel_secret") or b"")) != _SECRET_LEN:
+        return "failed", {}  # incomplete slot: do not guess its key
+    return "channel", payload
+
+
+async def read_channel_slots(mc, radio_manager) -> dict:
+    """Read every channel slot (never writes one) and seed the send and queue maps.
+
+    Returns {"channels": slots holding a channel, "failed": [slot indexes not read]}.
+    A slot that fails is read once more before it counts as failed.
+    """
+    from app.radio_sync import get_radio_channel_limit, upsert_channel_from_radio_slot
+
+    radio_manager.reset_channel_send_cache()
+    radio_manager.clear_pending_message_channel_slots()
+    channels = 0
+    failed: list[int] = []
+    slots = list(range(get_radio_channel_limit(radio_manager.max_channels)))
+    for _attempt in range(2):
+        failed = []
+        for idx in slots:
+            state, payload = await _read_slot(mc, idx)
+            if state == "failed":
+                failed.append(idx)
+            if state != "channel":
+                continue
+            key_hex = await upsert_channel_from_radio_slot(payload, on_radio=True)
+            if key_hex is None:
+                continue
+            radio_manager.remember_pending_message_channel_slot(key_hex, idx)
+            # Sends reuse the slot the radio already has; never load or evict one.
+            radio_manager.note_channel_slot_loaded(key_hex, idx)
+            channels += 1
+        if not failed:
+            break
+        slots = failed  # one retry pass: a dropped answer on a busy link is common
+    return {"channels": channels, "failed": failed}
+
+
+async def slot_holds_channel(mc, slot: int, channel_key: str) -> bool:
+    """Read one slot and confirm it still holds this channel's key."""
+    state, payload = await _read_slot(mc, slot)
+    if state != "channel":
+        return False
+    return bytes(payload["channel_secret"]).hex().upper() == channel_key.upper()
+
+
+async def read_only_sync(mc, radio_manager) -> dict:
+    """Read contacts + channel slots into the DB without touching the radio."""
+    import app.radio_sync as radio_sync_module
+    from app.radio_sync import ensure_default_channels, sync_contacts_from_radio
+
+    # meshcore's get_contacts gives the WHOLE list this many seconds; a full
+    # table over Bluetooth needs far more than upstream's 10 s.
+    radio_sync_module._GET_CONTACTS_TIMEOUT = max(radio_sync_module._GET_CONTACTS_TIMEOUT, 120)
+    contacts = await sync_contacts_from_radio(mc)
+    slots = await read_channel_slots(mc, radio_manager)
+    await ensure_default_channels()
+    return {
+        "contacts": contacts.get("synced", 0),
+        "channels": slots["channels"],
+        "failed_slots": slots["failed"],
+    }
