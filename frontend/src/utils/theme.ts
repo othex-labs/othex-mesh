@@ -14,7 +14,7 @@ export interface Theme {
   metaThemeColor: string;
 }
 
-export const THEME_CHANGE_EVENT = 'remoteterm-theme-change';
+export const THEME_CHANGE_EVENT = 'othex-theme-change';
 
 export const FOLLOW_OS_THEME_ID = 'follow-os';
 
@@ -102,6 +102,7 @@ export const THEMES: Theme[] = [
   },
 ];
 
+// Othex: kept name: browsers already store this under it (CONTRIBUTING.md, "Names that stay").
 const THEME_KEY = 'remoteterm-theme';
 
 export function getSavedTheme(): string {

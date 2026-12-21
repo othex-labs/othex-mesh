@@ -12,12 +12,12 @@ How it works:
   ``MessageRepository._build_blocked_incoming_clause``), and out of the message
   totals and channel counts on the Stats views.
 - The row itself stays for the undo window, so echoes, repeats and the other
-  radios' copies of the same send still match it (upstream's dedup) instead of
+  radios' copies of the same send still match it (the core app's dedup) instead of
   coming back as a new message.
 - Undo removes the marker.
 - After ``PURGE_AFTER`` (24 h) the message is removed for good: the message row,
   its heard-by / sent rows (``othex_message_heard``) and its raw packets (so
-  upstream's historical decryption cannot bring the text back). The purge runs
+  the core app's historical decryption cannot bring the text back). The purge runs
   at startup and then every hour.
 - A pending DM retry or channel echo resend for the message checks the marker
   right before it would transmit, and stops.
@@ -33,9 +33,9 @@ Ids removed for good are kept in ``othex_message_purged`` for a week, so a
 client that was offline through the whole undo window still hides them and
 Undo answers 410 instead of 404.
 
-Why no upstream-numbered migration: see ``radio_store`` (an Othex ``_064``
-would collide with upstream's next migration). The table is created with
-``CREATE TABLE IF NOT EXISTS`` after upstream's migrations, in the app lifespan.
+Why no core-numbered migration: see ``radio_store`` (an Othex ``_064``
+would collide with the core app's next migration). The table is created with
+``CREATE TABLE IF NOT EXISTS`` after the core app's migrations, in the app lifespan.
 """
 
 from __future__ import annotations
@@ -80,7 +80,7 @@ CREATE TABLE IF NOT EXISTS {PURGED_TABLE} (
 """
 
 # Ids with a deleted marker in this process's database. The marker table is the
-# truth; this mirror lets upstream queries skip the filter when nothing is
+# truth; this mirror lets core queries skip the filter when nothing is
 # deleted, and lets the send loops check without a database read.
 _deleted: set[int] = set()
 # one delete / undo / purge at a time, so the mirror and the table agree
@@ -179,7 +179,7 @@ def is_own(message: Any, keys: set[str]) -> bool:
     """Sent by us: an outgoing row, or a copy of our send stored as received.
 
     Copies of a channel send that another of our radios hears merge into the
-    outgoing row (upstream's channel dedup), so an incoming channel row is ours
+    outgoing row (the core app's channel dedup), so an incoming channel row is ours
     only when its sender key is one of our radios (a send from outside this
     app). A matching name alone never counts: anyone can pick the same name.
     """

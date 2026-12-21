@@ -64,6 +64,7 @@ vi.mock('../hooks', async (importOriginal) => {
 
 vi.mock('../components/StatusBar', () => ({
   StatusBar: () => <div data-testid="status-bar" />,
+  MenuStatusStrip: () => null,
 }));
 
 vi.mock('../components/Sidebar', () => ({

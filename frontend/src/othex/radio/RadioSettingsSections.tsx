@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { MapPinned, Radio } from 'lucide-react';
 
 import { Button } from '../../components/ui/button';
@@ -16,19 +16,26 @@ import { api } from '../../api';
 import { RADIO_PRESETS } from '../../utils/radioPresets';
 import type { ConfirmRequest } from '../ConfirmDialog';
 import type { OthexShell } from '../nav';
+import { useOthexData } from '../networkApi';
 import { FieldRow, ListEditor, SwitchRow } from '../ui';
 import { Chips, Hint, Inactive, PROTECTED_INACTIVE, SaveRow } from './bits';
-import { radioApi, type SchedulerCaps } from './radioApi';
+import { radioApi, type AutoAddSettings, type AutoAddTypes, type SchedulerCaps } from './radioApi';
 import {
   advertIntervalSends,
   advertSends,
   ago,
+  AUTOADD_TYPE_NAMES,
+  autoAddChanges,
+  autoAddDraft,
+  describeAutoAddDiff,
   describeAppSettingsDiff,
   describeConfigDiff,
+  maxHopsChips,
   presetName,
   privateKeyHelp,
   txPowerChips,
   txPowerError,
+  type AutoAddDraft,
 } from './radioFacts';
 import { appUpdateFor, radioUpdateFor, type RadioForm, type RadioGroup } from './useRadioForm';
 
@@ -850,6 +857,195 @@ export function MessagingSection({ ctx }: { ctx: RadioCtx }) {
         disabled={ctx.locked}
         onSave={() => void g.save()}
         message={g.message}
+      />
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ Auto-add contacts
+
+const AUTOADD_TYPE_HINTS: Record<keyof AutoAddTypes, string> = {
+  chat: 'People on chat radios.',
+  repeater: 'Radios that pass messages on.',
+  room: 'Shared message boards.',
+  sensor: 'Nodes that only send readings.',
+};
+
+/** The radio's own rules for nodes it hears for the first time, read from the radio. */
+export function AutoAddSection({
+  ctx,
+  onRead,
+}: {
+  ctx: RadioCtx;
+  /** The values the group shows, for the closed section's summary. */
+  onRead?: (settings: AutoAddSettings | null) => void;
+}) {
+  const q = useOthexData((signal) => radioApi.autoadd(signal), [], undefined, {
+    paused: !ctx.connected,
+  });
+  // A save answers with what the radio holds afterwards; it wins until the next read.
+  const [saved, setSaved] = useState<{
+    base: AutoAddSettings | null;
+    value: AutoAddSettings;
+  } | null>(null);
+  const shown = saved && saved.base === q.data ? saved.value : q.data;
+  const [edit, setEdit] = useState<{ base: AutoAddSettings; draft: AutoAddDraft } | null>(null);
+  const draft = shown ? (edit && edit.base === shown ? edit.draft : autoAddDraft(shown)) : null;
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState<string | null>(null);
+
+  useEffect(() => onRead?.(shown), [shown, onRead]);
+
+  if (!shown || !draft) {
+    return (
+      <div className="space-y-2">
+        <Hint>
+          {!ctx.connected
+            ? 'The radio is not connected. Its auto-add settings are read from the radio.'
+            : q.error
+              ? q.error
+              : 'Reading the auto-add settings from the radio...'}
+        </Hint>
+        {ctx.connected && q.error ? (
+          <Button
+            type="button"
+            variant="secondary"
+            className="min-h-[44px] font-normal"
+            onClick={q.retry}
+          >
+            Read again
+          </Button>
+        ) : null}
+      </div>
+    );
+  }
+
+  const change = (next: Partial<AutoAddDraft>) => {
+    setMessage(null);
+    setEdit({ base: shown, draft: { ...draft, ...next } });
+  };
+  const changes = autoAddChanges(shown, draft);
+  const dirty = Object.keys(changes).length > 0;
+  const typesApply = draft.every !== true;
+
+  const save = async () => {
+    setMessage(null);
+    const ok = await ctx.confirm({
+      title: `Save the auto-add settings on ${ctx.radioName}?`,
+      sends: ctx.protect
+        ? 'This writes these settings to the radio, once. Nothing else on the radio changes:'
+        : 'This writes these settings to the radio:',
+      detail: describeAutoAddDiff(shown, draft),
+      confirmLabel: 'Write settings',
+    });
+    if (!ok) return setMessage(CANCELLED);
+    setBusy(true);
+    try {
+      const res = await radioApi.saveAutoadd({
+        device: shown.device ?? ctx.config.public_key,
+        seen: {
+          config: shown.config,
+          max_hops: shown.max_hops,
+          adds_every_type: shown.adds_every_type,
+        },
+        ...changes,
+      });
+      setSaved({ base: q.data, value: res });
+      setMessage(res.status === 'unchanged' ? 'The radio already has these settings.' : 'Saved.');
+    } catch (err) {
+      setMessage(errText(err));
+      q.retry(); // show what the radio holds now
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-1">
+      <Hint>
+        What the radio does with a node it hears for the first time. Read from the radio{' '}
+        {ago(shown.read_at)}.
+      </Hint>
+      {q.error ? (
+        // A failed re-read keeps the last values on screen; they may be stale, so no save.
+        <Hint>
+          {`The radio did not answer the last read: ${q.error} These are the values from before. Read again before saving.`}
+        </Hint>
+      ) : null}
+      {draft.every === null ? (
+        <Inactive name="Add every type" reason="This radio does not report this setting." />
+      ) : (
+        <SwitchRow
+          name="Add every type"
+          hint="On: the radio adds every new node it hears. Off: only the types switched on below."
+          checked={draft.every}
+          onCheckedChange={(on) => change({ every: on })}
+        />
+      )}
+      {(Object.keys(AUTOADD_TYPE_NAMES) as (keyof AutoAddTypes)[]).map((k) => (
+        <SwitchRow
+          key={k}
+          name={AUTOADD_TYPE_NAMES[k]}
+          hint={
+            typesApply
+              ? AUTOADD_TYPE_HINTS[k]
+              : `${AUTOADD_TYPE_HINTS[k]} Used only while Add every type is off.`
+          }
+          checked={draft.types[k]}
+          disabled={!typesApply}
+          onCheckedChange={(on) => change({ types: { ...draft.types, [k]: on } })}
+        />
+      ))}
+      <SwitchRow
+        name="Overwrite oldest when full"
+        hint={`When the contact list is full, a new node replaces the contact that changed longest ago. Favorites are never replaced. Off: no new contacts once the list is full.${
+          shown.server_sets_overwrite ? ' The server turns this on when it loads contacts.' : ''
+        }`}
+        checked={draft.overwrite}
+        onCheckedChange={(on) => change({ overwrite: on })}
+      />
+      {draft.maxHops === null ? (
+        <Inactive name="How far away" reason="This radio does not report a distance limit." />
+      ) : (
+        <FieldRow
+          label="How far away"
+          hint="Nodes heard over more repeaters than this are not added, whatever the type."
+        >
+          <Chips
+            label="How far away"
+            value={draft.maxHops}
+            onChange={(v) => change({ maxHops: v })}
+            options={maxHopsChips(shown.max_hops)}
+          />
+        </FieldRow>
+      )}
+      {ctx.protect ? (
+        <Hint>
+          Protected: saving writes only these settings to the radio, once, after you confirm. The
+          server never changes them on its own.
+        </Hint>
+      ) : null}
+      <SaveRow
+        busy={busy}
+        dirty={dirty}
+        disabled={ctx.locked || !ctx.connected || Boolean(q.error)}
+        onSave={() => void save()}
+        message={message}
+        extra={
+          <Button
+            type="button"
+            variant="secondary"
+            className="min-h-[44px] font-normal"
+            disabled={busy || q.loading || !ctx.connected}
+            onClick={() => {
+              setMessage(null);
+              setEdit(null);
+              q.retry();
+            }}
+          >
+            Read again
+          </Button>
+        }
       />
     </div>
   );

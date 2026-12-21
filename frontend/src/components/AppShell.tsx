@@ -9,7 +9,7 @@ import {
 } from 'react';
 import { useSwipeable } from 'react-swipeable';
 
-import { StatusBar } from './StatusBar';
+import { MenuStatusStrip, StatusBar } from './StatusBar';
 import { Sidebar } from './Sidebar';
 import { ConversationPane } from './ConversationPane';
 import { NewMessageModal } from './NewMessageModal';
@@ -21,7 +21,8 @@ import { SecurityWarningModal } from './SecurityWarningModal';
 import { Toaster } from './ui/sonner';
 import { ShellBanners } from '../othex/ReadOnlyBanner'; // Othex
 import { PageSkeleton } from '../othex/ui'; // Othex
-import { OthexMobileNav, OthexPageHost, useOthexShell } from '../othex/nav'; // Othex: sections + pages
+import { navigateOthex, OthexMobileNav, OthexPageHost, useOthexShell } from '../othex/nav'; // Othex: sections + pages
+import { navigateFromLayer } from '../othex/backClose'; // Othex
 import { isConversationPaneVisible } from '../othex/navStore'; // Othex: same rule feeds unread tracking
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from './ui/sheet';
 import {
@@ -305,8 +306,14 @@ export function AppShell({
               <SheetTitle>Navigation</SheetTitle>
               <SheetDescription>Sidebar navigation</SheetDescription>
             </SheetHeader>
-            <div className="flex-1 overflow-hidden" {...closeSwipeHandlers}>
-              {activeSidebarContent}
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden" {...closeSwipeHandlers}>
+              {/* Othex: what the wide status bar shows that the small one has no room for */}
+              <MenuStatusStrip
+                health={statusProps.health}
+                config={statusProps.config}
+                onSettingsClick={() => navigateFromLayer(() => navigateOthex('settings'))}
+              />
+              <div className="min-h-0 flex-1 overflow-hidden">{activeSidebarContent}</div>
             </div>
           </SheetContent>
         </Sheet>

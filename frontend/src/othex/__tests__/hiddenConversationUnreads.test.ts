@@ -104,7 +104,7 @@ describe('Othex: hidden chat pane is not being read', () => {
     expect(api.markChannelRead).toHaveBeenCalledWith(CHANNEL_KEY);
   });
 
-  it('keeps upstream behavior when the chat is visible', async () => {
+  it('keeps core behavior when the chat is visible', async () => {
     const { result } = renderHook(() => useUnreadCounts([], [], CHANNEL));
     await act(async () => {});
     expect(api.markChannelRead).toHaveBeenCalledWith(CHANNEL_KEY);

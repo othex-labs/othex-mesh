@@ -122,4 +122,4 @@ You can also navigate to `/api/debug` (or go to Settings -> About -> "Open debug
 
 For day-to-day development, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
-Windows note: I've seen an intermittent startup issue like `"Received empty packet: index out of range"` with failed contact sync. I can't figure out why this happens. The issue typically resolves on restart. If you can figure out why this happens, I will buy you a virtual or iRL six pack if you're in the PNW. As a former always-windows-girlie before embracing WSL2, I despise second-classing M$FT users, but I'm just stuck with this one.
+Windows note: an intermittent startup problem, `"Received empty packet: index out of range"` with a failed contact sync, has been seen on Windows. It usually clears on a restart. If you can reproduce it or know the cause, please open an issue at https://github.com/othex-labs/othex-mesh/issues.

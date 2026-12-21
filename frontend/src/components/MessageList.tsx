@@ -337,10 +337,10 @@ function HopCountBadge({ paths, onClick, variant }: HopCountBadgeProps) {
   const words = receivedLabel(paths, widthLabel);
   const label = words?.text ?? '';
 
-  // Othex: a 44 px tap target (negative margins keep the text line compact) around
-  // the shared hop pill look, drawn at text height so it never covers the lines nearby
+  // Othex: a 32 px tap target (negative margins keep the text line compact) around
+  // the shared hop pill look; 44 px reached into the next message's sender name
   const className = cn(
-    'group inline-flex min-h-11 items-center -my-3 ml-1 align-middle rounded-full',
+    'group inline-flex min-h-8 items-center -my-1.5 ml-1 align-middle rounded-full',
     'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
     variant === 'header' && 'ml-0.5'
   );
@@ -1427,6 +1427,8 @@ export function MessageList({
                           <span
                             className={cn(
                               'cursor-pointer hover:text-primary transition-colors',
+                              // Othex: a 24px tall target without moving the line
+                              'inline-block py-[3px] -my-[3px]',
                               othexReply && 'font-normal' // Othex: no bold
                             )}
                             role="button"

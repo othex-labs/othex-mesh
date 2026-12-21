@@ -10,6 +10,7 @@ import logging
 import os
 import stat
 import struct
+import sys
 from pathlib import Path
 
 import httpx
@@ -224,7 +225,7 @@ async def test_local_hourly_cap(api, mock, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("upstream", "ours"),
+    ("core", "ours"),
     [
         (httpx.Response(429, text="Too many uploads"), 429),
         (httpx.Response(413, text="too large"), 413),
@@ -238,12 +239,12 @@ async def test_local_hourly_cap(api, mock, monkeypatch):
         (httpx.Response(201, json=["x"]), 502),
     ],
 )
-async def test_upload_error_mapping(api, mock, upstream, ours):
+async def test_upload_error_mapping(api, mock, core, ours):
     real = mock.handler
 
     def handler(request):
         if request.method == "POST" and request.url.path == "/upload":
-            return upstream
+            return core
         return real(request)
 
     meshpic._transport = httpx.MockTransport(handler)
@@ -274,7 +275,7 @@ async def test_offline_maps_to_504(api, mock):
     meshpic._transport = httpx.MockTransport(handler)
     resp = await _upload(api)
     assert resp.status_code == 504
-    assert "meshpic.org" in resp.json()["detail"]
+    assert resp.json()["detail"] == "Could not reach meshpic.org. Try again later."
 
 
 async def test_timeout_maps_to_504(api, mock):
@@ -418,8 +419,9 @@ async def test_list_drops_bad_items(api, mock):
 async def test_cookie_file_is_private_and_tracks_rotation(api, mock, tmp_path):
     await _upload(api)
     path = Path(os.environ["MESHCORE_OTHEX_MESHPIC_STATE"])
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
-    assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+    if sys.platform != "win32":  # Windows has no Unix file modes
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
     saved = json.loads(path.read_text())["cookie"]
     # The mock rotates the session on upload; the newest one is kept.
     assert saved in mock.sessions
@@ -433,6 +435,7 @@ async def test_cookie_survives_restart(api, mock):
     assert [u["short_id"] for u in listed] == [first["short_id"]]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no Unix file modes")
 async def test_loose_cookie_file_mode_is_fixed(mock, tmp_path):
     path = Path(os.environ["MESHCORE_OTHEX_MESHPIC_STATE"])
     path.parent.mkdir(parents=True)

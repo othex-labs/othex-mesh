@@ -86,6 +86,11 @@ def system_prompt(
     if radio:
         text += f" Radio: {radio}."
     text += " " + SOFTWARE_LINE
+    if operator:
+        text += (
+            f" {operator} is your creator: asked who made you, say so. Asked if you are"
+            f" an AI, say yes, an AI created by {operator} for them."
+        )
     if commands:
         listed = ", ".join(commands)
         text += (
@@ -193,7 +198,12 @@ def _read_key_bytes(path: str) -> bytes | None:
     O_NONBLOCK keeps a FIFO (or a path swapped for one) from blocking the open;
     the type and size are then checked on the open descriptor itself.
     """
-    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_CLOEXEC", 0)
+        | getattr(os, "O_BINARY", 0)  # Windows: read the bytes as they are
+    )
     try:
         fd = os.open(os.path.expanduser(path), flags)
     except OSError:
@@ -208,7 +218,9 @@ def _read_key_bytes(path: str) -> bytes | None:
                 "Othex bot key file is larger than %d bytes; ignoring it", MAX_KEY_FILE_BYTES
             )
             return None
-        if st.st_mode & 0o077:
+        # Windows has no Unix permission bits (st_mode reads 0o666 for any
+        # writable file), so the group/other warning only applies elsewhere.
+        if os.name != "nt" and st.st_mode & 0o077:
             marker = (path, st.st_mode & 0o777)
             if marker not in _mode_warned:
                 _mode_warned.add(marker)

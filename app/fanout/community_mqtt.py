@@ -195,6 +195,7 @@ def _format_raw_packet(data: dict[str, Any], device_name: str, public_key_hex: s
     return packet
 
 
+# Othex: kept name: the community MQTT topic layout, shared with other MeshCore tools (CONTRIBUTING.md, "Names that stay").
 def _build_status_topic(settings: CommunityMqttSettings, pubkey_hex: str) -> str:
     """Build the ``meshcore/{IATA}/{PUBKEY}/status`` topic string."""
     iata = settings.community_mqtt_iata.upper().strip()

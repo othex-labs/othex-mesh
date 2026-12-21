@@ -123,6 +123,7 @@ const TILE_LAYERS: readonly TileLayerPreset[] = [
   },
 ] as const;
 
+// Othex: kept name: browsers already store this under it (CONTRIBUTING.md, "Names that stay").
 const MAP_LAYER_STORAGE_KEY = 'remoteterm-map-layer';
 const LEGACY_DARK_MAP_STORAGE_KEY = 'remoteterm-dark-map';
 
@@ -141,7 +142,7 @@ export function getSavedLayerId(): string | null {
   return null;
 }
 
-/** Othex: dark basemap by default under the Othex theme; upstream default elsewhere. */
+/** Othex: dark basemap by default under the Othex theme; core default elsewhere. */
 export function defaultLayerIdForTheme(themeId: string): string {
   return themeId === OTHEX_THEME_ID ? 'dark' : 'light';
 }
@@ -173,9 +174,10 @@ function useEffectiveTheme(): string {
   return theme;
 }
 
-const SMALL_SCREEN_QUERY = '(max-width: 639px)';
+// Othex: narrow, or short (a small screen held sideways: the full legend would cover the zoom buttons)
+const SMALL_SCREEN_QUERY = '(max-width: 639px), (max-height: 499px)';
 
-/** Othex: small screens (under 640 px) get a collapsed layer list and a legend sheet. */
+/** Othex: small screens (under 640 px wide or 500 px tall) get a collapsed layer list and a legend sheet. */
 function useSmallScreen(): boolean {
   const [small, setSmall] = useState(
     () => typeof window.matchMedia === 'function' && window.matchMedia(SMALL_SCREEN_QUERY).matches
@@ -344,6 +346,7 @@ const MAP_SINCE_PRESETS = [
 type MapSinceId = (typeof MAP_SINCE_PRESETS)[number]['id'] | 'custom';
 
 const DEFAULT_MAP_SINCE_ID: MapSinceId = '7d';
+// Othex: kept name: browsers already store this under it (CONTRIBUTING.md, "Names that stay").
 const MAP_SINCE_STORAGE_KEY = 'remoteterm-map-since';
 
 /** Relative presets drift as time passes, so recompute the cutoff on this cadence. */

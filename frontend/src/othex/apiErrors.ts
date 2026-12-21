@@ -52,7 +52,7 @@ function isProtectedText(value: unknown): boolean {
 }
 
 /**
- * Upstream callers also show a red error toast with the same 409 detail. The calm
+ * Core callers also show a red error toast with the same 409 detail. The calm
  * "Listen only" or "Protected" toast already explains it, so fold those into one toast.
  */
 let errorToastWrapped = false;

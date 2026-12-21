@@ -2,7 +2,13 @@
 
 import type { AppSettings, AppSettingsUpdate, RadioConfig, RadioConfigUpdate } from '../../types';
 import { RADIO_PRESETS } from '../../utils/radioPresets';
-import type { ConnectionState, SchedulerCaps } from './radioApi';
+import type {
+  AutoAddSave,
+  AutoAddSettings,
+  AutoAddTypes,
+  ConnectionState,
+  SchedulerCaps,
+} from './radioApi';
 
 // ------------------------------------------------------------------ battery
 
@@ -368,7 +374,7 @@ export function retryLine(
 
 /**
  * Pure: a radio or server error in plain words. Drops raw firmware dicts
- * ("{'error_code': 1, ...}") and upstream hints that do not fit Othex's
+ * ("{'error_code': 1, ...}") and core hints that do not fit Othex's
  * stop-on-failure flow.
  */
 export function plainRadioError(raw: string): string {
@@ -381,4 +387,99 @@ export function plainRadioError(raw: string): string {
   if (unsupported) return `${base || 'Not sent'}: this radio does not support that command.`;
   if (!base || base === raw.trim()) return raw;
   return `${base}.`;
+}
+
+// ------------------------------------------------------------------ auto-add
+
+/** What the Auto-add contacts group edits. */
+export interface AutoAddDraft {
+  every: boolean | null;
+  types: AutoAddTypes;
+  overwrite: boolean;
+  maxHops: number | null;
+}
+
+export const AUTOADD_TYPE_NAMES: Record<keyof AutoAddTypes, string> = {
+  chat: 'Companions',
+  repeater: 'Repeaters',
+  room: 'Room servers',
+  sensor: 'Sensors',
+};
+
+const AUTOADD_TYPE_KEYS = Object.keys(AUTOADD_TYPE_NAMES) as (keyof AutoAddTypes)[];
+
+export function autoAddDraft(s: AutoAddSettings): AutoAddDraft {
+  return {
+    every: s.adds_every_type,
+    types: { ...s.types },
+    overwrite: s.overwrite_oldest,
+    maxHops: s.max_hops,
+  };
+}
+
+/** The radio's distance limit in words: 0 any, 1 direct only, N up to N-1 hops. */
+export function maxHopsLabel(n: number): string {
+  if (n <= 0) return 'Any distance';
+  if (n === 1) return 'Direct only';
+  return `Up to ${n - 1} hop${n === 2 ? '' : 's'}`;
+}
+
+const HOP_CHOICES = [0, 1, 2, 3, 4, 6, 9];
+
+/** The distance chips, with the radio's own value added when it is not a usual one. */
+export function maxHopsChips(current: number | null): { value: number; label: string }[] {
+  const values = [...HOP_CHOICES];
+  if (current !== null && !values.includes(current)) values.push(current);
+  return values.sort((a, b) => a - b).map((value) => ({ value, label: maxHopsLabel(value) }));
+}
+
+/** Only what the draft changes, as the save request sends it. */
+export function autoAddChanges(
+  s: AutoAddSettings,
+  d: AutoAddDraft
+): Omit<AutoAddSave, 'device' | 'seen'> {
+  const out: Omit<AutoAddSave, 'device' | 'seen'> = {};
+  if (d.every !== null && d.every !== s.adds_every_type) out.adds_every_type = d.every;
+  const types: Partial<AutoAddTypes> = {};
+  for (const k of AUTOADD_TYPE_KEYS) if (d.types[k] !== s.types[k]) types[k] = d.types[k];
+  if (Object.keys(types).length > 0) out.types = types;
+  if (d.overwrite !== s.overwrite_oldest) out.overwrite_oldest = d.overwrite;
+  if (d.maxHops !== null && d.maxHops !== s.max_hops) out.max_hops = d.maxHops;
+  return out;
+}
+
+/** The confirm text: one line per changed setting, "Repeaters off → on". */
+export function describeAutoAddDiff(s: AutoAddSettings, d: AutoAddDraft): string {
+  const c = autoAddChanges(s, d);
+  const lines: string[] = [];
+  if (c.adds_every_type !== undefined)
+    lines.push(line('Add every type', s.adds_every_type ?? undefined, c.adds_every_type));
+  for (const k of AUTOADD_TYPE_KEYS)
+    if (c.types?.[k] !== undefined) lines.push(line(AUTOADD_TYPE_NAMES[k], s.types[k], c.types[k]));
+  if (c.overwrite_oldest !== undefined)
+    lines.push(line('Overwrite oldest when full', s.overwrite_oldest, c.overwrite_oldest));
+  if (c.max_hops !== undefined)
+    lines.push(
+      line(
+        'How far away',
+        s.max_hops === null ? undefined : maxHopsLabel(s.max_hops),
+        maxHopsLabel(c.max_hops)
+      )
+    );
+  return lines.join('\n');
+}
+
+/** One line for the closed section. */
+export function autoAddSummary(s: AutoAddSettings | null): string {
+  if (!s) return 'What the radio does with nodes it hears for the first time';
+  const what =
+    s.adds_every_type === true
+      ? 'Every type'
+      : AUTOADD_TYPE_KEYS.filter((k) => s.types[k])
+          .map((k) => AUTOADD_TYPE_NAMES[k].toLowerCase())
+          .join(', ') || 'No types';
+  const words = what.charAt(0).toUpperCase() + what.slice(1);
+  return `${words} · ${s.overwrite_oldest ? 'overwrites oldest when full' : 'stops when full'}${
+    s.max_hops ? ` · ${maxHopsLabel(s.max_hops).toLowerCase()}` : ''
+  }`;
 }

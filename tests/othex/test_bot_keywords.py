@@ -7,6 +7,7 @@ and the engine path on fake HTTP. No network, no real LLM, no radio."""
 from __future__ import annotations
 
 from datetime import date, datetime
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -14,8 +15,20 @@ import pytest
 
 from app.othex.bot import keywords as kw
 from app.othex.bot import lookup, policy
-from app.othex.bot.commands import ASK_KEYWORDS, reply_ask_about, reply_ask_keywords
+from app.othex.bot.commands import (
+    ASK_KEYWORDS,
+    HELP_EXTRAS,
+    HELP_TOPICS,
+    Command,
+    parse_command,
+    reply_ask_help,
+    reply_help,
+    reply_help_topic,
+)
 from app.othex.bot.instant import (
+    ASK_HINTS,
+    JOKES,
+    ask_hint,
     direct_kind,
     easter,
     grid_center,
@@ -28,7 +41,7 @@ from app.othex.bot.lookup import KEYWORD_TOOLS, TOOL_NAMES, FetchError
 from app.othex.bot.meshinfo import Heard, MeshInfo
 from app.othex.bot.split import MAX_PAYLOAD_BYTES, blen, prefix_bytes
 from tests.othex.test_bot import chan, dm, make_engine, on_settings
-from tests.othex.test_bot_direct import NoLlm, chart
+from tests.othex.test_bot_direct import FRI_CLOSE, TSLA, NoLlm, chart
 from tests.othex.test_bot_lookup import ESPN_NFL, GOLD, HERE, lookups
 from tests.othex.test_bot_loops import bot_db, engine  # noqa: F401
 
@@ -410,7 +423,17 @@ async def ask(look, question):
         ("kp index today", ("kp", "")),
         ("aurora in florida", ("kp", "")),
         ("solar", ("solar", "")),
-        ("band conditions", ("solar", "")),
+        ("band conditions", ("solar", "bands")),
+        ("bands", ("solar", "bands")),
+        ("band", ("solar", "bands")),
+        ("band report", ("solar", "bands")),
+        ("band condition", ("solar", "bands")),
+        ("bands now", ("solar", "bands")),
+        ("bands today?", ("solar", "bands")),
+        ("conditions", ("solar", "bands")),
+        ("propagation today", ("solar", "bands")),
+        ("what are band conditions like for a beginner", None),
+        ("band names for a rock group", None),
         ("launches", ("launch", "")),
         ("rocket launches worldwide", ("launch", "world")),
         ("iss", ("iss", "")),
@@ -420,6 +443,8 @@ async def ask(look, question):
         ("callsign kk4abc/p", ("callsign", "KK4ABC")),
         ("define ephemeral", ("define", "ephemeral")),
         ("meaning of ephemeral", ("define", "ephemeral")),
+        ("define life", ("define", "life")),
+        ("definition of life", ("define", "life")),
         ("wiki ada lovelace", ("wiki", "ada lovelace")),
         ("score dolphins", ("score", "dolphins")),
         ("scores nfl", ("score", "nfl")),
@@ -457,6 +482,11 @@ def test_keyword_routing(question, routed):
         "tide is coming in",
         "call mom",
         "meaning of life",
+        "band price",
+        "band tonight",
+        "band tonight?",
+        "bands price",
+        "band names",
         "distance to the moon",
         "stock tips for beginners",
         "iss crew names",
@@ -486,53 +516,239 @@ def test_not_a_keyword(question):
         ("what time is the dolphins game", ""),
         ("how to make a fire", ""),
         ("fresnel zone explained", ""),
+        ("bands", "keyword"),
+        ("band conditions?", "keyword"),
+        ("what are band conditions like for a beginner", ""),
+        ("band names for a rock group", ""),
+        ("band price", ""),
+        ("band tonight", ""),
+        ("define life", "keyword"),
+        ("meaning of life", ""),
+        ("flight", "instant"),
+        ("ask flight", ""),
+        ("Grid?", "instant"),
+        ("what is wiki", ""),
     ],
 )
 def test_direct_kind(question, kind):
     assert direct_kind(question) == kind
 
 
-@pytest.mark.parametrize(
-    "example",
-    [
-        "tide",
-        "sun",
-        "uv",
-        "air quality",
-        "quake",
-        "storms",
-        "kp",
-        "solar",
-        "launch",
-        "iss",
-        "flight aa100",
-        "call w1aw",
-        "define ephemeral",
-        "wiki ada lovelace",
-        "score dolphins",
-        "meshmap",
-        "distance miami to orlando",
-        "los 30 6",
-        "fresnel 10",
-        "crypto",
-        "metals",
-        "stock tsla",
-        "market",
-        "rates",
-        "oil",
-        "time tokyo",
-        "convert 30 c",
-        "holiday",
-        "joke",
-    ],
-)
-def test_every_listed_keyword_skips_the_llm(example):
-    assert example.split()[0] in ASK_KEYWORDS
+# Each "help ask" keyword in a real form (the keyword first).
+KEYWORD_EXAMPLES = {
+    "tide": "tide",
+    "sun": "sun in Miami",
+    "uv": "uv",
+    "air": "air quality",
+    "quake": "quake",
+    "storms": "storms",
+    "kp": "kp",
+    "solar": "solar",
+    "bands": "bands",
+    "launch": "launch",
+    "iss": "iss",
+    "flight": "flight aa100",
+    "call": "call w1aw",
+    "define": "define ephemeral",
+    "wiki": "wiki ada lovelace",
+    "score": "score dolphins",
+    "meshmap": "meshmap",
+    "distance": "distance miami to orlando",
+    "los": "los 30 6",
+    "fresnel": "fresnel 10",
+    "wavelength": "wavelength 915",
+    "grid": "grid EL96",
+    "dbm": "dbm 30",
+    "crypto": "crypto",
+    "metals": "metals",
+    "stock": "stock tsla",
+    "market": "market",
+    "rates": "rates",
+    "oil": "oil",
+    "time": "time tokyo",
+    "convert": "convert 30 c",
+    "holiday": "holiday",
+    "joke": "joke",
+    "moon": "moon",
+}
+
+
+@pytest.mark.parametrize("keyword", ASK_KEYWORDS)
+def test_every_listed_keyword_skips_the_llm(keyword):
+    example = KEYWORD_EXAMPLES[keyword]
+    assert example.split()[0] == keyword
     assert direct_kind(example) != "", example
+    cmd = parse_command(f"ask {example}")
+    assert cmd is not None and cmd.name == "ask" and cmd.direct, example
+
+
+@pytest.mark.parametrize("keyword", ASK_KEYWORDS)
+def test_every_bare_keyword_skips_the_llm(keyword):
+    # Bare, as typed from the "help ask" list: an answer, or a one-line hint.
+    assert direct_kind(keyword) != "", keyword
+    assert direct_kind(f"{keyword}?") != "", keyword
+    cmd = parse_command(f"ask {keyword}")
+    assert cmd is not None and cmd.name == "ask" and cmd.direct, keyword
+
+
+def test_bare_keywords_that_need_more_get_a_hint():
+    assert sorted(ASK_HINTS) == sorted(
+        k
+        for k in ASK_KEYWORDS
+        if keyword_ask(k) is None and k not in ("time", "holiday", "joke", "moon")
+    )
+    assert ask_hint("flight") == "flight: add a flight number, e.g. ask flight AA100"
+    assert ask_hint("Grid?") == "grid: add a locator or lat lon, e.g. ask grid EL96"
+    assert ask_hint("call sign") == ASK_HINTS["call"]
+    assert ask_hint("flight AA100") is None and ask_hint("time") is None
+    assert local_answer("convert", NOW_ET) == ASK_HINTS["convert"]
+    assert local_answer("Wiki?", NOW_ET) == ASK_HINTS["wiki"]
+
+
+@pytest.mark.parametrize(("keyword", "hint"), list(ASK_HINTS.items()))
+def test_every_hint_is_safe_and_its_examples_work(keyword, hint):
+    # "<word>: " is never a command (only "ask:" is), on a channel or in a DM.
+    assert hint.startswith(f"{keyword}: ")
+    assert parse_command(hint) is None and parse_command(hint, is_dm=True) is None
+    assert blen(hint) <= 81  # one message even at the tightest room
+    for example in hint.split("e.g. ", 1)[1].split(", "):
+        q = example.removeprefix("ask ")
+        assert ask_hint(q) is None and direct_kind(q) != "", example
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("bot_db")
+async def test_every_bare_keyword_is_answered_on_air_without_the_llm():
+    NoLlm.calls = 0
+    eng, sent, _ = on_air()
+    for keyword in ASK_KEYWORDS:
+        out = await eng.process(chan(f"ask {keyword}"))
+        assert out.decision == policy.REPLIED, (keyword, out)
+        body = sent[-1][1].removeprefix("@[Ada] bot: ")
+        assert "busy" not in body, (keyword, body)
+        if keyword in ASK_HINTS:
+            assert body == ASK_HINTS[keyword]
+    assert len(sent) == len(ASK_KEYWORDS) and NoLlm.calls == 0
 
 
 def test_the_help_lists_every_keyword_once():
-    assert len(ASK_KEYWORDS) == len(set(ASK_KEYWORDS)) == 29
+    assert len(ASK_KEYWORDS) == len(set(ASK_KEYWORDS)) == 34
+    assert set(KEYWORD_EXAMPLES) == set(ASK_KEYWORDS)
+
+
+# Placeholders on the topic pages, filled in the way people type them.
+_FILL = {
+    "<place>": "Miami",
+    "<word>": "ephemeral",
+    "<topic>": "Ada Lovelace",
+    "<US team>": "dolphins",
+    "A to B": "Miami to Orlando",
+}
+
+
+def page_examples(name: str) -> list[str]:
+    """Every ask form a topic page lists, filled in ("grid" both ways); the
+    places group of "help wx" also with and without "in <place>"."""
+    import re
+
+    out = []
+    for item in re.split(r", | \| ", HELP_TOPICS[name]):
+        item = item.removeprefix("e.g. ").removeprefix("ask ")
+        if item == "grid <locator or lat lon>":
+            out += ["grid EL96", "grid 26.1 -80.1"]
+            continue
+        for k, v in _FILL.items():
+            item = item.replace(k, v)
+        assert "<" not in item and ">" not in item, item
+        out.append(item)
+    if name == "wx":
+        out += [f"{w} in Miami" for w in ("tide", "sun", "uv", "air")] + ["quake"]
+    return out
+
+
+def test_topic_pages_list_what_help_ask_names():
+    assert list(HELP_TOPICS) == ["wx", "look", "radio", "money", "misc"]
+    assert page_examples("wx")[:9] == [
+        "tide", "sun", "uv", "air", "quake in Miami", "storms", "kp", "solar", "bands"
+    ]  # fmt: skip
+    listed = {e.split()[0] for name in HELP_TOPICS for e in page_examples(name)}
+    # Every keyword is on a page, except the ones a page shows by example
+    # ("72f in c" is convert, "holidays" is holiday).
+    assert set(ASK_KEYWORDS) - listed == {"convert", "holiday"}
+
+
+@pytest.mark.parametrize("example", [e for name in HELP_TOPICS for e in page_examples(name)])
+def test_every_topic_page_example_skips_the_llm(example):
+    assert direct_kind(example) != "", example
+    cmd = parse_command(f"ask {example}")
+    assert cmd is not None and cmd.name == "ask" and cmd.direct, example
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("bot_db")
+async def test_every_topic_page_example_is_answered_on_air_without_the_llm():
+    # LLM caps of 0 and an LLM that fails the test if called: every listed
+    # form is answered directly, each with its real answer (never busy).
+    NoLlm.calls = 0
+    eng, sent, _ = on_air()
+    examples = [e for name in HELP_TOPICS for e in page_examples(name)]
+    assert sorted(set(examples)) == sorted(PAGE_ANSWERS)
+    for example in examples:
+        out = await eng.process(chan(f"ask {example}"))
+        assert out.decision == policy.REPLIED, (example, out)
+        body = short(sent[-1][1].removeprefix("@[Ada] bot: "))
+        assert body.startswith(PAGE_ANSWERS[example]), (example, body)
+        assert example != "joke" or body in JOKES, body
+    assert len(sent) == len(examples) and NoLlm.calls == 0
+
+
+# The start of the answer to each topic page example, on the fake services.
+PAGE_ANSWERS = {
+    "tide": "Tides, Deerfield Beach, Hillsboro River, FL: high Mon 5:28 AM 3.0 ft",
+    "sun": "Sun here tomorrow: rise 7:04 AM, set 5:34 PM",
+    "uv": "UV here: 0 now (low)",
+    "air": "Air quality here: AQI 49 (good)",
+    "quake": "M2.5+ quakes, past day: 4; biggest M5.8",
+    "quake in Miami": "No M2.5+ quakes in Miami in the past day (USGS).",
+    "tide in Miami": "Tides, Miami Miamarina, Biscayne Bay, FL: high Mon 5:28 AM 3.0 ft",
+    "sun in Miami": "Sun in Miami, FL tomorrow: rise 7:04 AM",
+    "uv in Miami": "UV in Miami, FL: 0 now (low)",
+    "air in Miami": "Air quality in Miami, FL: AQI 49 (good)",
+    "storms": "Active storms (2): Hurricane Beryl (cat 3) 115 mph",
+    "kp": "Kp 3.0 now (quiet)",
+    "solar": "Solar: SFI 84, SN 35, A 5, K 1.",
+    "bands": "HF bands day/night: 80-40m Fair/Good",
+    "launch": "Next from Florida: Falcon 9 Starlink 10-30",
+    "iss": "ISS now: over 43.3N 51.3E",
+    "flight AA100": "AAL100 (B77W) is on the ground",
+    "call W1AW": "W1AW: ARRL HQ OPERATORS CLUB (club)",
+    "define ephemeral": "ephemeral (n.): Something which lasts for a short period of time",
+    "wiki Ada Lovelace": "Ada Lovelace was an English mathematician.",
+    "score dolphins": "Dolphins (1-13) final: MIA 7 @ GB 28.",
+    "meshmap": "Mesh nodes within 30 mi of here: 2.",
+    "distance Miami to Orlando": "Miami, FL to Orlando, FL: 204 mi (329 km), heading 339 (NNW).",
+    "los 30 6": "Line of sight, 30 ft and 6 ft antennas: about 11.2 mi",
+    "fresnel 10": "Fresnel, 10 mi at 910.525 MHz: radius 119 ft",
+    "wavelength 915": "915 MHz: wavelength 32.8 cm",
+    "grid EL96": "EL96 center: 26.5000N 81.0000W.",
+    "grid 26.1 -80.1": "Grid for 26.1, -80.1: EL96wc.",
+    "dbm 30": "30 dBm = 1 W.",
+    "5 w to dbm": "5 W = 37 dBm.",
+    "crypto": "Bitcoin: $88,123.00 USD",
+    "metals": "Per troy oz: Gold $3,657.75",
+    "stock TSLA": "Tesla (TSLA): $393.33, +4.60%",
+    "market": "S&P 500 6,812.60, +0.33%; Dow 48,134.90, -0.34%; Nasdaq 23,195.20, +0.80%",
+    "rates": "Treasury yields: 3m 3.61%, 5y 3.72%, 10y 4.13%, 30y 4.79%",
+    "oil": "WTI crude $58.42, +0.71%; Brent crude $62.17, +0.44%",
+    "100 usd in eur": "100 USD = 93.62 EUR (1 USD = 0.9362 EUR)",
+    "time Tokyo": "Tokyo: 9:09 AM Mon Dec 21 (JST)",
+    "72f in c": "72F = 22.2C",
+    "15% of 80": "15% of 80 = 12",
+    "days until christmas": "5 days until Christmas (Fri Dec 25, 2026).",
+    "holidays": "Next: Christmas Fri Dec 25 (5 days)",
+    "joke": "",  # one of JOKES, checked below
+    "moon": "Moon: waxing gibbous",
+}
 
 
 # ---------------------------------------------------------------- instant
@@ -929,6 +1145,11 @@ ROUTES = {
             "17-15m Poor/Poor, 12-10m Poor/Poor",
         ),
         (
+            "band conditions",
+            "HF bands day/night: 80-40m Fair/Good, 30-20m Fair/Fair, 17-15m Poor/Poor, "
+            "12-10m Poor/Poor | SFI 84, K 1",
+        ),
+        (
             "iss",
             "ISS now: over 43.3N 51.3E, 262 mi up, 17,144 mph, in Earth's shadow, "
             "about 6,730 mi from here.",
@@ -1145,6 +1366,61 @@ def yields():
     return out
 
 
+def _geocode(request):
+    """Miami and Orlando where they are; any other name is Coral Springs."""
+    spots = {"miami": ("Miami", 25.7743, -80.1937), "orlando": ("Orlando", 28.5383, -81.3792)}
+    found = spots.get(request.url.params["name"].lower())
+    if found is None:
+        return httpx.Response(200, json=GEO)
+    n, lat, lon = found
+    row = {
+        "name": n,
+        "latitude": lat,
+        "longitude": lon,
+        "country_code": "US",
+        "admin1": "Florida",
+        "timezone": "America/New_York",
+    }
+    return httpx.Response(200, json={"results": [row]})
+
+
+def _quote(symbol, name, kind, price, previous):
+    return chart(
+        symbol=symbol,
+        shortName=name,
+        currency="USD",
+        instrumentType=kind,
+        regularMarketPrice=price,
+        chartPreviousClose=previous,
+        regularMarketTime=FRI_CLOSE,
+    )
+
+
+# Wikipedia, Yahoo quotes and named places for the topic page examples.
+PAGE_ROUTES = {
+    ("geocoding-api.open-meteo.com", "/v1/search"): _geocode,
+    ("en.wikipedia.org", "/w/api.php"): [
+        "ada lovelace",
+        ["Ada Lovelace"],
+        [""],
+        ["https://en.wikipedia.org/wiki/Ada_Lovelace"],
+    ],
+    ("en.wikipedia.org", "/api/rest_v1/page/summary/Ada_Lovelace"): {
+        "title": "Ada Lovelace",
+        "extract": "Ada Lovelace was an English mathematician.",
+    },
+    (YAHOO, "/v8/finance/chart/TSLA"): TSLA,
+    (YAHOO, "/v8/finance/chart/^GSPC"): _quote("^GSPC", "S&P 500", "INDEX", 6812.6, 6790.1),
+    (YAHOO, "/v8/finance/chart/^DJI"): _quote("^DJI", "Dow Jones", "INDEX", 48134.9, 48300.2),
+    (YAHOO, "/v8/finance/chart/^IXIC"): _quote("^IXIC", "Nasdaq", "INDEX", 23195.2, 23010.7),
+    (YAHOO, "/v8/finance/chart/CL=F"): _quote("CL=F", "Crude Oil Feb 27", "FUTURE", 58.42, 58.01),
+    (YAHOO, "/v8/finance/chart/BZ=F"): _quote("BZ=F", "Brent Crude Oil", "FUTURE", 62.17, 61.9),
+    (YAHOO, "/v8/finance/chart/USDEUR=X"): chart(
+        symbol="EUR=X", currency="EUR", instrumentType="CURRENCY", regularMarketPrice=0.9362
+    ),
+}
+
+
 def on_air():
     s = on_settings(
         commands={"ask": True, "help": True},
@@ -1165,6 +1441,7 @@ def on_air():
     routes = {
         **ROUTES,
         **yields(),
+        **PAGE_ROUTES,
         ("api.gold-api.com", "/price/XAU"): GOLD,
         ("api.gold-api.com", "/price/XAG"): {
             **GOLD,
@@ -1272,61 +1549,169 @@ def fits_one_message(texts, name, *, channel=True):
         assert blen(t) + prefix_bytes(name, is_channel=channel) <= MAX_PAYLOAD_BYTES, t
 
 
+LIST = "ping, test, path, weather, ask, nodes, repeaters, whois"
+HELP_ASK = [
+    "ask anything, 135 chars | extras: tide sun uv air quake storms kp solar bands launch iss"
+    " flight call define wiki score meshmap distance",
+    "los fresnel wavelength grid dbm crypto metals stock market rates oil time convert holiday"
+    " joke moon | help wx, look, radio, money, misc",
+]
+PAGES = {
+    "wx": "ask tide, sun, uv, air, quake in <place> | storms, kp, solar, bands"
+    " | e.g. ask sun in Miami",
+    "look": "ask launch, iss, flight AA100, call W1AW, define <word>, wiki <topic>,"
+    " score <US team>, meshmap, distance A to B",
+    "radio": "ask los 30 6, fresnel 10, wavelength 915, grid <locator or lat lon>,"
+    " dbm 30, 5 w to dbm",
+    "money": "ask crypto, metals, stock TSLA, market, rates, oil, 100 usd in eur",
+    "misc": "ask time Tokyo, 72f in c, 15% of 80, days until christmas, holidays, joke, moon",
+}
+# "help ask" on a channel with the short names above: each message holds
+# 131 bytes of text (155-byte messages), so "distance" starts the second one
+# and the topic pointer waits for a DM or shorter names.
+CHANNEL_HELP_ASK = [
+    HELP_ASK[0].removesuffix(" distance"),
+    "distance " + HELP_ASK[1].removesuffix(" | help wx, look, radio, money, misc"),
+]
+# 31-byte radio and sender names: 81 bytes for the text of each message.
+LONG_RADIO = "Acme Outdoor Ridge Repeater 011"
+LONG_SENDER = "Bartholomew-Longname-Ridgeway01"
+TIGHT_HELP_ASK = [
+    "ask anything, 135 chars | extras: tide sun uv air quake storms kp solar bands",
+    "launch iss flight call define wiki score meshmap distance los fresnel wavelength",
+    "grid dbm crypto metals stock market rates oil time convert holiday joke moon",
+]
+TIGHT_PAGES = {
+    "wx": "ask tide, sun, uv, air, quake in <place> | storms, kp, solar, bands",
+    "look": "ask launch, iss, flight AA100, call W1AW, define <word>, wiki <topic>",
+    "radio": "ask los 30 6, fresnel 10, wavelength 915, grid <locator or lat lon>, dbm 30",
+    "money": PAGES["money"],
+    "misc": PAGES["misc"],
+}
+
+
+def switched(eng, **on):
+    eng.settings = eng.settings.model_copy(update={"commands": {**eng.settings.commands, **on}})
+    return eng
+
+
+def tight_engine():
+    eng, sent = engine()
+    eng.radio_name = lambda: LONG_RADIO
+    assert blen(LONG_RADIO) == blen(LONG_SENDER) == 31
+    return eng, sent
+
+
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("bot_db")
 class TestHelp:
-    async def test_bare_help_is_one_listing_with_a_pointer(self):
+    @pytest.mark.parametrize(
+        ("ask", "games", "tail"),
+        [
+            (True, False, " | help ask for extras"),
+            (True, True, " | !games | help ask for extras"),
+            (False, True, " | !games | help <cmd> for more"),
+            (False, False, " | help <cmd> for more"),
+        ],
+    )
+    async def test_bare_help_points_to_the_extras_when_ask_is_on(self, ask, games, tail):
         eng, sent = engine()
+        switched(eng, ask=ask, games=games)
         await eng.process(chan("help"))
-        texts = [t for _, t in sent]
-        assert texts == [
-            "@[Ada] bot: ping, test, path, weather, ask, nodes, repeaters, whois"
-            " | help <cmd> for more"
-        ]
-        fits_one_message(texts, "Acme Base")
+        listing = LIST if ask else LIST.replace(" ask,", "")
+        assert [t for _, t in sent] == [f"@[Ada] bot: {listing}{tail}"]
+        fits_one_message([t for _, t in sent], "Acme Base")
 
-    async def test_help_ask_is_one_message(self):
+    async def test_bare_help_fits_the_tightest_room(self):
+        eng, sent = tight_engine()
+        switched(eng, games=True)
+        await eng.process(chan("help", sender=LONG_SENDER))
+        # 31-byte names leave 81 bytes: the full list (86) loses its last
+        # command, the pointers stay
+        assert blen(f"{LIST} | !games | help ask for extras") == 86
+        body = "ping, test, path, weather, ask, nodes, repeaters | !games | help ask for extras"
+        assert blen(body) == 79
+        assert [t for _, t in sent] == [f"@[{LONG_SENDER}] bot: {body}"]
+        fits_one_message([t for _, t in sent], LONG_RADIO)
+        # less room still: more commands go from the end, the pointers stay
+        s = switched(eng, games=True).settings
+        assert reply_help(s, room=78, more=("!games", HELP_EXTRAS)) == (
+            "ping, test, path, weather, ask, nodes | !games | help ask for extras"
+        )
+
+    async def test_help_ask_is_two_messages_with_every_keyword(self):
         eng, sent = engine()
         await eng.process(chan("help ask"))
         texts = [t for _, t in sent]
-        assert texts == [
-            "@[Ada] bot: ask <anything>: answers from what it knows or the web, "
-            "135 chars or less | keywords: tide sun uv air quake storms kp solar launch iss"
-        ]
-        assert len(texts[0].split("bot: ", 1)[1]) <= 135
+        assert texts == [f"@[Ada] bot: {t}" for t in CHANNEL_HELP_ASK]
+        assert all(len(t) <= 135 for t in HELP_ASK + CHANNEL_HELP_ASK)
+        for parts in (HELP_ASK, CHANNEL_HELP_ASK):
+            words = " ".join(parts).split(" | extras: ")[1].split(" | ")[0].split()
+            assert words == list(ASK_KEYWORDS)
+        fits_one_message(texts, "Acme Base")
 
     async def test_the_configured_answer_length_is_said(self):
         eng, sent = engine(llm={"answer_max_chars": 120})
         await eng.process(dm("help ask"))
-        assert sent[0][1].startswith(
-            "bot: ask <anything>: answers from what it knows or the web, 120 chars or less | "
-        )
-        assert len(sent) == 1
+        assert [t for _, t in sent] == [
+            "bot: " + HELP_ASK[0].replace("135", "120"),
+            "bot: " + HELP_ASK[1],
+        ]
 
-    async def test_a_long_name_trims_the_keywords_to_one_message(self):
-        long_name = "Acme Outdoor Ridge Repeater 01"
-        eng, sent = engine()
-        eng.radio_name = lambda: long_name
-        await eng.process(chan("help ask", sender="Bartholomew-Longname"))
+    async def test_a_tight_room_keeps_every_keyword_in_a_third_message(self):
+        eng, sent = tight_engine()
+        await eng.process(chan("help ask", sender=LONG_SENDER))
         texts = [t for _, t in sent]
-        assert len(texts) == 1
-        assert texts[0].startswith("@[Bartholomew-Longname] bot: ask <anything>: ")
-        assert " | keywords: tide " in texts[0]
-        fits_one_message(texts, long_name)
-        eng, sent = engine()
-        eng.radio_name = lambda: None  # not known yet: room for the longest name
-        await eng.process(chan("help"))
-        fits_one_message([t for _, t in sent], None)
+        assert texts == [f"@[{LONG_SENDER}] bot: {t}" for t in TIGHT_HELP_ASK]
+        fits_one_message(texts, LONG_RADIO)
+        assert all(blen(t) <= 81 for t in TIGHT_HELP_ASK)
+        words = " ".join(TIGHT_HELP_ASK).split(" | extras: ")[1].split()
+        assert words == list(ASK_KEYWORDS)
 
-    async def test_ask_off_is_the_list_only(self):
+    async def test_help_ask_with_ask_off_is_its_usage_line(self):
         eng, sent = engine()
-        eng.settings = eng.settings.model_copy(
-            update={"commands": {**eng.settings.commands, "ask": False}}
-        )
-        await eng.process(chan("help"))
-        assert sent[-1][1].endswith(
-            "bot: ping, test, path, weather, nodes, repeaters, whois | help <cmd> for more"
-        )
+        switched(eng, ask=False)
+        await eng.process(chan("help ask"))
+        assert [t for _, t in sent] == [
+            "@[Ada] bot: ask <question> (off) - live web answer, 135 chars"
+        ]
+
+    @pytest.mark.parametrize("name", list(PAGES))
+    async def test_each_topic_page_is_one_message(self, name):
+        assert HELP_TOPICS[name] == PAGES[name]
+        eng, sent = engine()
+        await eng.process(chan(f"help {name}"))
+        assert [t for _, t in sent] == [f"@[Ada] bot: {PAGES[name]}"]
+        assert len(PAGES[name]) <= 135
+        fits_one_message([t for _, t in sent], "Acme Base")
+        eng, sent = tight_engine()
+        await eng.process(chan(f"Help {name.upper()}?", sender=LONG_SENDER))
+        assert [t for _, t in sent] == [f"@[{LONG_SENDER}] bot: {TIGHT_PAGES[name]}"]
+        fits_one_message([t for _, t in sent], LONG_RADIO)
+        assert PAGES[name].startswith(TIGHT_PAGES[name])
+
+    async def test_topic_pages_need_ask_on(self):
+        eng, sent = engine()
+        switched(eng, ask=False, games=True)
+        # "help wx" and "help money" are the weather and !money commands' help;
+        # "help look", "help radio" and "help misc" are no command at all
+        for name in ("look", "radio", "misc"):
+            ctx = chan(f"help {name}")
+            assert eng.command_for(ctx) is None
+            assert await eng.process(ctx) is None
+        assert eng.command_for(chan("help wx")) == Command("help", "weather")
+        assert eng.command_for(chan("help money")) == Command("help", "bal")
+        await eng.process(chan("help wx"))
+        await eng.process(chan("help money"))
+        assert [t for _, t in sent] == [
+            "@[Ada] bot: weather <place> - current weather for a place",
+            sent[1][1],
+        ]
+        assert sent[1][1].startswith("@[Ada] bot: !bal")
+        # with ask on, the game's help is still "help !money"
+        switched(eng, ask=True)
+        assert eng.command_for(chan("help !money")) == Command("help", "bal")
+        assert eng.command_for(chan("help money")) == Command("help", "money")
 
     async def test_first_contact_is_one_welcome(self):
         eng, sent = engine(onboarding={"text": "Welcome to the Acme mesh.", "first_contact": True})
@@ -1337,14 +1722,74 @@ class TestHelp:
             "bot: Welcome to the Acme mesh. Try: ping, test, path, help, weather <place>,"
             " ask <question>, nodes, repeaters, whois <name>"
         ]
-        assert not any("ask keywords:" in t for t in texts)
+        assert not any("extras:" in t for t in texts)
 
 
-def test_help_texts_fit_their_room():
+@pytest.mark.parametrize("room", [40, 60, 81, 86, 100, 110, 121, 128, 131, 134, 135, 155, None])
+def test_help_ask_always_has_every_keyword(room):
     s = on_settings(commands={"ask": True})
-    assert reply_ask_about(s, 200).endswith("in 135 chars or less")
-    assert reply_ask_about(s, 50) == "ask <anything>: 135 chars max"
-    full = reply_ask_keywords(None)
-    assert full == "ask keywords: " + " ".join(ASK_KEYWORDS)
-    trimmed = reply_ask_keywords(60)
-    assert blen(trimmed) <= 60 and full.startswith(trimmed)
+    parts = reply_ask_help(s, room)
+    limit = 135 if room is None else min(room, 135)
+    assert all(blen(p) <= limit for p in parts)
+    body = " ".join(parts).split(" | extras: ", 1)[1].split(" | ")[0]
+    assert body.split() == list(ASK_KEYWORDS)
+    if room is None or room >= 135:
+        assert parts == HELP_ASK
+    elif room >= 121:  # two messages hold the keywords only: the pointer goes first
+        assert len(parts) == 2 and "help wx" not in parts[-1]
+    else:  # a third message rather than a lost keyword
+        assert len(parts) >= 3
+
+
+@pytest.mark.parametrize("room", [40, 60, 81, 86, 100, 131, 135, None])
+@pytest.mark.parametrize("name", list(PAGES))
+def test_topic_pages_drop_whole_items(name, room):
+    text = reply_help_topic(name, room)
+    assert blen(text) <= (135 if room is None else min(room, 135))
+    assert PAGES[name].startswith(text) and text.startswith("ask ")
+    rest = PAGES[name][len(text) :]
+    assert rest == "" or rest.startswith((", ", " | "))
+
+
+# ---------------------------------------------------------------- the public doc
+ASK_EXAMPLES_DOC = Path(__file__).resolve().parents[2] / "docs" / "ASK-EXAMPLES.md"
+
+
+def doc_keyword_lines() -> list[list[str]]:
+    """The "Keyword asks" lines of docs/ASK-EXAMPLES.md: each line's `ask ...`
+    examples, without "ask "."""
+    import re
+
+    text = ASK_EXAMPLES_DOC.read_text(encoding="utf-8")
+    section = text.split("## Keyword asks", 1)[1].split("\n## ", 1)[0]
+    lines = [ln for ln in section.splitlines() if ln.startswith("- ")]
+    return [
+        [ex.removeprefix("ask ") for ex in re.findall(r"`(ask [^`]+)`", ln.split(": ")[0])]
+        for ln in lines
+    ]
+
+
+def test_the_doc_lists_every_keyword_in_help_order():
+    lines = doc_keyword_lines()
+    assert len(lines) == len(ASK_KEYWORDS)
+    for keyword, examples in zip(ASK_KEYWORDS, lines, strict=True):
+        assert examples, keyword
+        assert examples[0].lower().split()[0].startswith(keyword), (keyword, examples)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("bot_db")
+async def test_every_doc_keyword_example_is_a_lookup_on_air():
+    NoLlm.calls = 0
+    eng, sent, _ = on_air()
+    examples = [ex for line in doc_keyword_lines() for ex in line]
+    for example in examples:
+        assert direct_kind(example) != "", example
+        cmd = parse_command(f"ask {example}")
+        assert cmd is not None and cmd.name == "ask" and cmd.direct, example
+        out = await eng.process(chan(f"ask {example}"))
+        assert out.decision == policy.REPLIED, (example, out)
+        body = sent[-1][1].removeprefix("@[Ada] bot: ")
+        assert "busy" not in body and body not in ASK_HINTS.values(), (example, body)
+        print(f"{example!r} -> {body}")
+    assert len(sent) == len(examples) and NoLlm.calls == 0

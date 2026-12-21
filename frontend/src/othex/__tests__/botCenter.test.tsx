@@ -83,7 +83,7 @@ function status(over: Partial<BotStatus> = {}): BotStatus {
     radio_name: 'Acme Base',
     llm_url: 'https://llm.example/v1',
     key_file: { status: 'missing', source: 'none', env_name: 'BOT_KEY_FILE' },
-    limits: { max_bytes: 160, max_parts: 3 },
+    limits: { max_bytes: 155, max_parts: 3 },
     private_channel: { name: 'acme-bot', key_hex: '', link: '', qr: null, qr_note: '' },
     will_reply: true,
     now: NOW,

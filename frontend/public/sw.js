@@ -5,6 +5,7 @@
 // Only the shell is kept: never the API, live updates or message history.
 // The cache is versioned by the built file names, so each new build gets a
 // fresh cache and the old one is removed.
+// Othex: kept name: installed apps find their offline copy under it (CONTRIBUTING.md, "Names that stay").
 const OTHEX_SHELL_PREFIX = "othex-shell-";
 const OTHEX_LAST_ONLINE_KEY = "othex-last-online";
 
@@ -81,6 +82,7 @@ function othexOfflinePage() {
   (function () {
     // Same theme as the app: Othex light, or Follow system on a light system.
     var theme = "";
+    // Othex: kept name: the app stores the theme under it (CONTRIBUTING.md, "Names that stay").
     try { theme = localStorage.getItem("remoteterm-theme") || ""; } catch (e) {}
     var light = theme === "othex-light" ||
       (theme === "follow-os" && window.matchMedia("(prefers-color-scheme: light)").matches);

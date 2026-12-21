@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { Sidebar } from '../../components/Sidebar';
@@ -144,12 +144,6 @@ function openSection(title: string) {
   if (btn.getAttribute('aria-expanded') !== 'true') fireEvent.click(btn);
 }
 
-function rowNames(): string[] {
-  return screen
-    .getAllByTestId('chat-row')
-    .map((row) => row.querySelector('.name')?.textContent ?? '');
-}
-
 describe('chat list words', () => {
   it('shows the time today, then Yesterday, a weekday, a date', () => {
     const now = new Date(2026, 11, 18, 15, 0); // a Friday
@@ -288,16 +282,33 @@ describe('chat list on small screens', () => {
     });
   });
 
-  it('puts chats first: unread, favorites, then recent; repeaters and tools folded', () => {
+  function sectionHeaders(): string[] {
+    return screen
+      .getAllByRole('button')
+      .filter((b) => b.hasAttribute('aria-expanded'))
+      .map((b) => b.getAttribute('aria-label') || b.textContent || '');
+  }
+
+  it('shows the same sections as the wide sidebar, one open at a time', () => {
+    setSmallScreen(false);
+    renderList();
+    const wide = sectionHeaders();
+    cleanup();
     setSmallScreen(true);
     renderList();
-    const headings = screen.getAllByRole('heading').map((h) => h.textContent);
-    expect(headings).toEqual(['Unread', 'Favorites', 'Recent']);
-    expect(rowNames()).toEqual(['Ivy Moss', '#ridge', '#trail', 'Public', 'Rowan Vale']);
-    expect(screen.getByRole('button', { name: 'Tools' })).toHaveAttribute('aria-expanded', 'false');
-    expect(screen.queryByText('Packet Feed')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Tools' }));
+    const small = sectionHeaders();
+    expect(small).toEqual(wide);
+    for (const title of ['Favorites', 'Channels', 'Contacts', 'Repeaters', 'Tools']) {
+      expect(screen.getByRole('button', { name: title })).toBeInTheDocument();
+    }
+    expect(screen.queryByRole('heading', { name: 'Unread' })).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Recent' })).toBeNull();
+    openSection('Tools');
     expect(screen.getByText('Packet Feed')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Channels' })).toHaveAttribute(
+      'aria-expanded',
+      'false'
+    );
   });
 
   it('opens one folded section at a time: Repeaters then Tools leaves only Tools open', () => {
@@ -329,10 +340,12 @@ describe('chat list on small screens', () => {
     });
     saveDraft(draftKey('contact', ROWAN), 'see you there', null);
     renderList();
+    openSection('Channels');
     const trail = screen.getByText('#trail').closest('[data-testid="chat-row"]') as HTMLElement;
     expect(within(trail).getByTestId('chat-row-preview').textContent).toBe(
       'Rowan Vale: water at the spring'
     );
+    openSection('Contacts');
     const rowan = screen.getByText('Rowan Vale').closest('[data-testid="chat-row"]') as HTMLElement;
     expect(within(rowan).getByTestId('chat-row-preview').textContent).toBe('Draft: see you there');
     const ivy = screen.getByText('Ivy Moss').closest('[data-testid="chat-row"]') as HTMLElement;

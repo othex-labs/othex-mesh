@@ -6,6 +6,7 @@ type StoredPassword = {
   password: string;
 };
 
+// Othex: kept name: browsers already store this under it (CONTRIBUTING.md, "Names that stay").
 const STORAGE_KEY_PREFIX = 'remoteterm-server-password';
 
 function getStorageKey(kind: ServerLoginKind, publicKey: string): string {

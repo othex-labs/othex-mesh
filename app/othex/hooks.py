@@ -1,4 +1,4 @@
-"""Single entry point that wires the Othex additions into the upstream app."""
+"""Single entry point that wires the Othex additions into the core app."""
 
 from __future__ import annotations
 
@@ -18,14 +18,15 @@ _TRANSMIT_ROUTES = [
     ("POST", r"^/api/radio/(advertise|discover|discover-regions|trace|reboot)$"),
     ("POST", r"^/api/contacts/[^/]+/(trace|path-discovery|telemetry|command)$"),
     ("POST", r"^/api/contacts/[^/]+/(repeater|room)/"),
-    # Othex radio page: the advert and the key replacement transmit or rewrite
-    # the radio; pause, resume, key reveal and the backup export only read or
-    # stop listening, so they stay usable in listen-only mode.
-    ("POST", r"^/api/othex/radio/(advertise|private-key/replace)$"),
+    # Othex radio page: the advert, the key replacement and the auto-add save
+    # transmit or rewrite the radio; pause, resume, key reveal, the backup
+    # export and the auto-add read only read or stop listening, so they stay
+    # usable in listen-only mode.
+    ("POST", r"^/api/othex/radio/(advertise|private-key/replace|autoadd)$"),
     ("POST", r"^/api/othex/radios/send/"),  # Othex multi-radio sends
     # Othex: the operator's own channel-slot write/clear (and its read-only plan)
     ("POST", r"^/api/othex/channels/[^/]+/(put-on-radio|clear-from-radio)(/plan)?$"),
-    # Upstream handlers that change radio state and also write the database
+    # Core handlers that change radio state and also write the database
     # first. Gated before the handler runs, so the archive never claims a
     # change the radio did not make (a deleted contact would come back).
     ("DELETE", r"^/api/contacts/[^/]+$"),
@@ -65,7 +66,7 @@ def send_sets_flood_scope(method: str, path: str, body: bytes) -> bool:
     try:
         data = json.loads(body or b"{}")
     except ValueError:
-        return False  # upstream answers 422 for bad JSON
+        return False  # the core app answers 422 for bad JSON
     return isinstance(data, dict) and data.get("flood_scope_override") is not None
 
 
@@ -99,7 +100,7 @@ def settings_update_touches_radio(body: bytes) -> bool:
     try:
         data = json.loads(body or b"{}")
     except ValueError:
-        return False  # upstream answers 422 for bad JSON
+        return False  # the core app answers 422 for bad JSON
     return isinstance(data, dict) and any(
         data.get(field) is not None for field in RADIO_SETTINGS_FIELDS
     )
@@ -125,6 +126,9 @@ async def othex_radio_gate(request, call_next):
 
 def install(app: FastAPI) -> None:
     readonly.install_command_guard()
+    from app.othex import autoadd
+
+    autoadd.install_reader()  # keep the max hops byte of the auto-add answer
     _install_access_log_redaction(app)
     app.middleware("http")(othex_radio_gate)
 

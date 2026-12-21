@@ -1,0 +1,54 @@
+name: Feature request
+description: An idea or improvement for Othex Mesh.
+labels: ["feature to add"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Bigger ideas are easiest to shape in Discussions first. Please check the open issues for the same idea.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: What is awkward, slow or impossible today?
+    validations:
+      required: true
+
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would help?
+      description: How you picture it working.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Chat
+        - Map and nodes
+        - Network health and packets
+        - Radios and radio settings
+        - Radio link
+        - The bot
+        - Alerts
+        - Sign-in and security
+        - Home Assistant and MQTT
+        - Install and updates
+        - Something else
+
+  - type: input
+    id: version
+    attributes:
+      label: Othex Mesh version
+      description: It may already be in a newer release.
+      placeholder: "1.1.6"
+
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: Sketches, screenshots, or how other MeshCore clients handle it.

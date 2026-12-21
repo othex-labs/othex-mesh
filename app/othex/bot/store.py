@@ -2,8 +2,8 @@
 
 The tables are created on first use with ``CREATE TABLE IF NOT EXISTS``
 instead of a numbered migration in ``app/migrations``: an Othex migration would
-bump SQLite ``user_version`` and silently skip the next upstream migration
-with the same number. These tables are Othex-only and never touched upstream.
+bump SQLite ``user_version`` and silently skip the next core migration
+with the same number. These tables are Othex-only and never touched by the core app.
 """
 
 from __future__ import annotations

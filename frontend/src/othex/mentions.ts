@@ -1,7 +1,7 @@
 // Othex: reply mentions and @ autocomplete for the composer.
 //
 // MeshCore apps mention someone as "@[Name] " (meshcore-open, the phone apps,
-// upstream's renderTextWithMentions). Names are inserted exactly as the radio
+// the core app's renderTextWithMentions). Names are inserted exactly as the radio
 // knows them, including spaces, emoji and brackets: a recipient's app pings on
 // the literal "@[their name]" text, so changing the name would lose the ping.
 //
@@ -96,7 +96,7 @@ export function mentionSpans(text: string): Array<[number, number]> {
 }
 
 /**
- * Run `replace` (upstream's text replacement) on the text outside finished
+ * Run `replace` (the core app's text replacement) on the text outside finished
  * mentions, so a screen name stays exactly as the radio knows it.
  */
 export function replaceOutsideMentions(

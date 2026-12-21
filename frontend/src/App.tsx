@@ -425,7 +425,7 @@ export function App() {
     notifyIncomingMessage: guardDesktopNotify(notifyIncomingMessage), // Othex: no double alert
     fetchAppSettings, // Othex: shared settings follow other devices after a reconnect
   });
-  // Othex: chime for new messages (wraps upstream's handlers)
+  // Othex: chime for new messages (wraps the core app's handlers)
   const othexWsHandlers = useMessageAlerts(wsHandlers, {
     myNameRef,
     blockedKeysRef,

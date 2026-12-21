@@ -11,6 +11,7 @@ import {
   OthexSidebarNav,
   type OthexShell,
   SIDEBAR_SECTIONS_OPEN_KEY,
+  useOthexShell,
 } from '../nav';
 import {
   getOthexRoute,
@@ -93,13 +94,13 @@ describe('activeOthexNav', () => {
 });
 
 describe('history bridge', () => {
-  it('opens a page and keeps its hash against upstream replaces', () => {
+  it('opens a page and keeps its hash against core replaces', () => {
     installHistoryBridge();
     act(() => openOthexPage({ page: 'network' }));
     expect(window.location.hash).toBe('#othex/network');
     expect(getOthexRoute()).toEqual({ page: 'network' });
 
-    // Upstream's startup/label fallback rewrites the hash to a chat.
+    // The core app's startup/label fallback rewrites the hash to a chat.
     window.history.replaceState(null, '', '#channel/8B3387E9C5CDEA6AC9E5EDBAA115CD72/Public');
     expect(window.location.hash).toBe('#othex/network');
     expect(getOthexRoute()).toEqual({ page: 'network' });
@@ -128,7 +129,7 @@ describe('history bridge', () => {
 });
 
 describe('navigateOthex', () => {
-  it('routes conversation-backed sections through upstream', () => {
+  it('routes conversation-backed sections through the core app', () => {
     installHistoryBridge();
     const { shell, onSelectConversation } = fakeShell();
     act(() => navigateOthex('packets', shell));
@@ -320,9 +321,25 @@ describe('nav lists', () => {
     expect(within(sheet).queryByRole('button', { name: 'Install app' })).toBeNull();
   });
 
-  it('the sidebar section grid is hidden on small screens', () => {
+  it('the sidebar section grid shows on every screen size', () => {
     render(<OthexSidebarNav activeConversation={null} />);
-    expect(screen.getByRole('group', { name: 'Othex sections' })).toHaveClass('hidden', 'md:block');
+    const group = screen.getByRole('group', { name: 'Othex sections' });
+    expect(group).not.toHaveClass('hidden');
+    expect(group.className).not.toMatch(/md:block/);
+  });
+
+  it('picking a section in the menu closes the menu sheet and opens the page', () => {
+    installHistoryBridge();
+    const { shell, onSidebarOpenChange } = fakeShell();
+    function Harness() {
+      useOthexShell(shell);
+      return <OthexSidebarNav activeConversation={null} />;
+    }
+    render(<Harness />);
+    openSections();
+    fireEvent.click(screen.getByRole('button', { name: 'Network' }));
+    expect(onSidebarOpenChange).toHaveBeenCalledWith(false);
+    expect(getOthexRoute()).toEqual({ page: 'network' });
   });
 
   it('sidebar shows the radio pages under a Radio title with short labels that fit', () => {

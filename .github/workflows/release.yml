@@ -1,0 +1,84 @@
+name: Release
+
+# A version tag (v1.2.3 or othex-mesh-1.2.3) makes a GitHub release with the
+# CHANGELOG notes and a zip that has the web pages already built, for people
+# who run Othex Mesh without Node.js (it serves frontend/prebuilt).
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+      - "othex-mesh-*.*.*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.repository == 'othex-labs/othex-mesh'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Read the version from the tag
+        id: version
+        run: |
+          tag="$GITHUB_REF_NAME"
+          version="${tag#othex-mesh-}"
+          version="${version#v}"
+          if ! [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Tag $tag is not a version (X.Y.Z)"
+            exit 1
+          fi
+          project_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' pyproject.toml | head -n 1)"
+          if [ "$project_version" != "$version" ]; then
+            echo "::error::Tag $tag does not match pyproject.toml version $project_version"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Install frontend dependencies
+        run: npm ci
+        working-directory: frontend
+
+      - name: Build the release zip
+        id: zip
+        run: |
+          zip_path="$RUNNER_TEMP/othex-mesh-prebuilt-frontend-v${{ steps.version.outputs.version }}-$(git rev-parse --short HEAD).zip"
+          bash scripts/build/package_release_artifact.sh \
+            --version "${{ steps.version.outputs.version }}" \
+            --output "$zip_path"
+          echo "path=$zip_path" >> "$GITHUB_OUTPUT"
+
+      - name: Release notes from CHANGELOG.md
+        run: |
+          bash scripts/build/extract_release_notes.sh \
+            --version "${{ steps.version.outputs.version }}" \
+            --output "$RUNNER_TEMP/notes.md"
+
+      - name: Create or update the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="Othex Mesh ${{ steps.version.outputs.version }}"
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "${{ steps.zip.outputs.path }}" --clobber
+            gh release edit "$GITHUB_REF_NAME" --title "$title" --notes-file "$RUNNER_TEMP/notes.md"
+          else
+            gh release create "$GITHUB_REF_NAME" "${{ steps.zip.outputs.path }}" \
+              --title "$title" --notes-file "$RUNNER_TEMP/notes.md" --verify-tag
+          fi

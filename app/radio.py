@@ -35,6 +35,13 @@ def detect_serial_devices() -> list[str]:
     devices: list[str] = []
     system = platform.system()
 
+    if system == "Windows":
+        # Othex: Windows names serial ports COM1, COM2 and so on; pyserial lists them.
+        from serial.tools import list_ports
+
+        devices.extend(sorted(port.device for port in list_ports.comports()))
+        return devices
+
     if system == "Darwin":
         # macOS: Use /dev/cu.* devices (callout devices, preferred over tty.*)
         patterns = [

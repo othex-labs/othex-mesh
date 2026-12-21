@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { getContactAvatar } from '../utils/contactAvatar';
+import { getContactAvatar, readableTextOn } from '../utils/contactAvatar';
 import { CONTACT_TYPE_REPEATER, CONTACT_TYPE_ROOM } from '../types';
 
 describe('getContactAvatar', () => {
@@ -79,5 +79,34 @@ describe('getContactAvatar', () => {
     const avatar1 = getContactAvatar('A', 'abc123def456');
     const avatar2 = getContactAvatar('A', 'xyz789uvw012');
     expect(avatar1.background).not.toBe(avatar2.background);
+  });
+});
+
+describe('avatar text contrast (Othex)', () => {
+  function ratio(h: number, s: number, l: number, white: boolean): number {
+    const sat = s / 100;
+    const light = l / 100;
+    const a = sat * Math.min(light, 1 - light);
+    const ch = (n: number) => {
+      const k = (n + h / 30) % 12;
+      const c = light - a * Math.max(-1, Math.min(k - 3, 9 - k, 1));
+      return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+    };
+    const lum = 0.2126 * ch(0) + 0.7152 * ch(8) + 0.0722 * ch(4);
+    return white ? 1.05 / (lum + 0.05) : (lum + 0.05) / 0.05;
+  }
+
+  it('every avatar color gets text with at least 4.5:1 contrast', () => {
+    for (let h = 0; h < 360; h += 3)
+      for (let s = 50; s < 80; s += 3)
+        for (let l = 35; l < 55; l += 2) {
+          const white = readableTextOn(h, s, l) === '#ffffff';
+          expect(ratio(h, s, l, white)).toBeGreaterThanOrEqual(4.5);
+        }
+  });
+
+  it('a bright green gets black text, a deep blue white', () => {
+    expect(readableTextOn(127, 73, 35)).toBe('#000000'); // #189a27
+    expect(readableTextOn(230, 70, 40)).toBe('#ffffff');
   });
 });

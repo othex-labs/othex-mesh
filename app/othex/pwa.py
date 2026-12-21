@@ -1,7 +1,7 @@
 """Othex: web app manifest with the Othex name and near-black colors.
 
-Registered from hooks.install(), which runs before the upstream frontend
-routes, so this /site.webmanifest wins over upstream's without editing it.
+Registered from hooks.install(), which runs before the core frontend
+routes, so this /site.webmanifest wins over the core app's without editing it.
 """
 
 from __future__ import annotations

@@ -20,7 +20,7 @@ export interface ConfirmRequest {
   confirmLabel?: string;
 }
 
-/** Shown when the user says no; upstream forms show it as their error line. */
+/** Shown when the user says no; core forms show it as their error line. */
 export const NOT_SENT_MESSAGE = 'Cancelled. Nothing was sent to the radio.';
 
 function ConfirmDialogView({
@@ -89,7 +89,7 @@ export function useConfirm(): {
   return { confirm, dialog };
 }
 
-// Same dialog for callers that cannot render one (hooks, upstream handlers).
+// Same dialog for callers that cannot render one (hooks, core handlers).
 let host: { el: HTMLElement; root: Root } | null = null;
 let pending: ((ok: boolean) => void) | null = null;
 

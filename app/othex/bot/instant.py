@@ -1236,11 +1236,107 @@ def _laughs(q: str, rng: random.Random) -> str | None:
     return None
 
 
+# ---------------------------------------------------------------- hints
+# A bare ask keyword that needs something after it gets its usage, with no
+# lookup and no LLM call: "ask flight" -> "flight: add a flight number, ...".
+# Each hint starts "<word>: ", which is never a command (only "ask:" is).
+ASK_HINTS = {
+    "flight": "flight: add a flight number, e.g. ask flight AA100",
+    "call": "call: add a US callsign, e.g. ask call W1AW",
+    "define": "define: add a word, e.g. ask define ephemeral",
+    "wiki": "wiki: add a topic, e.g. ask wiki Ada Lovelace",
+    "score": "score: add a US team or league, e.g. ask score Dolphins",
+    "distance": "distance: add two places, e.g. ask distance Tampa to Ocala",
+    "los": "los: add antenna heights in feet, e.g. ask los 30 6",
+    "fresnel": "fresnel: add a path in miles, e.g. ask fresnel 10",
+    "wavelength": "wavelength: add a frequency in MHz, e.g. ask wavelength 915",
+    "grid": "grid: add a locator or lat lon, e.g. ask grid EL96",
+    "dbm": "dbm: add dBm or watts, e.g. ask dbm 30, ask 5 w to dbm",
+    "convert": "convert: add a value and units, e.g. ask convert 72f to c",
+}
+_HINT_ALIASES = {
+    "flights": "flight",
+    "callsign": "call",
+    "call sign": "call",
+    "definition": "define",
+    "wikipedia": "wiki",
+    "scores": "score",
+    "line of sight": "los",
+    "radio horizon": "los",
+    "wave length": "wavelength",
+    "grid square": "grid",
+    "maidenhead": "grid",
+    "locator": "grid",
+}
+
+
+def ask_hint(question: str) -> str | None:
+    """The usage hint for a bare keyword that needs an argument, else None."""
+    key = " ".join((question or "").lower().split()).strip(" ?!.")
+    return ASK_HINTS.get(_HINT_ALIASES.get(key, key))
+
+
+# ---------------------------------------------------------------- about
+# Questions about the bot itself, answered the same way every time: who made
+# it, and whether it is an AI. The name is the operator's (the bot settings'
+# operator name, else the bot's label).
+_ABOUT_LEAD = re.compile(r"^(?:(?:hey|hi|yo)\s+)?(?:(?:bot|robot)\s*[,:]?\s+)?", re.I)
+_WHO_MADE = re.compile(
+    r"^(?:who|whom)\s+(?:made|created|built|programmed|coded|wrote|designed|invented|owns|runs)"
+    r"\s+(?:you|u|this\s+bot|the\s+bot|this\s+thing)$"
+    r"|^(?:who|what)(?:'s|s|\s+is|\s+are)?\s+(?:your|ur)\s+"
+    r"(?:creator|maker|owner|dev|developer|programmer|author|builder|inventor|master|boss|daddy)s?$"
+    r"|^(?:who\s+)?(?:is\s+)?(?:your|ur)\s+(?:creator|maker|owner)$"
+    r"|^who\s+are\s+you\s+(?:made|created|built)\s+by$",
+    re.I,
+)
+_ARE_YOU = re.compile(
+    r"^(?:are|r)\s+(?:you|u|ya)\s+(?:an?\s+)?(?P<what>"
+    r"ai|a\.?i\.?|artificial\s+intelligence|bot|robot|chat\s*bot|llm|machine|computer|program"
+    r"|human|a\s+human|a?\s*real\s+person|person|alive|a\s+person)$"
+    r"|^is\s+(?:this|that|it)\s+(?:an?\s+)?(?P<what2>ai|a\.?i\.?|bot|robot|chat\s*bot|a\s+person|a\s+human|human)$",
+    re.I,
+)
+_HUMAN = re.compile(r"human|person|alive", re.I)
+
+
+def _about_text(question: str) -> str:
+    q = " ".join((question or "").replace("\u2019", "'").split()).strip(" ?!.,")
+    return _ABOUT_LEAD.sub("", q, count=1).strip(" ?!.,")
+
+
+def is_about(question: str) -> bool:
+    """True for "who made you" and "are you an AI" style questions."""
+    q = _about_text(question)
+    return bool(q) and bool(_WHO_MADE.match(q) or _ARE_YOU.match(q))
+
+
+def about_answer(question: str, creator: str) -> str | None:
+    """The fixed answer about the bot itself, or None when ``question`` is not
+    one or there is no creator name to give."""
+    name = " ".join((creator or "").split())
+    q = _about_text(question)
+    if not name or not q:
+        return None
+    if _WHO_MADE.match(q):
+        return f"{name} is my creator."
+    m = _ARE_YOU.match(q)
+    if m:
+        what = m["what"] or m["what2"] or ""
+        if _HUMAN.search(what):
+            return f"No, I'm an AI, created by {name} for you."
+        return f"Yes, I'm an AI, created by {name} for you."
+    return None
+
+
 # ---------------------------------------------------------------- entry
 def local_answer(question: str, now: datetime, rng: random.Random | None = None) -> str | None:
     """The instant answer to ``question`` at ``now`` (an aware local time),
     or None when it is not math, a conversion, a time or date, a countdown,
-    the moon, a coin, dice, a joke or the 8-ball."""
+    the moon, a coin, dice, a joke, the 8-ball or a bare keyword's hint."""
+    hint = ask_hint(question)
+    if hint:
+        return hint
     q = _plain(question)
     if not q or len(q) > 160:
         return None
@@ -1296,7 +1392,8 @@ _SIMPLE_PRICE = re.compile(
 
 
 def direct_kind(question: str) -> str:
-    """How an ask is answered without the LLM: "instant" (worked out here),
+    """How an ask is answered without the LLM: "about" (who made the bot, is
+    it an AI), "instant" (worked out here),
     "keyword" (an ask keyword's one lookup, keywords.py), "prices" (a metal or
     coin spot price), "quote" (a stock, index, commodity or currency rate), or
     "" (the LLM answers it)."""
@@ -1306,6 +1403,8 @@ def direct_kind(question: str) -> str:
     q = raw.strip(" ?!.")
     if not q:
         return ""
+    if is_about(raw):
+        return "about"
     if is_instant(raw):  # "5!" keeps its "!"
         return "instant"
     kw = keyword_ask(q)

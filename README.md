@@ -5,20 +5,20 @@
 <h1 align="center">Othex Mesh</h1>
 
 <p align="center">
-  An all-in-one MeshCore command center.<br>
+  An all-in-one MeshCore command center, in your browser.<br>
   Web chat, live maps, network health, several radios in one history, a radio link and an AI bot that answers on air.
 </p>
 
 <p align="center">
-  <a href="https://github.com/othex-labs/othex-mesh/actions/workflows/all-quality.yml"><img src="https://github.com/othex-labs/othex-mesh/actions/workflows/all-quality.yml/badge.svg" alt="Quality checks"></a>
-  <a href="LICENSE.md"><img src="https://img.shields.io/badge/license-MIT-2b8a8f" alt="MIT license"></a>
-  <img src="https://img.shields.io/badge/version-1.1.3-2b8a8f" alt="Version 1.1.3">
-  <img src="https://img.shields.io/badge/python-3.11%2B-2b8a8f" alt="Python 3.11 or newer">
-  <img src="https://img.shields.io/badge/MeshCore-companion-2b8a8f" alt="For MeshCore companion radios">
+  <a href="https://github.com/othex-labs/othex-mesh/actions/workflows/all-quality.yml"><img src="https://github.com/othex-labs/othex-mesh/actions/workflows/all-quality.yml/badge.svg" alt="All Quality"></a>
+  <a href="https://github.com/othex-labs/othex-mesh/actions/workflows/codeql.yml"><img src="https://github.com/othex-labs/othex-mesh/actions/workflows/codeql.yml/badge.svg" alt="CodeQL"></a>
+  <a href="LICENSE.md"><img src="https://img.shields.io/badge/license-MIT-173b41?labelColor=2a2a2e" alt="MIT license"></a>
+  <a href="https://github.com/othex-labs/othex-mesh/releases/latest"><img src="https://img.shields.io/github/v/release/othex-labs/othex-mesh?label=latest&color=173b41&labelColor=2a2a2e" alt="Latest release"></a>
 </p>
 
 <p align="center">
-  <a href="#whats-inside">What's inside</a> ·
+  <a href="#features-at-a-glance">Features</a> ·
+  <a href="#install">Install</a> ·
   <a href="#screenshots">Screenshots</a> ·
   <a href="#the-bot">The bot</a> ·
   <a href="#quick-start">Quick start</a> ·
@@ -27,23 +27,54 @@
 </p>
 
 <p align="center">
-  <img src="docs/screens/chat-channel-1280x720.png" width="860" alt="Othex Mesh channel chat">
+  <img src="docs/screens/chat-channel-1280x720.png" width="640" alt="Othex Mesh channel chat on a desktop">
+  <img src="docs/screens/chat-channel-374x827.png" width="163" alt="The same chat on a small screen">
 </p>
 
-Othex Mesh is one self-hosted app you open from your phone or laptop. It brings many open-source mesh projects together into one tool (see [Credits](#credits)), and it is tuned to leave your radio the way you set it up: with protected mode on (the quick start turns it on), it never takes over the radio's own contacts and channels unless you ask.
+Othex Mesh is one self-hosted app you open in any browser, on a small screen or a desktop. It brings many open-source mesh projects together into one tool (see [Credits](#credits)), and it is tuned to leave your radio the way you set it up: with protected mode on (the quick start turns it on), it never takes over the radio's own contacts and channels unless you ask.
 
 The full guide is in [docs/OTHEX.md](docs/OTHEX.md).
 
+## Features at a glance
+
+| | |
+|---|---|
+| Chat | Channels and DMs, replies, `@` names, sounds and alert rules, image links, delete with Undo |
+| Maps | A live map with link quality, a node directory and a page per node |
+| Network health | Who hears whom, the hops on each message's path, packet feed, visualizer and trace |
+| Several radios | Extra radios on the Radios page, one shared history with "heard by" details |
+| Radio safety | Listen-only and protected modes; every on-air action asks first |
+| Radio link | Share a USB or Bluetooth companion over TCP, with an allow-list and a read-only filter |
+| On-air bot | Answers on the channels and DMs you pick, in one message, with limits and quiet hours (ships off) |
+| Alerts | Push alerts per device, also from an installed app |
+| Sign-in | A hashed password, signed session cookies and login rate limits |
+| Home Assistant | Devices, sensors and message events over MQTT ([README_HA.md](README_HA.md)) |
+| Runs on | Linux, Raspberry Pi, macOS, Windows and Docker (x86-64 and 64-bit ARM) |
+
+## Install
+
+Pick your system in the [install guide](docs/INSTALL.md):
+
+| Your system | Guide |
+|---|---|
+| Ubuntu, Debian, Raspberry Pi OS | [docs/INSTALL.md](docs/INSTALL.md#ubuntu-debian-and-raspberry-pi-os) |
+| Arch Linux | [docs/INSTALL.md](docs/INSTALL.md#arch-linux) |
+| macOS | [docs/INSTALL.md](docs/INSTALL.md#macos) |
+| Windows 10 or 11 | [docs/WINDOWS.md](docs/WINDOWS.md) |
+| Docker, with the published image `ghcr.io/othex-labs/othex-mesh` | [docs/INSTALL.md](docs/INSTALL.md#docker) |
+
+Each release on the [Releases page](https://github.com/othex-labs/othex-mesh/releases) also has a zip with the web pages already built, for a computer without Node.js. Already at home in a terminal? See the [Quick start](#quick-start).
+
 ## What's inside
 
-- **Chat.** Channels and DMs, replies and an `@` name list, copy buttons, safe links, sounds and per-device alert rules, image links through meshpic.org with metadata stripped first, and deleting your own sent messages from the archive (with Undo). Installs as an app on your phone.
-- **A command center.** Network health and a who-hears-whom graph, a live map with link quality, a node directory with a page per node, a hop panel that names each repeater on a message's path, packet feed, visualizer, search and trace.
-- **Several radios, one history.** Add extra radios on the Radios page. Messages heard by more than one radio are stored once, with "heard by" details for each.
-- **Gentle radio modes.** Listen-only mode never transmits or changes the radio. Protected mode lets you send while leaving the radio's own contacts, channel slots, clock and flood scope alone. Every on-air action asks first, and the Radio page puts every companion control behind a confirm.
-- **A radio link.** A small bridge (`othex/radio-link/`) that shares a BLE or USB companion over TCP, with its own allow-list and read-only filter. Handy when the radio sits next to a laptop and the server is somewhere else.
-- **An on-air AI bot** (ships off). It answers on the channels and DMs you pick, in one radio message, with rate limits, quiet hours, access lists, admin commands and a test console that never transmits. See [The bot](#the-bot).
-- **Password login.** A real sign-in page with a hashed password, signed session cookies, sign-out that revokes the session, login rate limits and cross-site checks.
-- **A calm dark theme** as the default. Other themes are in Settings.
+- Chat. Channels and DMs, replies and an `@` name list, copy buttons, safe links, sounds and per-device alert rules, image links through meshpic.org with metadata stripped first, and deleting your own sent messages from the archive (with Undo). Installs as an app on small screens and desktops alike, with the same sections and chat groups as the wide layout.
+- A command center. Network health and a who-hears-whom graph, a live map with link quality, a node directory with a page per node, a hop panel that names each repeater on a message's path, packet feed, visualizer, search and trace.
+- Several radios, one history. Add extra radios on the Radios page. Messages heard by more than one radio are stored once, with "heard by" details for each.
+- Gentle radio modes. Listen-only mode never transmits or changes the radio. Protected mode lets you send while leaving the radio's own contacts, channel slots, clock and flood scope alone. Every on-air action asks first, and the Radio page puts every companion control behind a confirm, including the radio's auto-add settings (which new nodes it keeps, and whether it replaces the oldest contact when full). The contacts-on-radio count shows what the radio really holds, including contacts it added on its own.
+- A radio link. A small bridge (`othex/radio-link/`) that shares a BLE or USB companion over TCP, with its own allow-list and read-only filter. Handy when the radio sits next to a laptop and the server is somewhere else.
+- An on-air AI bot (ships off). It answers on the channels and DMs you pick, in one radio message, with rate limits, quiet hours, access lists, admin commands and a test console that never transmits. See [The bot](#the-bot).
+- Password login. A real sign-in page with a hashed password, signed session cookies, sign-out that revokes the session, login rate limits and cross-site checks.
+- A calm dark theme as the default. Other themes are in Settings.
 
 ## Screenshots
 
@@ -108,21 +139,21 @@ Every page, from a fake radio with fictional nodes. Pictures marked "tap for the
 | [<img src="docs/screens/settings-about-1280x720.png" alt="About">](docs/screens/settings-about-full-1280.png) | [<img src="docs/screens/credits-1280x720.png" alt="Credits">](docs/screens/credits-full-1280.png) |
 | About: version, credits and the license. Tap for the full page. | Credits: the open-source projects and public services Othex Mesh is built on. Tap for the full page. |
 
-### On a phone
+### On small screens
 
 | | | |
 | --- | --- | --- |
-| <img src="docs/screens/chat-channel-374x827.png" alt="Chat on a phone"> | <img src="docs/screens/map-374x827.png" alt="Map on a phone"> | <img src="docs/screens/bot-374x827.png" alt="Bot on a phone"> |
+| <img src="docs/screens/chat-channel-374x827.png" alt="Chat on a small screen"> | <img src="docs/screens/map-374x827.png" alt="Map on a small screen"> | <img src="docs/screens/bot-374x827.png" alt="Bot on a small screen"> |
 | Chat | Live map | The bot |
 
-More screenshots, at phone and desktop size, are in [docs/screens](docs/screens).
+More screenshots, at small-screen and desktop size, are in [docs/screens](docs/screens).
 
 ## The bot
 
-Turn it on, pick its channels, and anyone on the mesh can type to it. Every answer fits one radio message (135 characters by default), with no apologies or refusals.
+Turn it on, pick its channels, and anyone on the mesh can type to it. Every answer fits one radio message (135 characters by default), with no apologies or refusals. The one exception is `help ask`, which lists every ask keyword in two messages (three when long names leave little room).
 
-- `ping`, `test`, `path`: hops, signal and route. `test` puts it all in one line: hops, rough distance, SNR, RSSI and the repeaters on the way.
-- `help`: one message with the commands that are on, then `!games` (when the games are on) and `help <cmd> for more`. `help ask` explains `ask` and lists its keywords, `help games` lists the games, and `help <command>` gives that command's usage, each in one message.
+- `ping`, `test`, `path`: hops, signal and route. `test` puts it all in one line after the sender's mention, such as `ack | 8 hops, about 40 mi | SNR -4.75 dB | RSSI -112 dBm | 69,84`: hops, rough distance, SNR, RSSI and the repeaters on the way.
+- `help`: one message with the commands that are on, then `!games` (when the games are on) and `help ask for extras` (`help <cmd> for more` when ask is off). `help ask` lists every ask keyword in two messages (three in a tight room), `help wx`, `help look`, `help radio`, `help money` and `help misc` give ask examples for each topic, `help games` lists the games, and `help <command>` gives that command's usage, each in one message.
 - `weather <place>`: current weather, a city or a US ZIP code.
 - `nodes`, `repeaters`, `whois <name>`: from the app's own node table.
 - Games, off until you turn them on (one switch on the Bot page). Play money only, every reply one radio message, and every game command starts with `!` so ordinary chat never starts one:
@@ -138,13 +169,13 @@ Ask keywords are one quick lookup each, with no AI call:
 
 | Topic | Keywords |
 |---|---|
-| Weather and sky | `tide`, `sun`, `uv`, `air`, `quake`, `storms`, `kp`, `solar`, `launch`, `iss` |
-| Lookups | `flight AA100`, `call W1AW`, `define <word>`, `wiki <topic>`, `score <team>` |
-| Radio and maps | `meshmap`, `distance A to B`, `los 30 6`, `fresnel 10`, `wavelength 915`, `grid EM80` |
+| Weather and sky | `tide`, `sun`, `uv`, `air`, `quake`, `storms`, `kp`, `solar`, `bands` (HF band conditions, day and night), `launch`, `iss` |
+| Lookups | `flight AA100`, `call W1AW`, `define <word>`, `wiki <topic>`, `score <US team>` |
+| Radio and maps | `meshmap`, `distance A to B`, `los 30 6`, `fresnel 10`, `wavelength 915`, `grid EM80`, `dbm 30` |
 | Markets | `crypto`, `metals`, `stock <ticker>`, `market`, `rates`, `oil` |
 | Everyday | `time <city>`, `convert 5 mi to km`, `holidays`, `joke` |
 
-Math, unit conversions, time zones, dates, moon phases, coin flips and dice are worked out on the server too. Anything else goes to the AI, which looks things up first (web search, news, sports scores, prices, Wikipedia) and answers in one line.
+A bare keyword that needs more, such as `ask flight`, answers with a one-line example. Math, unit conversions, time zones, dates, moon phases, coin flips and dice are worked out on the server too. Anything else goes to the AI, which looks things up first (web search, news, sports scores, prices, Wikipedia) and answers in one line.
 
 The AI part needs an OpenAI-compatible chat completions endpoint. No key ships with Othex Mesh. Put your key in a file outside the checkout (mode 600) and set `MESHCORE_OTHEX_BOT_KEY_FILE=/path/to/that/file`. Keyword lookups use a fixed list of public services; when the AI searches the web it may also open the public pages it finds. The radio's position is rounded before any of them sees it.
 
@@ -155,6 +186,8 @@ The bot ships off, and stays off until all of these are true:
 3. On the Bot page, at least one channel or DM is enabled and the master switch is on.
 
 ## Quick start
+
+Step-by-step guides for Ubuntu/Debian, Arch, macOS, Windows and Docker are in [docs/INSTALL.md](docs/INSTALL.md). The short version, for people at home in a terminal:
 
 You need Python 3.11+, Node.js 20.19+ or 22.12+, and a MeshCore companion radio (USB serial, TCP, or BLE through the radio link).
 
@@ -200,14 +233,14 @@ Then open `https://<your-host>:8444`. Keep it on a private network such as Tails
 
 To allow sending later, set `MESHCORE_RADIO_READ_ONLY=false` (keep protected mode on) and restart. Take a radio backup first (Radio page > Backup).
 
-More setup (finding your serial port, every environment variable, Windows, HTTPS, Home Assistant) is in [docs/SETUP.md](docs/SETUP.md), [README_ADVANCED.md](README_ADVANCED.md) and [README_HA.md](README_HA.md).
+More setup (finding your serial port, every environment variable, HTTPS, Home Assistant) is in [docs/SETUP.md](docs/SETUP.md), [README_ADVANCED.md](README_ADVANCED.md) and [README_HA.md](README_HA.md).
 
 ## A USB or BLE companion through the radio link
 
 The radio link is one Python file, `othex/radio-link/othex_radio_link.py`. It talks to the radio over BLE (needs `pip install bleak`) or USB serial, and serves it over TCP to the Othex Mesh server. By default it is read-only, listens on the Tailscale interface and accepts only the clients on its `allow` list (`127.0.0.1` to start).
 
-- **Radio on the same Linux host (USB):** copy `othex/radio-link/systemd/usb.example.json` to `~/.config/othex-mesh/radio-link.json`, set `serial_port`, and install the user unit `othex-radio-link.service`. Then point the server at `MESHCORE_TCP_HOST=127.0.0.1` and `MESHCORE_TCP_PORT=5051`.
-- **Radio paired to a Windows computer (BLE):** copy the radio-link folder and `windows/` to that computer, set `ble_address` in `config.json`, add the server's Tailscale IP to `allow`, run `install.ps1`, then pair once with `pair.ps1`. Point the server at that computer's Tailscale IP, port 5050.
+- Radio on the same Linux host (USB): copy `othex/radio-link/systemd/usb.example.json` to `~/.config/othex-mesh/radio-link.json`, set `serial_port`, and install the user unit `othex-radio-link.service`. Then point the server at `MESHCORE_TCP_HOST=127.0.0.1` and `MESHCORE_TCP_PORT=5051`.
+- Radio paired to a Windows computer (BLE): copy the radio-link folder and `windows/` to that computer, set `ble_address` in `config.json`, add the server's Tailscale IP to `allow`, run `install.ps1`, then pair once with `pair.ps1`. Point the server at that computer's Tailscale IP, port 5050.
 
 Either one can also be added as an extra radio on the Radios page. Details are in the guide's [Radio link](docs/OTHEX.md#radio-link-othex-radio-link) section.
 
@@ -217,7 +250,7 @@ Bug reports, ideas, docs, tests and code are all welcome. Start with an issue or
 
 ## Credits
 
-Othex Mesh would not exist without these open-source projects. Thank you to everyone who built them.
+Othex Mesh started from [RemoteTerm for MeshCore](https://github.com/jkingsman/Remote-Terminal-for-MeshCore) by Jack Kingsman (MIT), and would not exist without these open-source projects. Thank you to everyone who built them.
 
 | Project | License |
 |---|---|
@@ -226,7 +259,7 @@ Othex Mesh would not exist without these open-source projects. Thank you to ever
 | [meshcore-bot](https://github.com/agessaman/meshcore-bot) | MIT |
 | [meshcore_py](https://github.com/fdlamotte/meshcore_py) | MIT |
 | [MESHTop](https://github.com/HamRadioDude/MESHTop) | MIT (code), SIL OFL (emoji) |
-| [Remote Terminal for MeshCore](https://github.com/jkingsman/Remote-Terminal-for-MeshCore) | MIT |
+| [RemoteTerm for MeshCore](https://github.com/jkingsman/Remote-Terminal-for-MeshCore) by Jack Kingsman | MIT |
 | [Florida mesh analyzer](https://analyzer.mc.flmesh.us) | Public service |
 | [meshpic.org](https://meshpic.org) | Public service |
 | [Leaflet](https://leafletjs.com), [OpenStreetMap](https://www.openstreetmap.org), OpenTopoMap, Esri | Per provider |

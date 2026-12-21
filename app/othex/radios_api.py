@@ -309,7 +309,7 @@ IDENTITY_CHANGED = (
 
 @router.post("/radios/send/resend/{message_id}")
 async def resend_channel(message_id: int, new_timestamp: bool = Query(default=False)):
-    """Resend a channel message from the radio that sent it (upstream's checks and service)."""
+    """Resend a channel message from the radio that sent it (the core app's checks and service)."""
     from app.repository import ChannelRepository, MessageRepository
     from app.services.message_send import resend_channel_message_record
     from app.websocket import broadcast_error, broadcast_event
@@ -367,7 +367,7 @@ def install(app: FastAPI) -> None:
         install_serial_no_reset()
     except Exception:
         # extra serial radios then refuse to open in read-only and protected modes
-        # (see SecondaryLink._build); the main radio's port is opened by upstream
+        # (see SecondaryLink._build); the main radio's port is opened by the core app
         logger.exception("Othex radios: could not install the read-only serial opener")
     inner = app.router.lifespan_context
 

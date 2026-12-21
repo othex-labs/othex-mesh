@@ -2,24 +2,24 @@
 
 Design
 ------
-* One database is one profile. Upstream's own radio connection
+* One database is one profile. The core app's own radio connection
   (``app.radio.radio_manager``) stays the PRIMARY radio and is not touched.
 * Every extra radio is a :class:`SecondaryLink`: its own meshcore ``MeshCore``
   over TCP (a radio link) or serial, with its own reconnect loop.
-* Packets a secondary hears go through upstream's packet processor, so channel
+* Packets a secondary hears go through the core app's packet processor, so channel
   messages dedup exactly like repeats heard by the primary (payload hash for the
   raw packet, then type + channel + text + sender time for the message row).
   Each radio that heard a message gets a row in ``othex_message_heard`` with its
   path, SNR and RSSI.
-* DMs: every radio has its own keypair. Upstream's packet processor only holds
+* DMs: every radio has its own keypair. The core app's packet processor only holds
   the primary's private key, so a secondary's own DMs come from its firmware
-  (``CONTACT_MSG_RECV``) through upstream's DM ingest, tagged ``received`` for
+  (``CONTACT_MSG_RECV``) through the core app's DM ingest, tagged ``received`` for
   that radio ("via radio X"). Secondaries never export their private key.
 * Contact routes are per radio (``othex_radio_contacts``). A secondary never
-  writes routes into upstream's ``contacts`` table, so the primary's learned
+  writes routes into the core app's ``contacts`` table, so the primary's learned
   routes are not overwritten; it only adds contacts the profile does not know.
-* Sending reuses upstream's send services with :class:`SecondaryRuntime`, a
-  small stand-in for upstream's RadioManager bound to one secondary.
+* Sending reuses the core app's send services with :class:`SecondaryRuntime`, a
+  small stand-in for the core app's RadioManager bound to one secondary.
 * The read-only guard (``app.othex.readonly``) wraps meshcore's command choke
   point at class level, so it covers every secondary as well.
 """
@@ -80,8 +80,8 @@ def install_serial_no_reset() -> None:
     meshcore's ``SerialConnection`` opens the port with pyserial's defaults (both
     control lines raised) and lowers RTS only afterwards, which resets many ESP32
     boards. This wraps ``SerialConnection.connect`` at class level, so it covers the
-    main radio, upstream's serial auto-detect probe and every extra radio. Writable
-    mode keeps upstream's behaviour. Idempotent.
+    main radio, the core app's serial auto-detect probe and every extra radio. Writable
+    mode keeps the core app's behaviour. Idempotent.
     """
     global _serial_guard_installed
     if _serial_guard_installed:
@@ -217,7 +217,7 @@ async def record_heard(message_id: int, radio_id: int, kind: str = "heard", **fi
 
 
 def primary_connection() -> tuple[str, str | None, int | None]:
-    """Transport, address and port of upstream's own radio from server settings."""
+    """Transport, address and port of the core app's own radio from server settings."""
     from app.config import settings
 
     kind = settings.connection_type
@@ -282,7 +282,7 @@ def _path_info(raw: bytes) -> tuple[str, int | None]:
 
 
 class SecondaryRuntime:
-    """Duck-typed RadioManager for upstream's send services, bound to one radio."""
+    """Duck-typed RadioManager for the core app's send services, bound to one radio."""
 
     is_setup_in_progress = False
 
@@ -530,7 +530,7 @@ class SecondaryLink:
             from app.othex import readonly
 
             if readonly.listen_sync_enabled() and not serial_guard_active():
-                # fail closed: upstream's opener raises DTR/RTS, which resets many boards
+                # fail closed: the core app's opener raises DTR/RTS, which resets many boards
                 raise ConnectionError(SERIAL_GUARD_MISSING)
             cx = SerialConnection(self.row["address"], SERIAL_BAUD, cx_dly=0.1)
         else:
@@ -698,7 +698,7 @@ class SecondaryLink:
             _broadcast(await self.manager.status_of(self.id))
 
     async def _apply_flood_scope(self) -> None:
-        """Writable mode: set the global flood scope on this radio, as upstream does for
+        """Writable mode: set the global flood scope on this radio, as the core app does for
         the main radio, so a per-send scope override is restored to the right baseline."""
         from app.othex import readonly
 
@@ -951,7 +951,7 @@ class SecondaryLink:
 
         Returns False when it cannot be placed (unknown slot). The raw packet for
         the same arrival may already have stored it: then only this radio's heard
-        row is added, and upstream's duplicate handling (path and echo counts) is
+        row is added, and the core app's duplicate handling (path and echo counts) is
         not run a second time.
         """
         from app.radio_sync import _split_channel_sender_and_text
@@ -1220,7 +1220,7 @@ async def heard_own_send(radio_id: int, raw: bytes, snr: float | None, rssi: int
     """Another radio of this profile heard our own send directly.
 
     That is a local observation, not a repeater echo: record it for the radio
-    and skip upstream's duplicate handling, which would count it as an echo
+    and skip the core app's duplicate handling, which would count it as an echo
     (and stop the echo watchdog from resending). Returns True when handled.
     """
     message_id = await own_send_heard_locally(raw)
@@ -1232,7 +1232,7 @@ async def heard_own_send(radio_id: int, raw: bytes, snr: float | None, rssi: int
 
 
 async def primary_heard_own_send(raw: bytes, snr: float | None, rssi: int | None) -> bool:
-    """Hook for upstream's RX handler: the main radio heard another local radio's send."""
+    """Hook for the core app's RX handler: the main radio heard another local radio's send."""
     if manager.primary_id is None or not manager.links:
         return False
     return await heard_own_send(manager.primary_id, raw, snr, rssi)
@@ -1247,7 +1247,7 @@ async def note_primary_dm(
     path: str | None,
     path_len: int | None,
 ) -> None:
-    """Hook for upstream's firmware DM handler: the main radio received this DM."""
+    """Hook for the core app's firmware DM handler: the main radio received this DM."""
     primary_id = manager.primary_id
     if primary_id is None:
         return
@@ -1295,7 +1295,7 @@ async def note_rx(
 
 
 async def note_primary_rx(raw: bytes, result: Any, snr: float | None, rssi: int | None) -> None:
-    """Hook for upstream's RX handler: heard-by rows for the primary radio."""
+    """Hook for the core app's RX handler: heard-by rows for the primary radio."""
     primary_id = manager.primary_id
     if primary_id is None:
         return

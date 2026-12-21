@@ -466,7 +466,7 @@ async def _othex_store_pending(mc: MeshCore, result) -> bool:
         from app.othex import readonly as othex_readonly
 
         if not othex_readonly.listen_sync_enabled():
-            raise  # upstream: the drain loop logs it and stops
+            raise  # the core app's drain loop logs it and stops
         logger.warning("Failed to store a queued message", exc_info=True)
         return False
 

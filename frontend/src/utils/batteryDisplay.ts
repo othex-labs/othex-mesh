@@ -1,4 +1,4 @@
-export const BATTERY_DISPLAY_CHANGE_EVENT = 'remoteterm-battery-display-change';
+export const BATTERY_DISPLAY_CHANGE_EVENT = 'othex-battery-display-change';
 
 // Meshtastic default OCV table (meshtastic/firmware src/power.h)
 const OCV_TABLE: [number, number][] = [
@@ -39,6 +39,7 @@ export function formatBatteryLabel(
   return `${mv}mV`;
 }
 
+// Othex: kept name: browsers already store this under it (CONTRIBUTING.md, "Names that stay").
 const PERCENT_KEY = 'remoteterm-show-battery-percent';
 const VOLTAGE_KEY = 'remoteterm-show-battery-voltage';
 

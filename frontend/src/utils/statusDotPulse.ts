@@ -1,6 +1,7 @@
-export const STATUS_DOT_PULSE_CHANGE_EVENT = 'remoteterm-status-dot-pulse-change';
-export const STATUS_DOT_PULSE_PACKET_EVENT = 'remoteterm-status-dot-pulse-packet';
+export const STATUS_DOT_PULSE_CHANGE_EVENT = 'othex-status-dot-pulse-change';
+export const STATUS_DOT_PULSE_PACKET_EVENT = 'othex-status-dot-pulse-packet';
 
+// Othex: kept name: browsers already store this under it (CONTRIBUTING.md, "Names that stay").
 const STORAGE_KEY = 'remoteterm-status-dot-pulse';
 
 export type StatusDotPulseKind = 'channel' | 'dm' | 'advert' | 'other';

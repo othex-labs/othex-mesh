@@ -360,7 +360,7 @@ async def test_guard_still_refuses_every_other_slot_write(main):
     frame = chanradio.set_channel_frame(4, NEW, bytes.fromhex(NEW_KEY))
     other = chanradio.set_channel_frame(5, NEW, bytes.fromhex(NEW_KEY))
 
-    # no allowance: upstream's own channel load is refused
+    # no allowance: the core app's own channel load is refused
     res = await cmds.set_channel(4, NEW, bytes.fromhex(NEW_KEY))
     assert res.payload.get("reason") == "protected"
 

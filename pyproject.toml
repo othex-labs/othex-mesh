@@ -1,8 +1,10 @@
 [project]
 name = "othex-mesh"
-version = "1.1.5"
+version = "1.1.6"
 description = "Othex Mesh: an all-in-one MeshCore command center"
 readme = "README.md"
+license = "MIT"
+authors = [{ name = "Othex Corp" }]
 requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115.0",

@@ -121,7 +121,19 @@ class BlockedError(FetchError):
 
 
 # ---------------------------------------------------------------- text helpers
-_CONTROL = re.compile("[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
+# Control and invisible formatting characters, each turned into a space: C0
+# controls but tab and newline, DEL and C1 controls, zero-width spaces and
+# marks, bidi embeddings and isolates, and the byte-order mark.
+CONTROL_RANGES = (
+    (0x00, 0x08),
+    (0x0B, 0x1F),
+    (0x7F, 0x9F),
+    (0x200B, 0x200F),
+    (0x202A, 0x202E),
+    (0x2066, 0x2069),
+    (0xFEFF, 0xFEFF),
+)
+_CONTROL_TO_SPACE = {cp: " " for lo, hi in CONTROL_RANGES for cp in range(lo, hi + 1)}
 _TAGS = re.compile(r"<[^>]*>")
 _DROP_BLOCKS = re.compile(
     r"<(script|style|noscript|svg|head|template|iframe|nav|footer|form)\b[^>]*>.*?</\1\s*>",
@@ -134,7 +146,7 @@ _BREAKS = re.compile(r"</?(?:p|div|br|li|h[1-6]|tr|td|section|article)\b[^>]*>",
 def clean_text(text: str, limit: int = SNIPPET_CHARS) -> str:
     """Untrusted text made safe for the prompt: no control or direction
     characters, no quote markers, one line, at most ``limit`` characters."""
-    out = _CONTROL.sub(" ", text or "")
+    out = (text or "").translate(_CONTROL_TO_SPACE)
     out = out.replace("<<<", "").replace(">>>", "")
     out = " ".join(out.split())
     if len(out) > limit:
@@ -307,12 +319,18 @@ _DDG_SNIPPET = re.compile(
 _DDG_ZERO = re.compile(r"Zero-click info:.*?</tr>\s*<tr>\s*<td[^>]*>(.*?)</td>", re.I | re.S)
 
 
+def is_ddg_host(host: str | None) -> bool:
+    """duckduckgo.com or one of its subdomains, never "evilduckduckgo.com"."""
+    host = (host or "").lower().rstrip(".")
+    return host == "duckduckgo.com" or host.endswith(".duckduckgo.com")
+
+
 def _ddg_target(href: str) -> str:
     href = html_lib.unescape(href.strip())
     if href.startswith("//"):
         href = "https:" + href
     parts = urlsplit(href)
-    if parts.hostname and parts.hostname.endswith("duckduckgo.com"):
+    if is_ddg_host(parts.hostname):
         target = parse_qs(parts.query).get("uddg", [""])[0]
         return target
     return href
@@ -331,7 +349,7 @@ def parse_ddg_lite(markup: str) -> tuple[str, list[Hit]]:
         parts = urlsplit(url)
         if parts.scheme not in ("http", "https") or not parts.hostname:
             continue
-        if parts.hostname.endswith("duckduckgo.com"):
+        if is_ddg_host(parts.hostname):
             continue  # ads and internal links
         end = links[i + 1].start() if i + 1 < len(links) else len(markup)
         snip = _DDG_SNIPPET.search(markup, link.end(), end)

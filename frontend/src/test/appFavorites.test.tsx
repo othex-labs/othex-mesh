@@ -125,6 +125,7 @@ vi.mock('../components/StatusBar', () => ({
       {settingsMode ? 'Back to Chat' : 'Radio & Config'}
     </button>
   ),
+  MenuStatusStrip: () => null,
 }));
 
 vi.mock('../components/Sidebar', () => ({

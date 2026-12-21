@@ -114,7 +114,7 @@ export function anyRadioOnline(s: OthexRadiosState | null = state): boolean {
 }
 
 /**
- * Where api.ts should send. null: the plain upstream route (single radio, nothing
+ * Where api.ts should send. null: the plain core route (single radio, nothing
  * picked). Otherwise the Othex route, with radio_id null meaning "pick the best".
  */
 export function othexRadioSendTarget(): { radioId: number | null } | null {

@@ -2,6 +2,7 @@
 // next to the hop-count badge on received messages. Pure display tweak, stored
 // per-browser in localStorage. Off by default.
 
+// Othex: kept name: browsers already store this under it (CONTRIBUTING.md, "Names that stay").
 export const SHOW_PATH_HOP_WIDTH_KEY = 'remoteterm-show-path-hop-width';
 
 export function getSavedShowPathHopWidth(): boolean {

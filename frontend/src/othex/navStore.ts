@@ -1,16 +1,16 @@
 import { useSyncExternalStore } from 'react';
 
 /**
- * Othex page routing on top of upstream's hash router.
+ * Othex page routing on top of the core app's hash router.
  *
- * Othex pages live at `#othex/<page>[/<arg>]`. Upstream keeps the hash in sync
+ * Othex pages live at `#othex/<page>[/<arg>]`. The core app keeps the hash in sync
  * with history.pushState/replaceState, which never fire `hashchange`, so we
  * patch both once and listen for every location change:
  *
  *  - an `#othex/...` hash opens that page;
  *  - a push or back/forward to any other hash closes the Othex page (the user
  *    went to a conversation or to settings);
- *  - a replace to a conversation hash while an Othex page shows (upstream's
+ *  - a replace to a conversation hash while an Othex page shows (the core app's
  *    startup fallback, label refresh) puts our hash back: the page owns the
  *    address bar until the user leaves it.
  */
@@ -83,7 +83,7 @@ export function useOthexRoute(): OthexRoute | null {
 }
 
 /**
- * Is the upstream chat pane on screen? AppShell hides it while an Othex page or
+ * Is the core chat pane on screen? AppShell hides it while an Othex page or
  * settings shows; the active conversation then must not count as being read.
  */
 export function isConversationPaneVisible(
@@ -171,7 +171,7 @@ export function leaveOthexPage(nextHash?: string): void {
 }
 
 /**
- * Upstream closes settings with history.back(), which lands asynchronously.
+ * Core closes settings with history.back(), which lands asynchronously.
  * Run `action` once that pop arrives (or after a short wait if it never does).
  */
 export function afterSettingsClose(closeSettings: () => void, action: () => void): void {

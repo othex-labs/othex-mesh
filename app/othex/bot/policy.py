@@ -72,7 +72,7 @@ def is_admin(s: BotSettings, ctx: Context) -> bool:
     """Key-based admin rights apply to direct messages only.
 
     A DM is encrypted to our key by the sender's key, so its sender key is
-    authenticated. A channel sender's key is only inferred by upstream from a
+    authenticated. A channel sender's key is only inferred by the core app from a
     matching contact name, which anyone can copy, so channel senders never get
     admin rights (only the weak name rules apply to them).
     """

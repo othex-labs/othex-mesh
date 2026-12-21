@@ -683,6 +683,8 @@ async def _solar(look: Any, arg: str) -> str:
     items = [f"{name} {t.get('day', '?')}/{t.get('night', '?')}" for name, t in s["bands"].items()]
     if not items:
         return head
+    if arg == "bands":  # "ask bands": the band conditions first
+        return _fit("HF bands day/night: ", items, tail=f" | SFI {s['sfi']}, K {s['k']}")
     return _fit(f"{head} Day/night: ", items)
 
 
@@ -1390,6 +1392,21 @@ def _kw_bare(kind: str, arg: str = ""):
     return handle
 
 
+_BAND_FILLER = _FILLER - {"price"}
+
+
+def _kw_bands(rest: str) -> tuple[str, str] | None:
+    """ "bands", "band conditions", "propagation": the hamqsl band conditions."""
+    return ("solar", "bands") if all(w in _BAND_FILLER for w in rest.lower().split()) else None
+
+
+def _kw_band(rest: str) -> tuple[str, str] | None:
+    """ "band" only bare or with "conditions" or "report": "band price" and
+    "band tonight" are questions for the model."""
+    key = rest.lower().strip()
+    return ("solar", "bands") if key in ("", "condition", "conditions", "report") else None
+
+
 def _kw_kp(rest: str) -> tuple[str, str] | None:
     rest = re.sub(r"(?i)\s*(?:in|for|over)\s+florida$", "", rest)
     return ("kp", "") if _only_filler(rest) else None
@@ -1424,9 +1441,16 @@ def _kw_define(rest: str) -> tuple[str, str] | None:
     word = rest.strip(" \"'").lower()
     if not word or len(word.split()) > 3 or not re.fullmatch(r"[a-z][a-z' -]{0,40}", word):
         return None
-    if word in ("life", "the life", "it", "this", "that"):
-        return None  # "meaning of life": for the model
+    if word in ("it", "this", "that"):
+        return None  # "define it": leans on the conversation, for the model
     return "define", word
+
+
+def _kw_meaning(rest: str) -> tuple[str, str] | None:
+    """ "meaning of <word>"; "meaning of life" is a question for the model."""
+    if rest.strip(" \"'").lower() in ("life", "the life", "life the universe and everything"):
+        return None
+    return _kw_define(rest)
 
 
 def _kw_wiki(rest: str) -> tuple[str, str] | None:
@@ -1548,11 +1572,12 @@ _HEADS: dict[str, Any] = {
     "aurora": _kw_kp,
     "northern lights": _kw_kp,
     "solar": _kw_bare("solar"),
-    "bands": _kw_bare("solar"),
-    "band conditions": _kw_bare("solar"),
-    "propagation": _kw_bare("solar"),
-    "conditions": _kw_bare("solar"),
-    "hf conditions": _kw_bare("solar"),
+    "bands": _kw_bands,
+    "band": _kw_band,
+    "band conditions": _kw_bands,
+    "propagation": _kw_bands,
+    "conditions": _kw_bands,
+    "hf conditions": _kw_bands,
     "launch": _kw_launch,
     "launches": _kw_launch,
     "rocket launch": _kw_launch,
@@ -1566,7 +1591,7 @@ _HEADS: dict[str, Any] = {
     "define": _kw_define,
     "definition": _kw_define,
     "definition of": _kw_define,
-    "meaning of": _kw_define,
+    "meaning of": _kw_meaning,
     "wiki": _kw_wiki,
     "wikipedia": _kw_wiki,
     "score": _kw_score,

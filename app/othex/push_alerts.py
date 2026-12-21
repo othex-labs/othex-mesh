@@ -1,6 +1,6 @@
 """Othex: alerts on a closed app or a dark screen (Web Push).
 
-Upstream pushes only the conversations on its one global push list, so a
+The core app pushes only the conversations on its one global push list, so a
 subscribed device stays quiet until someone adds conversations there. Othex
 adds per-device rules on top of that list:
 
@@ -9,12 +9,12 @@ adds per-device rules on top of that list:
 - each device keeps its own mode and its own muted conversations. The page
   sends them from that device's "Sounds and alerts" settings
   (``PUT /api/othex/alerts/device``), keyed by the push endpoint;
-- upstream's channel mute still silences a channel everywhere, and upstream's
+- the core app's channel mute still silences a channel everywhere, and the core app's
   own push list keeps working as before.
 
 A device without saved rules (it has not opened the app since alerts came in)
 gets DMs and mentions only; the app saves its rules on the next open. Muting a
-conversation on a device also silences upstream's push list there. Blocked
+conversation on a device also silences the core app's push list there. Blocked
 senders and our own messages never alert.
 
 Messages the radio kept while nothing was connected (drained on connect) are
@@ -261,12 +261,12 @@ async def load_device_prefs() -> dict[str, dict] | None:
 
 
 async def select_targets(
-    data: dict, subs: list[dict], *, upstream_wanted: bool, kind: Kind | None
+    data: dict, subs: list[dict], *, core_wanted: bool, kind: Kind | None
 ) -> list[dict]:
     """The subscriptions that should get this message.
 
     Blocked senders and echoes of our own channel sends never alert. A device's
-    muted conversations stay quiet even when upstream's push list has them.
+    muted conversations stay quiet even when the core app's push list has them.
     """
     if kind is None and data.get("type") == "CHAN":
         return []  # our own channel message, heard back
@@ -276,14 +276,14 @@ async def select_targets(
         return []  # kept on the radio while nothing was connected: personal messages only
     prefs = await load_device_prefs()
     if prefs is None:
-        return list(subs) if upstream_wanted else []  # never widen alerts on a read error
+        return list(subs) if core_wanted else []  # never widen alerts on a read error
     key = state_key(data)
     out = []
     for sub in subs:
         device = prefs.get(sub.get("endpoint", ""))
         if device is not None and key in set(device["muted"]):
             continue
-        if upstream_wanted or device_wants(kind, key, device):
+        if core_wanted or device_wants(kind, key, device):
             out.append(sub)
     return out
 
@@ -312,10 +312,10 @@ def _hide_channel_key(payload: dict, data: dict) -> None:
             payload[field] = re.sub(re.escape(key), ref, value, flags=re.IGNORECASE)
 
 
-def build_payload(data: dict, upstream_payload: str, kind: Kind | None) -> str:
-    """Upstream's payload plus the alert kind (the service worker picks sound and tag by it)."""
+def build_payload(data: dict, core_payload: str, kind: Kind | None) -> str:
+    """The core app's payload plus the alert kind (the service worker picks sound and tag by it)."""
     try:
-        payload = json.loads(upstream_payload)
+        payload = json.loads(core_payload)
     except ValueError:
         payload = {}
     payload["kind"] = kind or "channel"

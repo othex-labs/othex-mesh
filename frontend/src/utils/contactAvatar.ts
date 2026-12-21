@@ -78,6 +78,27 @@ function getAvatarText(name: string | null, publicKey: string): string {
   return letters[0].toUpperCase();
 }
 
+/** Relative luminance (WCAG) of an HSL color. */
+function hslLuminance(h: number, s: number, l: number): number {
+  const sat = s / 100;
+  const light = l / 100;
+  const a = sat * Math.min(light, 1 - light);
+  const channel = (n: number) => {
+    const k = (n + h / 30) % 12;
+    const c = light - a * Math.max(-1, Math.min(k - 3, 9 - k, 1));
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * channel(0) + 0.7152 * channel(8) + 0.0722 * channel(4);
+}
+
+/** White or black text, whichever has the higher contrast on the color. */
+export function readableTextOn(h: number, s: number, l: number): '#ffffff' | '#000000' {
+  const lum = hslLuminance(h, s, l);
+  const onWhite = 1.05 / (lum + 0.05);
+  const onBlack = (lum + 0.05) / 0.05;
+  return onWhite >= onBlack ? '#ffffff' : '#000000';
+}
+
 /**
  * Generate a consistent HSL color from a public key.
  * Uses saturation and lightness ranges that work well for backgrounds.
@@ -99,10 +120,9 @@ function getAvatarColor(publicKey: string): {
 
   const background = `hsl(${hue}, ${saturation}%, ${lightness}%)`;
 
-  // Calculate perceived luminance to determine text color
-  // For HSL, we can approximate: if lightness < 50%, use white text
-  // We'll use a slightly lower threshold since saturated colors appear darker
-  const textColor = lightness < 45 ? '#ffffff' : '#000000';
+  // Othex: white or black, whichever reads better on this exact color (WCAG
+  // contrast). Lightness alone misjudges greens and yellows.
+  const textColor = readableTextOn(hue, saturation, lightness);
 
   return { background, text: textColor };
 }

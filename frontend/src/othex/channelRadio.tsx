@@ -320,7 +320,7 @@ export function OthexChannelRadioRow({ channel }: { channel: Channel }) {
   );
 }
 
-/** True when the Othex row above replaces upstream's "On Radio" badge. */
+/** True when the Othex row above replaces the core app's "On Radio" badge. */
 export function useOthexChannelRadioActive(): boolean {
   const map = useChannelSlots();
   return Boolean(map?.protect_radio && !map.read_only);
@@ -466,7 +466,7 @@ export function chooseChannelDelete(req: DeleteRequest): Promise<DeleteChoice> {
 /**
  * useContactsAndChannels: before deleting a channel the chosen radio holds, offer
  * to clear its slot too. 'cancel' = stop; 'app-only' / 'cleared' = go on and
- * delete in the app; null = not on the radio (upstream asks as usual).
+ * delete in the app; null = not on the radio (the core app asks as usual).
  */
 export async function othexConfirmChannelDelete(
   key: string,

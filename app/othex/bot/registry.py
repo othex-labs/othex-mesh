@@ -22,7 +22,7 @@ from typing import Any, Literal
 
 Who = Literal["all", "admin"]
 
-# One MeshCore message carries 160 bytes; a channel reply also carries the
+# One MeshCore message carries 155 bytes (split.MAX_PAYLOAD_BYTES); a channel reply also carries the
 # "name: " prefix. Budgets are for the reply text itself.
 ONE_MESSAGE = 120
 
@@ -200,7 +200,7 @@ class CommandCall:
     res: Any = None
     admin: bool = False
     note: str = ""
-    # Bytes one radio message holds for this reply: 160 minus the radio's name
+    # Bytes one radio message holds for this reply: 155 minus the radio's name
     # prefix, the part mark the splitter keeps and the "@[sender] " mention of
     # a channel reply.
     room: int = 121

@@ -1,3 +1,4 @@
+// Othex: kept name: browsers already store this under it (CONTRIBUTING.md, "Names that stay").
 const KEY = 'remoteterm-auto-focus-input';
 
 export function getAutoFocusInputEnabled(): boolean {

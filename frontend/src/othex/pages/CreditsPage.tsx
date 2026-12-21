@@ -44,11 +44,11 @@ const CREDITS: Credit[] = [
     about: 'MeshCore network tools and emoji assets.',
   },
   {
-    name: 'Remote Terminal for MeshCore',
+    name: 'RemoteTerm for MeshCore',
     url: 'https://github.com/jkingsman/Remote-Terminal-for-MeshCore',
     source: 'jkingsman/Remote-Terminal-for-MeshCore',
     license: 'MIT',
-    about: 'A web client and server for MeshCore companion radios.',
+    about: 'By Jack Kingsman. The web client and server for MeshCore companion radios.',
   },
 ];
 

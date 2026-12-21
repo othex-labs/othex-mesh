@@ -188,6 +188,8 @@ export function navigateOthex(id: OthexNavId, shell: OthexShell | null = shellRe
   const page = PAGE_FOR_NAV[id];
 
   const go = () => {
+    // The menu sheet (small screens) closes on every pick.
+    shell.onSidebarOpenChange(false);
     if (id === 'settings') {
       leaveOthexPage();
       if (!shell.showSettings) shell.onToggleSettingsView();
@@ -195,7 +197,6 @@ export function navigateOthex(id: OthexNavId, shell: OthexShell | null = shellRe
     }
     if (page) {
       openOthexPage({ page });
-      shell.onSidebarOpenChange(false);
       return;
     }
     let conv: Conversation | null = null;
@@ -227,7 +228,7 @@ export function openNodePage(publicKey: string): void {
   openOthexPage({ page: 'node', arg: publicKey.toLowerCase() });
 }
 
-/** Show a node on the upstream map, centered on it. */
+/** Show a node on the core map, centered on it. */
 export function openMapFocus(publicKey: string): void {
   const shell = shellRef;
   if (!shell) return;
@@ -250,13 +251,13 @@ export function useOthexShell(shell: OthexShell) {
     if (active && (active.type === 'channel' || active.type === 'contact')) lastChat = active;
   });
 
-  const upstreamSelect = shell.sidebarProps.onSelectConversation;
+  const coreSelect = shell.sidebarProps.onSelectConversation;
   const onSelectConversation = useCallback(
     (conv: Conversation) => {
       if (getOthexRoute()) leaveOthexPage(getConversationHash(conv));
-      upstreamSelect(conv);
+      coreSelect(conv);
     },
-    [upstreamSelect]
+    [coreSelect]
   );
   const sidebarProps = useMemo(
     () => ({ ...shell.sidebarProps, onSelectConversation }),
@@ -356,7 +357,7 @@ function writeSectionsOpen(open: boolean): void {
 }
 
 /**
- * Sidebar section: the Othex sections above upstream's conversation list.
+ * Sidebar section: the Othex sections above the core app's conversation list.
  * Folded to one row by default so the chats get the height; the choice is
  * remembered on this device.
  */
@@ -376,19 +377,21 @@ export function OthexSidebarNav({
     });
   };
   const activeLabel = OTHEX_NAV_ITEMS.find((i) => i.id === active)?.label ?? null;
+  // From the menu sheet: the page takes over the sheet's history entry, and the sheet closes.
+  const go = (id: OthexNavId) => navigateFromLayer(() => navigateOthex(id));
   const button = (item: OthexNavItem) => (
     <NavButton
       key={item.id}
       item={item}
       active={active === item.id}
-      onClick={() => navigateOthex(item.id)}
+      onClick={() => go(item.id)}
       compact
     />
   );
   return (
-    // Othex: on small screens the tab bar and More sheet carry these, so the sheet stays short.
+    // Othex: the same block on every screen size (in the menu sheet on small screens).
     // The two radio pages sit under a Radio title with short labels, so nothing is cut off.
-    <div className="hidden md:block px-2 pt-2 pb-1" aria-label="Othex sections" role="group">
+    <div className="px-2 pt-2 pb-1" aria-label="Othex sections" role="group">
       <button
         type="button"
         aria-expanded={open}
@@ -577,6 +580,7 @@ export function OthexMobileNav({ shell, route }: { shell: OthexShell; route: Oth
                       active={active === item.id}
                       onClick={() => go(item.id)}
                       className="min-h-[52px] bg-secondary"
+                      compact
                     />
                   ))}
                 </div>
@@ -651,7 +655,7 @@ class PageErrorBoundary extends Component<
   }
 }
 
-/** Renders the active Othex page inside <main>, beside upstream's panes. */
+/** Renders the active Othex page inside <main>, beside the core app's panes. */
 export function OthexPageHost({
   route,
   shell,

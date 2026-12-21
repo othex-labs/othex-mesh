@@ -9,6 +9,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
+    # Othex: kept name: every install sets its settings as MESHCORE_* (CONTRIBUTING.md, "Names that stay").
     model_config = SettingsConfigDict(env_prefix="MESHCORE_")
 
     serial_port: str = ""  # Empty string triggers auto-detection
@@ -18,6 +19,7 @@ class Settings(BaseSettings):
     ble_address: str = ""
     ble_pin: str = ""
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
+    # Othex: kept name: existing installs keep their archive here (CONTRIBUTING.md, "Names that stay").
     database_path: str = "data/meshcore.db"
     disable_bots: bool = False
     enable_message_poll_fallback: bool = False
@@ -32,7 +34,7 @@ class Settings(BaseSettings):
     radio_read_only: bool = False  # Othex: listen only, never transmit/configure
     # Othex: with writes on, keep the radio's own contacts, channels and clock;
     # the server never offloads, prunes, rewrites slots or adverts on its own.
-    # Off by default so upstream behaviour is unchanged; the Othex env sets it.
+    # Off by default so core behaviour is unchanged; the Othex env sets it.
     othex_protect_radio: bool = False
     othex_password_file: str = ""  # Othex: scrypt hash file; enables password login
     othex_ca_cert_path: str = ""  # Othex: CA certificate served at /othex/ca.crt

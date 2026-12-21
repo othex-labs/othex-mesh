@@ -18,8 +18,11 @@ PREFIXES = ("!", "/")
 # or "Othex bot:" (help replies up to 1.1.4) are still never commands.
 DEFAULT_LABEL = "Othex bot"
 HELP_PREFIX = DEFAULT_LABEL + ": "
-# The last pointer in a bare "help" reply.
+# The last pointer in a bare "help" reply: "help ask for extras" when ask is
+# on (the ask keywords and the topic pages), else "help <cmd> for more".
 HELP_MORE = "help <cmd> for more"
+HELP_EXTRAS = "help ask for extras"
+HELP_MAX = 135  # characters in each help message (and never more than its room)
 # No ":" here: "weather: no place called X" is a bot reply, not a command.
 # With ":" stripped, two bots on one channel answered each other forever.
 _TRAILING = ",.!?"
@@ -67,7 +70,7 @@ _NAME_JUNK = re.compile(r"[^\w\s-]", re.UNICODE)
 # "(2/3) " marks a reply's later parts; "bot on" ... are the admin replies;
 # "zany-bot: ..." is another bot's help with its own one-word label.
 _BOT_REPLY = re.compile(
-    r"^(?:pong\b|ack @|othex bot:|[a-z][a-z0-9_-]{0,30}: |[^:]{1,80}: -?\d+[FC], "
+    r"^(?:pong\b|ack\b|othex bot:|[a-z][a-z0-9_-]{0,30}: |[^:]{1,80}: -?\d+[FC], "
     r"|\(\d+/\d+\) |bot (?:on|paused|resumed|muted|is not paused)\b)",
     re.IGNORECASE,
 )
@@ -305,8 +308,8 @@ def fit_fixed(choices: list[str], room: int | None) -> str:
 class Command:
     name: str
     arg: str
-    # An ask answered without the LLM (see instant.direct_kind): "instant",
-    # "prices" or "quote". It never counts toward the daily ask caps.
+    # An ask answered without the LLM (see instant.direct_kind): "about",
+    # "instant", "prices" or "quote". It never counts toward the daily ask caps.
     direct: str = ""
 
 
@@ -364,6 +367,12 @@ def parse_command(
         about = rest.strip().rstrip(_TRAILING).strip()
         if not about:
             return Command(name=name, arg="")
+        if about.lower() in HELP_TOPICS:
+            # "help wx", "help money": an ask topic page, typed bare only
+            # ("help !money" is the !money game's usage). With ask off the
+            # engine turns it back into a command's help or nothing
+            # (see Engine.command_for).
+            return Command(name=name, arg=about.lower())
         target = registry.resolve(about.lower().lstrip("!/"))
         if " " in about or target is None:
             return None
@@ -423,15 +432,16 @@ def reply_ping(info: PathInfo) -> str:
     return " | ".join(b for b in bits if b)
 
 
-def reply_test(sender: str | None, info: PathInfo, away: str = "", room: int | None = None) -> str:
-    """ "ack @Ada | 8 hops, about 40 mi | SNR -4.75 dB | RSSI -112 dBm | 69,84,...":
-    hops (and a rough distance), signal, then the route. RSSI 0 is unknown
-    and left out. A long route keeps
-    its first and last two hops so the reply stays one radio message."""
+def reply_test(info: PathInfo, away: str = "", room: int | None = None) -> str:
+    """ "ack | 8 hops, about 40 mi | SNR -4.75 dB | RSSI -112 dBm | 69,84,...":
+    hops (and a rough distance), signal, then the route. The "@[sender] "
+    mention in front already names the sender, so the text does not repeat
+    it. RSSI 0 is unknown and left out. A long route keeps its first and
+    last two hops so the reply stays one radio message."""
     from app.othex.bot.split import _safe_cut, blen
 
     lead = _hops_text(info) + (f", {away}" if away else "")
-    head = [f"ack @{sender or 'there'}", lead, _snr_text(info)]
+    head = ["ack", lead, _snr_text(info)]
     if info.rssi:  # 0 means the radio did not measure it
         head.append(f"RSSI {info.rssi} dBm")
     head = [b for b in head if b]
@@ -541,8 +551,8 @@ def reply_help(
     head = ""
     if not on:
         # Nothing to list: the intro and "!games" if they fit, never
-        # "help <cmd> for more" (there is nothing to ask about).
-        ptrs = " | ".join(m for m in more if m != HELP_MORE)
+        # "help <cmd> for more" or "help ask for extras" (ask is off).
+        ptrs = " | ".join(m for m in more if m not in (HELP_MORE, HELP_EXTRAS))
         for text in (f"{intro} | {ptrs}" if intro and ptrs else intro, ptrs):
             if text and (room is None or blen(text) <= room):
                 return text
@@ -562,9 +572,9 @@ def reply_help(
     return text_of(on, tail)
 
 
-# The ask keywords listed by "help" and "help ask", most useful first. A long
-# radio or sender name drops words from the end; the list never takes a
-# second message.
+# Every ask extra, as "help ask" lists it: the shortest real form of each
+# keyword ("holiday", "dbm"), in this order. Each one answers without the
+# LLM (tests/othex/test_bot_keywords.py asks every one).
 ASK_KEYWORDS = (
     "tide",
     "sun",
@@ -574,6 +584,7 @@ ASK_KEYWORDS = (
     "storms",
     "kp",
     "solar",
+    "bands",
     "launch",
     "iss",
     "flight",
@@ -585,6 +596,9 @@ ASK_KEYWORDS = (
     "distance",
     "los",
     "fresnel",
+    "wavelength",
+    "grid",
+    "dbm",
     "crypto",
     "metals",
     "stock",
@@ -595,40 +609,64 @@ ASK_KEYWORDS = (
     "convert",
     "holiday",
     "joke",
+    "moon",
 )
 
+# "help <topic>" (only while ask is on): one radio message of real ask forms
+# each. A short room drops whole items from the end (", " or " | "), never
+# part of a word. The one source for the bot, the docs and the tests.
+HELP_TOPICS: dict[str, str] = {
+    "wx": "ask tide, sun, uv, air, quake in <place> | storms, kp, solar, bands"
+    " | e.g. ask sun in Miami",
+    "look": "ask launch, iss, flight AA100, call W1AW, define <word>, wiki <topic>,"
+    " score <US team>, meshmap, distance A to B",
+    "radio": "ask los 30 6, fresnel 10, wavelength 915, grid <locator or lat lon>,"
+    " dbm 30, 5 w to dbm",
+    "money": "ask crypto, metals, stock TSLA, market, rates, oil, 100 usd in eur",
+    "misc": "ask time Tokyo, 72f in c, 15% of 80, days until christmas, holidays, joke, moon",
+}
+HELP_TOPICS_POINTER = "help " + ", ".join(HELP_TOPICS)  # "help wx, look, radio, ..."
+_PAGE_ITEM = re.compile(r", | \| ")
 
-def reply_ask_about(s: BotSettings, room: int | None) -> str:
-    """What ask does, in the configured answer length, in one radio message."""
-    n = s.llm.answer_max_chars
-    return fit_fixed(
-        [
-            f"ask <anything>: answers from what it knows, or searches the web, "
-            f"in {n} chars or less",
-            f"ask <anything>: answers from what it knows or the web, {n} chars or less",
-            f"ask <anything>: from what it knows or the web, {n} chars max",
-            f"ask <anything>: {n} chars max",
-        ],
-        room,
-    )
 
-
-def reply_ask_keywords(room: int | None, head: str = "ask keywords:") -> str:
-    """ "ask keywords: tide sun uv ...": as many words as fit one radio message."""
+def reply_help_topic(name: str, room: int | None) -> str:
+    """ "help wx" and the other topic pages: whole items from the end are left
+    out until the page fits ``room`` bytes (one radio message)."""
     from app.othex.bot.split import blen
 
-    out = head
-    for word in ASK_KEYWORDS:
-        if room is not None and blen(f"{out} {word}") > room:
+    text = HELP_TOPICS[name]
+    limit = HELP_MAX if room is None else min(room, HELP_MAX)
+    while blen(text) > limit:
+        cuts = list(_PAGE_ITEM.finditer(text))
+        if not cuts:
             break
-        out = f"{out} {word}"
-    return out
+        text = text[: cuts[-1].start()]
+    return text
 
 
-def reply_ask_help(s: BotSettings, room: int | None) -> str:
-    """ "help ask": what ask does, then as many keywords as fit, in ONE message."""
+def reply_ask_help(s: BotSettings, room: int | None) -> list[str]:
+    """ "help ask": what ask does, then EVERY ask keyword, in two radio
+    messages, each fitted to ``room`` (one message) and at most HELP_MAX.
+
+    The keywords fill the first message and go on in the second, which ends
+    with the topic pages ("| help wx, look, radio, money, misc"). When the
+    room is short the pointer is left out first; a keyword is never left out:
+    a very short room (long radio and sender names) takes a third message,
+    with the pointer at its end if it fits.
+    """
     from app.othex.bot.split import blen
 
-    about = reply_ask_about(s, None if room is None else room - 60)
-    text = reply_ask_keywords(room, head=f"{about} | keywords:")
-    return text if room is None or blen(text) <= room else about
+    limit = HELP_MAX if room is None else min(room, HELP_MAX)
+    out: list[str] = []
+    cur = f"ask anything, {s.llm.answer_max_chars} chars | extras:"
+    for word in ASK_KEYWORDS:
+        if blen(f"{cur} {word}") <= limit:
+            cur = f"{cur} {word}"
+        else:
+            out.append(cur)
+            cur = word
+    tail = f" | {HELP_TOPICS_POINTER}"
+    if blen(cur + tail) <= limit:
+        cur += tail
+    out.append(cur)
+    return out

@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { StatusBar } from '../components/StatusBar';
+import { MenuStatusStrip, StatusBar } from '../components/StatusBar';
 import type { HealthStatus } from '../types';
 
 const baseHealth: HealthStatus = {
@@ -129,5 +129,29 @@ describe('StatusBar', () => {
       expect(localStorage.getItem('remoteterm-theme')).toBe('othex'); // Othex: dark = Othex theme
       expect(document.documentElement.dataset.theme).toBe('othex');
     });
+  });
+});
+
+describe('MenuStatusStrip (the small-screen menu)', () => {
+  afterEach(() => localStorage.removeItem('remoteterm-theme'));
+
+  it('shows what the narrow header leaves out: status, radio, Settings, theme', () => {
+    const onSettingsClick = vi.fn();
+    render(
+      <MenuStatusStrip
+        health={{ ...baseHealth, status: 'ok', radio_connected: true }}
+        config={{ name: 'Ridge Base', public_key: 'AB'.repeat(32) } as never}
+        onSettingsClick={onSettingsClick}
+      />
+    );
+    const strip = screen.getByTestId('menu-status');
+    expect(strip.textContent).toMatch(/Radio OK/);
+    expect(strip.textContent).toMatch(/Ridge Base/);
+    expect(screen.getByRole('button', { name: 'Copy public key' }).textContent).toBe('abababab…');
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+    expect(onSettingsClick).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: /^Switch to Othex/ }));
+    expect(localStorage.getItem('remoteterm-theme')).toMatch(/^othex/);
+    for (const b of screen.getAllByRole('button')) expect(b.className).toMatch(/min-h-\[44px\]/);
   });
 });

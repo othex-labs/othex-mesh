@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from datetime import datetime
 
 import httpx
@@ -112,7 +113,7 @@ class TestSplit:
         parts = split_reply(text, prefix=pre)
         assert 1 < len(parts) <= 3
         for p in parts:
-            assert blen(p) + pre <= 160
+            assert blen(p) + pre <= 155
             assert not p.startswith(" ") and not p.endswith(" ")
 
     def test_dm_has_no_prefix_and_unknown_name_is_worst_case(self):
@@ -129,7 +130,7 @@ class TestSplit:
         text = "weather 😀🌧️⛈️ " * 30
         parts = split_reply(text, prefix=6)
         for p in parts:
-            assert blen(p) + 6 <= 160
+            assert blen(p) + 6 <= 155
             p.encode("utf-8").decode("utf-8")  # valid UTF-8
             assert "�" not in p
 
@@ -140,7 +141,7 @@ class TestSplit:
         parts = split_reply(word, prefix=0, max_parts=10)
         assert "".join(parts) == word
         for p in parts:
-            assert blen(p) <= 160
+            assert blen(p) <= 155
             assert not p.startswith("‍") and not p.endswith("‍")
             # a flag is a pair of regional indicators: never orphaned at a cut
             leading = 0
@@ -162,14 +163,14 @@ class TestSplit:
         text = "日本語のテキスト" * 20
         parts = split_reply(text, prefix=12)
         for p in parts:
-            assert blen(p) + 12 <= 160
+            assert blen(p) + 12 <= 155
 
     def test_more_than_three_parts_is_truncated_with_ellipsis(self):
         text = " ".join(["longword"] * 200)
         parts = split_reply(text, prefix=12)
         assert len(parts) == 3
         assert parts[-1].endswith("...")
-        assert all(blen(p) + 12 <= 160 for p in parts)
+        assert all(blen(p) + 12 <= 155 for p in parts)
 
     def test_mixed_multibyte_exact_budget(self):
         pre = prefix_bytes("Nöde✨", is_channel=True)  # multibyte node name
@@ -178,7 +179,7 @@ class TestSplit:
         parts = split_reply(text, prefix=pre)
         assert len(parts) == 3
         for p in parts:
-            assert blen(p) + pre <= 160
+            assert blen(p) + pre <= 155
 
     def test_empty_and_whitespace(self):
         assert split_reply("") == []
@@ -440,7 +441,7 @@ class TestConsole:
         monkeypatch.setattr(bot_router, "engine", eng)
 
         async def explode(*a, **k):
-            raise AssertionError("upstream send must never be called by the test console")
+            raise AssertionError("core send must never be called by the test console")
 
         monkeypatch.setattr("app.routers.messages.send_channel_message", explode)
         monkeypatch.setattr("app.routers.messages.send_direct_message", explode)
@@ -467,7 +468,7 @@ class TestConsole:
             bot_router.TestRequest(text="test", sender="Ada", hops=0)
         )
         assert res["decision"] == policy.READ_ONLY
-        assert res["parts"][0]["text"].startswith("bot: ack @Ada | direct, 0 hops")
+        assert res["parts"][0]["text"].startswith("bot: ack | direct, 0 hops")
         assert sent == []
 
     async def test_console_ask_without_llm_does_not_call(self, bot_db, monkeypatch):
@@ -662,35 +663,39 @@ class TestCommandsAndHook:
         texts = [t for _, t in sent]
         assert texts == [
             "@[Ada] bot: pong | 3 hops | SNR 7.25 dB",
-            "@[Ada] bot: ack @Ada | 3 hops | SNR 7.25 dB | a1,b2,c3",
+            "@[Ada] bot: ack | 3 hops | SNR 7.25 dB | a1,b2,c3",
             "@[Ada] bot: path: a1 > b2 > c3 (3 hops)",
         ]
 
     async def test_test_reply_has_hops_distance_signal_and_route(self):
         from app.othex.bot.commands import PathInfo, reply_test
+        from app.othex.bot.split import blen
 
         ids = ["6954", "8464", "62a9", "2b5e", "e70c", "f6e0", "b252", "dd67"]
         info = PathInfo(8, ids, -4.75, -112)
-        full = reply_test("N4BUT", info, "about 40 mi")
+        full = reply_test(info, "about 40 mi")
         assert full == (
-            "ack @N4BUT | 8 hops, about 40 mi | SNR -4.75 dB | RSSI -112 dBm"
+            "ack | 8 hops, about 40 mi | SNR -4.75 dB | RSSI -112 dBm"
             " | 6954,8464,62a9,2b5e,e70c,f6e0,b252,dd67"
         )
         # Too long for one message: the route keeps its ends, then goes.
-        short = reply_test("N4BUT", info, "about 40 mi", room=90)
+        short = reply_test(info, "about 40 mi", room=90)
         assert short.endswith("| 6954,8464,\u2026,b252,dd67")
-        assert reply_test("N4BUT", info, "about 40 mi", room=60) == (
-            "ack @N4BUT | 8 hops, about 40 mi | SNR -4.75 dB"
+        # No name in the text: 82 bytes keep the route ends (with the old
+        # "ack @N4BUT" they took 88).
+        assert blen(reply_test(info, "about 40 mi", room=82)) == 82
+        assert reply_test(info, "about 40 mi", room=60) == (
+            "ack | 8 hops, about 40 mi | SNR -4.75 dB | RSSI -112 dBm"
         )
-        assert reply_test("N4BUT", info, "about 40 mi", room=40) == (
-            "ack @N4BUT | 8 hops, about 40 mi"
+        assert reply_test(info, "about 40 mi", room=50) == (
+            "ack | 8 hops, about 40 mi | SNR -4.75 dB"
         )
-        # A long emoji name never pushes it past one message.
-        name = "\U0001f4fb" * 7 + "abc"
-        tiny = reply_test(name, info, "about 40 mi", room=20)
+        assert reply_test(info, "about 40 mi", room=30) == ("ack | 8 hops, about 40 mi")
+        # A tiny room still gives one message, never a name.
+        tiny = reply_test(info, "about 40 mi", room=20)
         assert len(tiny.encode()) <= 20
-        assert tiny.startswith("ack @")
-        assert reply_test(None, PathInfo(0, [], None)) == "ack @there | direct, 0 hops"
+        assert tiny.startswith("ack | 8 hops")
+        assert reply_test(PathInfo(0, [], None)) == "ack | direct, 0 hops"
 
     async def test_zero_hops_and_unknown_rssi(self):
         from app.othex.bot.commands import PathInfo, path_info, reply_ping, reply_test
@@ -698,13 +703,13 @@ class TestCommandsAndHook:
         # The hop count is always there; RSSI 0 is unknown and left out.
         info = path_info([{"path": "", "path_len": 0, "snr": 12.5, "rssi": 0}])
         assert info.rssi == 0
-        assert reply_test("Ada", info) == "ack @Ada | direct, 0 hops | SNR 12.5 dB"
+        assert reply_test(info) == "ack | direct, 0 hops | SNR 12.5 dB"
         assert reply_ping(info) == "pong | direct, 0 hops | SNR 12.5 dB"
-        assert reply_test("Ada", PathInfo(0, [], 12.5, -90)) == (
-            "ack @Ada | direct, 0 hops | SNR 12.5 dB | RSSI -90 dBm"
+        assert reply_test(PathInfo(0, [], 12.5, -90)) == (
+            "ack | direct, 0 hops | SNR 12.5 dB | RSSI -90 dBm"
         )
-        assert reply_test("Ada", PathInfo(0, [], 12.5, None), room=40) == (
-            "ack @Ada | direct, 0 hops | SNR 12.5 dB"
+        assert reply_test(PathInfo(0, [], 12.5, None), room=40) == (
+            "ack | direct, 0 hops | SNR 12.5 dB"
         )
 
     async def test_test_names_rough_distance_from_our_radio(self, bot_db):
@@ -736,25 +741,25 @@ class TestCommandsAndHook:
             "path: a1a2 > b1b2 (2 hops)"
         )
 
-    async def test_hook_wraps_broadcast_and_keeps_upstream(self, monkeypatch):
+    async def test_hook_wraps_broadcast_and_keeps_core(self, monkeypatch):
         import app.othex.bot as bot_pkg
         from app.fanout.manager import FanoutManager
         from app.othex.bot import engine as engine_mod
 
         mgr = FanoutManager()
-        upstream_calls = []
+        core_calls = []
 
-        async def upstream(data):
-            upstream_calls.append(data)
+        async def core(data):
+            core_calls.append(data)
 
-        mgr.broadcast_message = upstream
+        mgr.broadcast_message = core
         monkeypatch.setattr("app.fanout.manager.fanout_manager", mgr)
         monkeypatch.setattr(bot_pkg, "_hooked", False)
         seen = []
         monkeypatch.setattr(engine_mod.engine, "on_message", lambda d: seen.append(d))
         bot_pkg.hook_messages()
         await mgr.broadcast_message({"type": "CHAN", "text": "x"})
-        assert seen and upstream_calls
+        assert seen and core_calls
 
     async def test_settings_round_trip(self, bot_db):
         s = on_settings(channels={CHAN: ChannelRule(enabled=True, limit_seconds=5)})
@@ -797,9 +802,10 @@ class TestKeyFileFromEnvOnly:
         import os
 
         assert read_key(str(tmp_path)) is None  # a directory
-        fifo = tmp_path / "fifo"
-        os.mkfifo(fifo)
-        assert read_key(str(fifo)) is None  # returns at once, never blocks
+        if hasattr(os, "mkfifo"):  # no FIFOs on Windows
+            fifo = tmp_path / "fifo"
+            os.mkfifo(fifo)
+            assert read_key(str(fifo)) is None  # returns at once, never blocks
         big = tmp_path / "big"
         big.write_text("k" * (16 * 1024 + 1))
         assert read_key(str(big)) is None
@@ -811,6 +817,7 @@ class TestKeyFileFromEnvOnly:
         ok.chmod(0o600)
         assert read_key(str(ok)) == "sk-1"
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="Windows has no Unix file modes")
     def test_reader_warns_on_group_or_world_readable(self, tmp_path, caplog):
         f = tmp_path / "open"
         f.write_text("sk-2")
@@ -832,7 +839,7 @@ class TestAdminOnlyByDm:
             name_allow=["Ada"],
         )
         eng, _, sent = make_engine(s)
-        # upstream inferred BOB's key from a copied display name
+        # the core app inferred BOB's key from a copied display name
         out = await eng.process(chan("ping", sender="Boss", key=BOB))
         assert out.decision == policy.BANNED
         out = await eng.process(chan("ping", sender="Mallory", key=BOB))
@@ -1011,7 +1018,7 @@ class TestRoomsAndSecondaries:
             id = 4
 
             async def _store_dm(self, payload):
-                # upstream's broadcast_event schedules the fanout as a task
+                # the core app's broadcast_event schedules the fanout as a task
                 async def fanout():
                     seen.append(SECONDARY_RX.get())
 
@@ -1112,7 +1119,7 @@ class TestAuthorizationAtSend:
                 raise AssertionError("must not run")
         assert [e[1] for e in events] == ["send", "echo_watchdog_resend"]
 
-    async def test_upstream_send_passes_gate_and_tracked_retries(self, bot_db, monkeypatch):
+    async def test_core_send_passes_gate_and_tracked_retries(self, bot_db, monkeypatch):
         from types import SimpleNamespace
 
         from app.othex.bot.engine import GatedRadio, SendBlocked
@@ -1120,7 +1127,7 @@ class TestAuthorizationAtSend:
         from app.services.radio_runtime import radio_runtime
 
         eng, _, _ = make_engine(on_settings())
-        eng.send = eng._upstream_send
+        eng.send = eng._core_send
         seen = {}
 
         async def fake_dm(**kw):
@@ -1144,7 +1151,7 @@ class TestAuthorizationAtSend:
         with pytest.raises(SendBlocked):
             await seen["retry_sleep_fn"](0)
 
-    async def test_upstream_dm_retry_stops_when_switched_off(self, bot_db):
+    async def test_core_dm_retry_stops_when_switched_off(self, bot_db):
         from contextlib import asynccontextmanager
         from types import SimpleNamespace
 
@@ -1279,6 +1286,10 @@ class TestNoBotLoops:
         "Othex bot: ping, test, path, help",
         "pong | 2 hops | SNR 6.5 dB",
         "ack @Ada | a1,b2 | SNR 6.5 dB",
+        "ack | 6 hops | SNR 2.5 dB | RSSI -63 dBm | e9c5,d10f",
+        "ack | direct, 0 hops",
+        "@[Ada] ack | 3 hops | SNR 7.25 dB",
+        "ack",
         "Springfield, Ohio: 41F, overcast, H45 L33",
         "Ping, Texas: 20C, clear",
         "weather:",
@@ -1391,7 +1402,7 @@ class TestGateAtTransmit:
                 await gated.commands.send_msg(dst={}, msg="pong", timestamp=1)
         assert cmds.calls == ["add_contact"]
 
-    async def test_upstream_dm_switched_off_during_prep_sends_nothing(self, bot_db):
+    async def test_core_dm_switched_off_during_prep_sends_nothing(self, bot_db):
         from contextlib import asynccontextmanager
         from types import SimpleNamespace
 
@@ -1411,7 +1422,7 @@ class TestGateAtTransmit:
         class Repo:
             @staticmethod
             async def get_by_content(**kw):
-                # upstream's awaited timestamp allocation: the bot is switched off now
+                # the core app's awaited timestamp allocation: the bot is switched off now
                 eng.settings = eng.settings.model_copy(update={"enabled": False})
                 return None
 
@@ -1429,7 +1440,7 @@ class TestGateAtTransmit:
         assert cmds.calls == ["add_contact"]  # never transmitted
         assert message_send._pending_outgoing_timestamp_reservations == {}
 
-    async def test_upstream_channel_switched_off_before_send_keeps_db_clean(self, bot_db):
+    async def test_core_channel_switched_off_before_send_keeps_db_clean(self, bot_db):
         from contextlib import asynccontextmanager
         from types import SimpleNamespace
 

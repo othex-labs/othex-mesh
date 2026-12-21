@@ -1,6 +1,6 @@
 """Othex: password login with a hashed password and a signed session cookie.
 
-Replaces upstream HTTP basic auth when MESHCORE_OTHEX_PASSWORD_FILE is set:
+Replaces the core app's HTTP basic auth when MESHCORE_OTHEX_PASSWORD_FILE is set:
 
   * the password is stored as ``scrypt$n$r$p$salt$hash`` (base64 salt/hash) in
     that file, written by ``python -m app.othex.auth set-password``;
@@ -20,7 +20,7 @@ Replaces upstream HTTP basic auth when MESHCORE_OTHEX_PASSWORD_FILE is set:
   * the CA download serves parsed X.509 certificates only, never key material.
 
 When the setting is empty nothing here is installed except the CA download
-route, so upstream behavior (basic auth if configured, else open) is kept.
+route, so core behavior (basic auth if configured, else open) is kept.
 """
 
 from __future__ import annotations
@@ -55,6 +55,7 @@ from starlette.middleware.cors import CORSMiddleware
 
 logger = logging.getLogger(__name__)
 
+# Othex: kept name: renaming the cookie would sign everyone out (CONTRIBUTING.md, "Names that stay").
 COOKIE_NAME = "othex_session"
 SESSION_TTL_SECONDS = 30 * 24 * 3600
 MIN_PASSWORD_LENGTH = 8
@@ -168,7 +169,8 @@ def _write_private(path: Path, text: str) -> None:
     """Write a file atomically with mode 600."""
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     tmp = path.with_name(f".{path.name}.{secrets.token_hex(4)}.tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    # O_BINARY: on Windows, no second newline translation under the text layer
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(text)
@@ -996,7 +998,7 @@ def build_router(store: AuthStore | None, limiter: LoginLimiter, cfg: Any) -> AP
 
 
 def _drop_cors_credentials(app: FastAPI) -> None:
-    """Upstream allows any origin with credentials; with a login cookie, no origin may."""
+    """The core app allows any origin with credentials; with a login cookie, no origin may."""
     for m in app.user_middleware:
         if m.cls is CORSMiddleware and m.kwargs.get("allow_credentials"):
             m.kwargs["allow_credentials"] = False
@@ -1006,7 +1008,7 @@ def _drop_cors_credentials(app: FastAPI) -> None:
 def install(app: FastAPI, cfg: Any = None) -> AuthStore | None:
     """Wire login into the app. Call it after all other middleware is added.
 
-    The auth middleware is inserted outermost, and upstream basic auth is
+    The auth middleware is inserted outermost, and core basic auth is
     dropped, so a browser never sees both a basic-auth prompt and the login
     page. Without MESHCORE_OTHEX_PASSWORD_FILE only the CA route is added.
     """

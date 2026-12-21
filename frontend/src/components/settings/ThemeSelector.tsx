@@ -15,7 +15,7 @@ function ThemeSwatch({ colors }: { colors: readonly string[] }) {
   );
 }
 
-// Othex: Othex, Othex light and Follow system up front; the upstream themes wait
+// Othex: Othex, Othex light and Follow system up front; the core themes wait
 // behind "Other themes".
 const MAIN_THEMES = OTHEX_MAIN_THEME_IDS.map((id) => THEMES.find((t) => t.id === id)).filter(
   (t): t is (typeof THEMES)[number] => t !== undefined

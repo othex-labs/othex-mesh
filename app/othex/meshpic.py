@@ -143,7 +143,9 @@ def _load_cookie() -> str | None:
     if not stat.S_ISREG(info.st_mode):
         logger.warning("meshpic session file is not a regular file; ignored")
         return None
-    if info.st_mode & 0o077:
+    # Windows has no Unix permission bits (st_mode reads 0o666 for any writable
+    # file), so the group/other check only makes sense elsewhere.
+    if os.name != "nt" and info.st_mode & 0o077:
         try:
             os.chmod(path, 0o600)
             logger.warning("meshpic session file was readable by others; set to 600")
@@ -167,10 +169,17 @@ def _save_cookie(value: str | None) -> None:
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")
     payload = json.dumps({"cookie": value, "saved_at": int(time.time())})
-    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
+    flags = (
+        os.O_WRONLY
+        | os.O_CREAT
+        | os.O_TRUNC
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_BINARY", 0)  # Windows: no newline translation under the text layer
+    )
     fd = os.open(tmp, flags, 0o600)
     try:
-        os.fchmod(fd, 0o600)
+        if hasattr(os, "fchmod"):  # not on Windows, where the mode bits do not apply
+            os.fchmod(fd, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fd = -1
             fh.write(payload)

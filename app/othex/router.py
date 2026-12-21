@@ -34,6 +34,11 @@ router.include_router(_analyzer.router)
 router.include_router(_chanradio.router)  # Othex: put on / clear from radio
 router.include_router(_radioinfo.router)  # Othex: radio summary, backup, key reveal
 
+# Othex: the radio's auto-add settings (read, and the operator's confirmed save).
+from app.othex import autoadd as _autoadd  # noqa: E402
+
+router.include_router(_autoadd.router)
+
 # Othex 1.1: node favorites and private notes (app database only).
 from app.othex import nodemeta as _nodemeta  # noqa: E402
 

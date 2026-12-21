@@ -1,0 +1,92 @@
+name: Bug report
+description: Something in Othex Mesh does not work as it should.
+labels: ["bug to fix"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time. Please leave out passwords, keys, tokens, and your node's position or public key.
+        A security problem? Report it privately on the Security tab instead.
+
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you saw, and what you expected instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Othex Mesh version
+      description: Shown in Settings > About.
+      placeholder: "1.1.6"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install
+    attributes:
+      label: How it runs
+      options:
+        - Linux (uv and systemd, or by hand)
+        - Raspberry Pi
+        - macOS
+        - Windows
+        - Docker, published image
+        - Docker, built from the code
+        - Other
+    validations:
+      required: true
+
+  - type: dropdown
+    id: transport
+    attributes:
+      label: Connection to the radio
+      options:
+        - USB (serial)
+        - Wi-Fi (TCP)
+        - Bluetooth (BLE)
+        - The radio link
+        - Another bridge or companion server
+    validations:
+      required: true
+
+  - type: input
+    id: radio
+    attributes:
+      label: Radio and firmware
+      placeholder: "Heltec V3, MeshCore companion 1.15.0"
+
+  - type: input
+    id: browser
+    attributes:
+      label: Browser
+      placeholder: "Firefox 150 on a desktop, Safari on a small screen"
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Debug snapshot or logs
+      description: |
+        Settings > About > "Open debug support snapshot" (or /api/debug). It never shows your private key; to leave out channel names, copy only up to the STOP COPYING HERE line.
+        For more detail, start the server with MESHCORE_LOG_LEVEL=DEBUG and reproduce the problem.
+      render: text
+
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: Screenshots (from a test radio if you can) and anything else that helps.

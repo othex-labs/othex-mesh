@@ -131,7 +131,7 @@ describe('service worker alerts', () => {
     expect(sw.shown.filter((n) => n.options.silent === false)).toHaveLength(1);
   });
 
-  it('test alerts always show, and upstream pushes keep their old look', async () => {
+  it('test alerts always show, and core pushes keep their old look', async () => {
     const sw = loadWorker([{ url: SCOPE, focused: true, visibilityState: 'visible' }]);
     await sw.push({
       title: 'Othex Mesh',
@@ -139,7 +139,7 @@ describe('service worker alerts', () => {
       tag: 'othex-test',
       kind: 'test',
     });
-    await sw.push({ title: 'Test', body: 'upstream test' });
+    await sw.push({ title: 'Test', body: 'core test' });
     expect(sw.shown.map((n) => n.title)).toEqual(['Othex Mesh', 'Test']);
     expect(sw.shown[1].options.silent).toBeUndefined();
   });

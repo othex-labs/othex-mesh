@@ -2,7 +2,7 @@
 
 Settings > Database shows this preview (how many packets, from when to when)
 in its confirm step. Read-only: nothing is deleted here and nothing touches
-the radio. The cleanup itself stays the upstream POST /api/packets/maintenance,
+the radio. The cleanup itself stays the core POST /api/packets/maintenance,
 which now refuses to start a second run while one is going.
 """
 

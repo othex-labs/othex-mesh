@@ -4,9 +4,9 @@ Othex Mesh brings many open-source MeshCore projects together in one tool: web c
 
 ## How to contribute
 
-1. **Start with an issue or a discussion.** Bugs go to Issues. Ideas and questions go to Discussions. A new feature should be talked through before code shows up in a pull request.
-2. **Fork, branch, change.** Keep each pull request to one change you can explain in a few sentences.
-3. **Run the checks** (see "Quality Checks" below). CI runs the same ones, and a pull request needs them to pass.
+1. **Start with an issue or a discussion.** Bugs go to [Issues](https://github.com/othex-labs/othex-mesh/issues). Ideas and questions go to [Discussions](https://github.com/othex-labs/othex-mesh/discussions). A new feature should be talked through before code shows up in a pull request.
+2. **Copy [the repository](https://github.com/othex-labs/othex-mesh) to your account, branch, change.** Keep each pull request to one change you can explain in a few sentences.
+3. **Run the checks** (see "Quality Checks" below). CI, the All Quality and CodeQL workflows in [.github/workflows](.github/workflows), runs the same ones, and a pull request needs them to pass.
 4. **Open a pull request** against `main` and fill in the template. A maintainer reviews every pull request before it is merged. Nothing reaches `main` without a review.
 
 First-time contributors: GitHub waits for a maintainer to approve CI on your first pull request. That's normal.
@@ -27,6 +27,24 @@ First-time contributors: GitHub waits for a maintainer to approve CI on your fir
 - **Bot answers fit the mesh.** One message, within the answer length (135 characters by default), no apologies or refusals. Web lookups reach the mesh only as a short answer to the person who asked.
 - **No secrets or real data.** Never commit keys, passwords, tokens, real node names, real public keys, real positions or real addresses. Tests and screenshots use the fake radio and fictional names and places.
 - **Tests never reach the network.** `tests/othex/conftest.py` blocks it. Use fakes on `engine.lookups` instead.
+
+## Names that stay
+
+Some names in the code do not say Othex Mesh, or must never change. They stay because installs, browsers and other tools already rely on them. Each one has a code comment pointing here. Do not rename them.
+
+| Name | Where | Why it stays |
+|---|---|---|
+| `MESHCORE_*` environment variables | `app/config.py` | Every install sets its settings with them |
+| `data/meshcore.db` (default database path) | `app/config.py` | Existing installs keep their messages there |
+| Database tables and migrations, including migration 033, which adds the public `#remoteterm` channel | `app/migrations/` | Migrations have already run on every install; `#remoteterm` is a channel name on the mesh |
+| MQTT topic prefix `meshcore` | `app/fanout/mqtt_private.py`, `app/fanout/mqtt_ha.py` | MQTT subscribers listen on `meshcore/...` |
+| Community MQTT topics `meshcore/<IATA>/<public key>/packets` and `/status` | `app/fanout/mqtt_community.py`, `app/fanout/community_mqtt.py` | A topic layout shared with other MeshCore tools |
+| Home Assistant discovery topics `homeassistant/<component>/meshcore_<node_id>/...`, unique IDs `meshcore_<node_id>_<name>`, device identifiers `meshcore_<node_id>`, manufacturer "MeshCore" | `app/fanout/mqtt_ha.py` | Home Assistant keys devices and entities on them; a rename creates every device twice ([README_HA.md](README_HA.md#names-in-home-assistant)) |
+| Login cookie `othex_session` | `app/othex/auth.py` | A rename signs everyone out |
+| Service worker cache prefix `othex-shell-` | `frontend/public/sw.js` | Installed apps find their offline copy under it |
+| Browser storage keys: `remoteterm-auto-focus-input`, `remoteterm-dark-map`, `remoteterm-distance-unit`, `remoteterm-favorites`, `remoteterm-font-scale`, `remoteterm-last-viewed-conversation`, `remoteterm-local-label`, `remoteterm-map-layer`, `remoteterm-map-since`, `remoteterm-recent-trace-nodes`, `remoteterm-recent-traces`, `remoteterm-render-rich-payloads`, `remoteterm-reopen-last-conversation`, `remoteterm-server-password` (a prefix), `remoteterm-show-battery-percent`, `remoteterm-show-battery-voltage`, `remoteterm-show-path-hop-width`, `remoteterm-sidebar-collapse-state`, `remoteterm-sidebar-section-sort-orders`, `remoteterm-sortOrder`, `remoteterm-status-dot-pulse`, `remoteterm-text-replace-enabled`, `remoteterm-text-replace-map`, `remoteterm-theme` (also read by `frontend/public/sw.js`), `remoteterm-visualizer-settings` | `frontend/src/` | Browsers already keep each user's settings under them |
+
+Names that are never stored, such as in-page event names, use `othex-`.
 
 ## Local Development
 
@@ -172,7 +190,7 @@ Without the echo bot, `@mesh-traffic` tests rely on organic traffic from other n
 
 ### Environment variables
 
-All E2E environment configuration is centralized in `tests/e2e/helpers/env.ts` with defaults that work for the maintainer's test rig. Override via environment variables:
+All E2E environment configuration is centralized in `tests/e2e/helpers/env.ts` with defaults you can override with environment variables:
 
 | Variable | Default | Purpose |
 |----------|---------|---------|

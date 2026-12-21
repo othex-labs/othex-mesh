@@ -11,6 +11,7 @@ Also covers webhook and Apprise modules with real HTTP capture servers.
 import asyncio
 import json
 import struct
+import sys
 
 import pytest
 
@@ -149,6 +150,8 @@ def _private_config(port: int, prefix: str) -> dict:
 # ---------------------------------------------------------------------------
 
 
+# Othex: the default Windows event loop cannot run MQTT (uvicorn --loop asyncio:SelectorEventLoop fixes it)
+@pytest.mark.skipif(sys.platform == "win32", reason="MQTT needs the selector loop")
 class TestFanoutMqttIntegration:
     """End-to-end: real capture broker <-> real fanout modules."""
 

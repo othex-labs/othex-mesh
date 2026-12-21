@@ -11,12 +11,16 @@ from __future__ import annotations
 
 from app.othex.bot import registry
 from app.othex.bot.commands import (
+    HELP_EXTRAS,
+    HELP_MAX,
     HELP_MORE,
+    HELP_TOPICS,
     fit_fixed,
     path_info,
     reply_ask_help,
     reply_help,
     reply_help_for,
+    reply_help_topic,
     reply_path,
     reply_ping,
     reply_test,
@@ -26,7 +30,6 @@ from app.othex.bot.registry import CommandCall, command
 from app.othex.bot.split import ELLIPSIS, _safe_cut, blen
 
 INFO_BUDGET = 120  # fits one message even behind a 31-byte channel name prefix
-HELP_MAX = 135  # characters in each help message (and never more than its room)
 ADMIN_BUDGET = 150  # admin replies go by DM only (no name prefix)
 MUTE_MAX_MINUTES = 1440
 
@@ -92,7 +95,7 @@ async def _sender_away(call: CommandCall) -> str:
 )
 async def _test(call: CommandCall) -> str:
     away = await _sender_away(call)
-    return reply_test(call.ctx.sender_name, path_info(call.ctx.paths), away, call.one_message(320))
+    return reply_test(path_info(call.ctx.paths), away, call.one_message(320))
 
 
 @command("path", help="Shows the hops the message came through.", budget=320)
@@ -104,26 +107,34 @@ async def _path(call: CommandCall) -> str:
 @command("help", help="Lists the commands that are on.", budget=320, aliases=("?",))
 async def _help(call: CommandCall) -> str | list[str]:
     # One radio message: the commands that are on, then "!games" (games on)
-    # and "help <cmd> for more". "help ask" (what ask does and its keywords),
-    # "help games" and "help <cmd>" are one message each.
+    # and "help ask for extras" (ask on) or "help <cmd> for more". "help ask"
+    # (what ask does and every keyword) is two messages; "help wx" and the
+    # other topic pages (ask on), "help games" and "help <cmd>" are one each.
     from app.othex.bot.games import games_line
 
     s = call.settings
     room = call.one_message(HELP_MAX)
     games_on = registry.is_on(s.commands, "games")
-    if call.cmd.arg:
-        if call.cmd.arg == "ask" and s.commands.get("ask"):
+    ask_on = registry.is_on(s.commands, "ask")
+    arg = call.cmd.arg
+    if arg in HELP_TOPICS:
+        if ask_on:
+            return reply_help_topic(arg, room)
+        arg = registry.resolve(arg) or ""  # "help wx" with ask off: weather's usage
+    if arg:
+        if arg == "ask" and ask_on:
             return reply_ask_help(s, room)
-        if call.cmd.arg == "games" and games_on:
+        if arg == "games" and games_on:
             return games_line(room)
-        one = reply_help_for(s, call.cmd.arg, admin=call.admin, room=room)
+        one = reply_help_for(s, arg, admin=call.admin, room=room)
         if one is not None:
             return fit(one, room)
     if getattr(call.ctx, "greeting", False):
         # A first-contact welcome: the operator's intro first, then the list.
         return reply_help(s, admin=call.admin, room=room)
     more = ("!games",) if games_on else ()
-    return reply_help(s, admin=call.admin, room=room, more=(*more, HELP_MORE))
+    last = HELP_EXTRAS if ask_on else HELP_MORE
+    return reply_help(s, admin=call.admin, room=room, more=(*more, last))
 
 
 @command(

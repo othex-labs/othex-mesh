@@ -1,7 +1,7 @@
 """Fake MeshCore companion radio for tests and demos.
 
 Speaks the companion protocol (frames without the '<'/'>' header; the link adds
-those) closely enough for meshcore_py / RemoteTerm: self info, device query,
+those) closely enough for meshcore_py / Othex Mesh: self info, device query,
 contacts, channel slots, offline message queue (SYNC_NEXT_MESSAGE), private key
 export, stats, battery, plus pushed RX log packets that are real MeshCore
 packets: signed adverts, AES group texts and DMs, carried over multi-hop paths
@@ -209,6 +209,10 @@ class FakeRadio:
         self.pub = self.self_node.pub
         self.radio = {"freq": 910525, "bw": 62500, "sf": 7, "cr": 5, "tx": 22}
         self.path_hash_mode = 1
+        # the companion prefs set by command 38 (manual add, telemetry, advert
+        # location, extra ACKs) and command 58 (auto-add types and max hops)
+        self.other = {"manual_add": 0, "telemetry": 0, "adv_loc": 0, "multi_acks": 0}
+        self.autoadd = {"config": 0, "max_hops": 0}
         self.clock_offset = 0
         self.transmitted: list[dict] = []
         self.changed: list[dict] = []
@@ -338,7 +342,14 @@ class FakeRadio:
             bytes([5, 1, r["tx"], 22])
             + self.pub
             + struct.pack("<ii", int(self.self_node.lat * 1e6), int(self.self_node.lon * 1e6))
-            + bytes([0, 0, 0, 0])
+            + bytes(
+                [
+                    self.other["multi_acks"],
+                    self.other["adv_loc"],
+                    self.other["telemetry"],
+                    self.other["manual_add"],
+                ]
+            )
             + struct.pack("<II", r["freq"], r["bw"])
             + bytes([r["sf"], r["cr"]])
             + self.name.encode()
@@ -420,7 +431,21 @@ class FakeRadio:
         if code == 43:
             return [bytes([23]) + struct.pack("<II", 0, 0)]
         if code == 59:
-            return [bytes([25, 0])]
+            return [bytes([25, self.autoadd["config"], self.autoadd["max_hops"]])]
+        if code == 58 and len(f) >= 2:
+            self.autoadd["config"] = f[1]
+            if len(f) >= 3:
+                self.autoadd["max_hops"] = min(f[2], 64)
+            return self._ok()
+        if code == 38 and len(f) >= 2:
+            self.other["manual_add"] = f[1]
+            if len(f) >= 3:
+                self.other["telemetry"] = f[2] & 0x3F
+            if len(f) >= 4:
+                self.other["adv_loc"] = f[3]
+            if len(f) >= 5:
+                self.other["multi_acks"] = f[4]
+            return self._ok()
         if code == 64:
             return [bytes([28]) + bytes(31) + bytes(16)]
         if code == 28:

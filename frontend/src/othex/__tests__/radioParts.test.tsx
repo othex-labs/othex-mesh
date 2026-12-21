@@ -7,8 +7,14 @@ import { encodeQr } from '../qr';
 import { radioCardFacts, radioCardState, type CardRadio } from '../radio/RadioCard';
 import { RadioSummaryCard } from '../radio/RadioSummaryCard';
 import {
+  autoAddChanges,
+  autoAddDraft,
+  autoAddSummary,
   changedOnly,
+  describeAutoAddDiff,
   describeConfigDiff,
+  maxHopsChips,
+  maxHopsLabel,
   plainRadioError,
   privateKeyHelp,
   txPowerChips,
@@ -469,5 +475,69 @@ describe('qr', () => {
     // finder pattern corners are dark
     expect(small.modules[0][0]).toBe(true);
     expect(small.modules[0][small.size - 1]).toBe(true);
+  });
+});
+
+describe('auto-add helpers', () => {
+  const READ = {
+    config: 0x85,
+    overwrite_oldest: true,
+    types: { chat: false, repeater: true, room: false, sensor: false },
+    max_hops: 4,
+    adds_every_type: false,
+    device: 'ab'.repeat(32),
+    read_at: 1000,
+    protect_radio: true,
+    read_only: false,
+    server_sets_overwrite: false,
+  };
+
+  it('names the distance limit the way the radio counts it', () => {
+    expect(maxHopsLabel(0)).toBe('Any distance');
+    expect(maxHopsLabel(1)).toBe('Direct only');
+    expect(maxHopsLabel(2)).toBe('Up to 1 hop');
+    expect(maxHopsLabel(4)).toBe('Up to 3 hops');
+    expect(maxHopsLabel(64)).toBe('Up to 63 hops');
+    expect(maxHopsChips(0).map((c) => c.value)).toEqual([0, 1, 2, 3, 4, 6, 9]);
+    // the radio's own value is kept as a choice
+    expect(maxHopsChips(5).map((c) => c.value)).toEqual([0, 1, 2, 3, 4, 5, 6, 9]);
+    expect(maxHopsChips(null)).toHaveLength(7);
+  });
+
+  it('sends only what changed', () => {
+    const d = autoAddDraft(READ);
+    expect(autoAddChanges(READ, d)).toEqual({});
+    expect(describeAutoAddDiff(READ, d)).toBe('');
+    const next = {
+      ...d,
+      every: true,
+      types: { ...d.types, repeater: false, room: true },
+      maxHops: 1,
+    };
+    expect(autoAddChanges(READ, next)).toEqual({
+      adds_every_type: true,
+      types: { repeater: false, room: true },
+      max_hops: 1,
+    });
+    expect(describeAutoAddDiff(READ, next).split('\n')).toEqual([
+      'Add every type off → on',
+      'Repeaters on → off',
+      'Room servers off → on',
+      'How far away Up to 3 hops → Direct only',
+    ]);
+    // a value the radio does not report is never sent
+    const unknown = { ...READ, max_hops: null, adds_every_type: null };
+    expect(autoAddChanges(unknown, autoAddDraft(unknown))).toEqual({});
+  });
+
+  it('sums the settings up for the closed section', () => {
+    expect(autoAddSummary(null)).toBe('What the radio does with nodes it hears for the first time');
+    expect(autoAddSummary(READ)).toBe('Repeaters · overwrites oldest when full · up to 3 hops');
+    expect(
+      autoAddSummary({ ...READ, adds_every_type: true, overwrite_oldest: false, max_hops: 0 })
+    ).toBe('Every type · stops when full');
+    expect(
+      autoAddSummary({ ...READ, types: { chat: true, repeater: false, room: true, sensor: false } })
+    ).toBe('Companions, room servers · overwrites oldest when full · up to 3 hops');
   });
 });

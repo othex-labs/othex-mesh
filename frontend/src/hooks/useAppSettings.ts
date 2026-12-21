@@ -152,6 +152,7 @@ export function useAppSettings() {
     if (!appSettings || hasMigratedRef.current) return;
     hasMigratedRef.current = true;
 
+    // Othex: kept name: browsers already store this under it (CONTRIBUTING.md, "Names that stay").
     const FAVORITES_KEY = 'remoteterm-favorites';
     let localFavorites: Array<{ type: 'channel' | 'contact'; id: string }> = [];
     try {

@@ -1,14 +1,14 @@
 // Othex: chime for new messages that arrive live over the websocket.
 //
-// Wraps upstream's websocket handlers (App.tsx). One decision per message,
-// made before upstream's handler runs: which of the page chime, upstream's
+// Wraps the core app's websocket handlers (App.tsx). One decision per message,
+// made before the core app's handler runs: which of the page chime, the core app's
 // legacy desktop notification and the Web Push alert speaks for it. History
 // never reaches this path as a live message (it loads over REST; the server
 // marks recovered history and the radio's queued backlog with othex_backfill),
 // our own sends are skipped, and duplicate radio paths of one message chime once.
 //
 // No double sound:
-// - a push alert shows while the app is in the background: upstream's legacy
+// - a push alert shows while the app is in the background: the core app's legacy
 //   desktop notification is skipped (guardDesktopNotify), and the page stays
 //   quiet when the push alert sounds (no window of the app on screen);
 // - otherwise, when the legacy notification shows, it makes the sound;
@@ -43,7 +43,7 @@ const quietDesktop = new WeakSet<object>();
 const guarded = new WeakMap<(msg: Message) => void, (msg: Message) => void>();
 
 /**
- * Upstream's legacy desktop notification, skipped for messages that a push
+ * The core app's legacy desktop notification, skipped for messages that a push
  * alert covers, history, our own echoes and quiet conversations. App.tsx
  * passes this in place of notifyIncomingMessage.
  */
@@ -65,11 +65,11 @@ export interface MessageAlertContext {
   blockedNamesRef: MutableRefObject<string[]>;
   channelsRef: MutableRefObject<Channel[]>;
   contacts: Contact[];
-  /** Upstream's per-conversation desktop notification switch (the bell). */
+  /** The core app's per-conversation desktop notification switch (the bell). */
   isConversationNotificationsEnabled: (type: 'channel' | 'contact', id: string) => boolean;
 }
 
-/** Same rule as upstream's websocket handler (hooks/useRealtimeAppState.ts). */
+/** Same rule as the core app's websocket handler (hooks/useRealtimeAppState.ts). */
 export function isBlockedMessage(msg: Message, keys: string[], names: string[]): boolean {
   if (msg.outgoing) return false;
   if (keys.length > 0) {
@@ -90,7 +90,7 @@ function pageInBackground(): boolean {
   return document.visibilityState !== 'visible' || !document.hasFocus();
 }
 
-/** Browsers that can show upstream's page notifications (phones need the service worker). */
+/** Browsers that can show the core app's page notifications (phones need the service worker). */
 function pageNotificationsWork(): boolean {
   if (typeof navigator === 'undefined') return false;
   const mobile = (navigator as Navigator & { userAgentData?: { mobile?: boolean } }).userAgentData
@@ -143,7 +143,7 @@ export function useMessageAlerts<H extends Handlers>(handlers: H, context: Messa
     };
   }, []);
 
-  /** Decide, before upstream runs, who speaks for this message; returns the chime to play. */
+  /** Decide, before the core app runs, who speaks for this message; returns the chime to play. */
   const decide = useMemo(
     () =>
       (msg: LiveMessage): ChimeKind | null => {
@@ -248,7 +248,7 @@ export function useMessageAlerts<H extends Handlers>(handlers: H, context: Messa
                 // a quiet conversation stays quiet when the sender's full key is learned
                 renameSoundMuted(`contact-${previousPublicKey}`, `contact-${contact.public_key}`);
               } catch {
-                // never break upstream's handler
+                // never break the core app's handler
               }
               baseResolved(previousPublicKey, contact);
             },

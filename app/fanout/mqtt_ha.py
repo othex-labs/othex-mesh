@@ -372,11 +372,15 @@ _RADIO_SENSORS: list[dict[str, Any]] = [
 ]
 
 
+# Othex: kept names: discovery topics homeassistant/<component>/meshcore_<node_id>/...,
+# unique_ids meshcore_<node_id>_<object_id> and device identifiers meshcore_<node_id>;
+# Home Assistant keys entities on them, so a rename would duplicate every device (CONTRIBUTING.md, "Names that stay").
 def _node_id(public_key: str) -> str:
     """Derive a stable, MQTT-safe node identifier from a public key."""
     return public_key[:12].lower()
 
 
+# Othex: kept name: Home Assistant keys devices and entities on meshcore_<node_id>; renaming would duplicate them (CONTRIBUTING.md, "Names that stay").
 def _device_payload(
     public_key: str,
     name: str,
@@ -600,6 +604,7 @@ class MqttHaModule(FanoutModule):
 
     @property
     def _prefix(self) -> str:
+        # Othex: kept name: MQTT subscribers listen on meshcore/... (CONTRIBUTING.md, "Names that stay").
         return self.config.get("topic_prefix", "meshcore")
 
     @property

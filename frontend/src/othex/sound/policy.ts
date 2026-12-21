@@ -3,7 +3,7 @@
 // The same rules decide the server's push alerts (app/othex/push_alerts.py):
 // DMs and mentions of our name are "important"; in mode "all" every other
 // channel or room message chimes too; a conversation muted on this device or
-// muted upstream (channel mute) stays quiet.
+// muted in the core app (channel mute) stays quiet.
 
 import type { Message } from '../../types';
 import { getMessageContentKey } from '../../utils/messageIdentity';
@@ -90,7 +90,7 @@ export interface ChimeInputs {
   prefs: SoundPrefs;
   myName: string | null;
   isRoom: (key: string) => boolean;
-  /** Upstream's channel mute ("hide unread counts and suppress all notifications"). */
+  /** The core app's channel mute ("hide unread counts and suppress all notifications"). */
   isChannelMuted: (key: string) => boolean;
   isBlocked: (msg: Message) => boolean;
   /** A system notification with its own sound will show on this device for it. */

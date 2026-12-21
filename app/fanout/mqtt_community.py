@@ -14,6 +14,7 @@ from app.fanout.community_mqtt import CommunityMqttPublisher, _format_raw_packet
 logger = logging.getLogger(__name__)
 
 _IATA_RE = re.compile(r"^[A-Z]{3}$")
+# Othex: kept name: the community MQTT topic layout, shared with other MeshCore tools (CONTRIBUTING.md, "Names that stay").
 _DEFAULT_PACKET_TOPIC_TEMPLATE = "meshcore/{IATA}/{PUBLIC_KEY}/packets"
 _TOPIC_TEMPLATE_FIELD_CANONICAL = {
     "iata": "IATA",

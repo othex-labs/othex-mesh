@@ -245,6 +245,68 @@ class TestParsers:
         assert hits[0].snippet == "The Acme Ridge Trail runs 12.4 miles & climbs 900 ft."
         assert "Sponsored" not in " ".join(h.title for h in hits)
 
+    def test_only_duckduckgo_and_its_subdomains_count_as_ddg(self):
+        from app.othex.bot.lookup import is_ddg_host
+
+        for host in ("duckduckgo.com", "lite.duckduckgo.com", "DuckDuckGo.com", "duckduckgo.com."):
+            assert is_ddg_host(host), host
+        for host in (
+            "evilduckduckgo.com",
+            "duckduckgo.com.evil.example",
+            "duckduckgo.co",
+            "",
+            None,
+        ):
+            assert not is_ddg_host(host), host
+
+    def test_a_lookalike_host_is_a_plain_hit_and_its_redirect_is_not_followed(self):
+        page = (
+            "<a href='//evilduckduckgo.com/l/?uddg=https%3A%2F%2Fbad.example%2F' "
+            "class='result-link'>Lookalike</a>"
+            "<a href='//lite.duckduckgo.com/l/?uddg=https%3A%2F%2Fgood.example%2F' "
+            "class='result-link'>Real</a>"
+            "<a href='https://lite.duckduckgo.com/about' class='result-link'>Internal</a>"
+        )
+        _, hits = parse_ddg_lite(page)
+        assert [h.url for h in hits] == [
+            "https://evilduckduckgo.com/l/?uddg=https%3A%2F%2Fbad.example%2F",
+            "https://good.example/",
+        ]
+
+    def test_exactly_these_characters_become_spaces(self):
+        from app.othex.bot import lookup
+        from app.othex.bot.lookup import clean_text
+
+        ranges = [
+            (0x00, 0x08),
+            (0x0B, 0x1F),
+            (0x7F, 0x9F),
+            (0x200B, 0x200F),
+            (0x202A, 0x202E),
+            (0x2066, 0x2069),
+            (0xFEFF, 0xFEFF),
+        ]
+        expected = {cp for lo, hi in ranges for cp in range(lo, hi + 1)}
+        assert len(expected) == 78
+        table = lookup._CONTROL_TO_SPACE
+        assert set(table) == expected and set(table.values()) == {" "}
+        everything = "".join(chr(cp) for cp in range(0x110000) if not 0xD800 <= cp <= 0xDFFF)
+        changed = {
+            ord(a) for a, b in zip(everything, everything.translate(table), strict=True) if a != b
+        }
+        assert changed == expected
+        # each edge: in, and the neighbor just outside (tab and newline stay
+        # whitespace, folded into one space like any other)
+        for cp in (0x00, 0x08, 0x0B, 0x1F, 0x7F, 0x9F, 0x200B, 0x200F, 0x202A, 0x202E):
+            assert clean_text(f"a{chr(cp)}b") == "a b", hex(cp)
+        for cp in (0x2066, 0x2069, 0xFEFF):
+            assert clean_text(f"a{chr(cp)}b") == "a b", hex(cp)
+        for cp in (0x21, 0x7E, 0xA1, 0x2010, 0x2065, 0x206A, 0xFEFE, 0xFF00):
+            assert clean_text(f"a{chr(cp)}b") == f"a{chr(cp)}b", hex(cp)
+        for cp in (0x09, 0x0A, 0x20, 0xA0, 0x200A, 0x2029, 0x202F):
+            assert cp not in table and clean_text(f"a{chr(cp)}b") == "a b", hex(cp)
+        assert clean_text("a\tb\nc") == "a b c"
+
     def test_news_rss(self):
         hits = parse_news_rss(NEWS_RSS)
         assert [(h.date, h.title, h.source) for h in hits] == [
@@ -787,7 +849,7 @@ class TestEngineAsk:
         api.requests.clear()
         eng.llm = FailingLlm()
         await eng.process(chan("ask and who won?"))
-        assert "site.api.espn.com" in [r.url.host for r in api.requests]
+        assert any(r.url.host == "site.api.espn.com" for r in api.requests)
         assert sent[-1][1] == "@[Ada] bot: NYJ 14 @ MIA 20, 4:50 - 4th"
 
     async def test_model_tools_go_through_the_same_rules(self):

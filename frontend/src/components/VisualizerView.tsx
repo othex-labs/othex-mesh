@@ -19,6 +19,7 @@ export function VisualizerView({ contacts, channels, config }: VisualizerViewPro
   const packets = useRawPackets();
   const [fullScreen, setFullScreen] = useState(() => getVisualizerSettings().hidePacketFeed);
   const [paneFullScreen, setPaneFullScreen] = useState(false);
+  const canFullScreen = typeof document !== 'undefined' && document.fullscreenEnabled !== false;
   const [selectedPacket, setSelectedPacket] = useState<RawPacket | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
 
@@ -41,7 +42,9 @@ export function VisualizerView({ contacts, channels, config }: VisualizerViewPro
 
   const toggleFullScreen = useCallback(() => {
     if (!document.fullscreenElement) {
-      containerRef.current?.requestFullscreen();
+      // Othex: some small-screen browsers have no element fullscreen
+      if (!containerRef.current?.requestFullscreen) return;
+      void containerRef.current.requestFullscreen()?.catch?.(() => setPaneFullScreen(false));
       setPaneFullScreen(true);
     } else {
       document.exitFullscreen();
@@ -54,18 +57,21 @@ export function VisualizerView({ contacts, channels, config }: VisualizerViewPro
       {/* Header */}
       <div className="flex justify-between items-center px-4 py-3 border-b border-border font-medium text-lg">
         <span>{paneFullScreen ? 'Othex Mesh Visualizer' : 'Mesh Visualizer'}</span>
-        <button
-          className="hidden md:inline-flex items-center justify-center rounded-md p-1.5 text-muted-foreground hover:text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          onClick={toggleFullScreen}
-          title={paneFullScreen ? 'Exit fullscreen' : 'Fullscreen'}
-          aria-label={paneFullScreen ? 'Exit fullscreen' : 'Enter fullscreen'}
-        >
-          {paneFullScreen ? <Minimize2 size={18} /> : <Maximize2 size={18} />}
-        </button>
+        {/* Othex: on every screen size where the browser can do it */}
+        {canFullScreen && (
+          <button
+            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-md p-1.5 text-muted-foreground hover:text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            onClick={toggleFullScreen}
+            title={paneFullScreen ? 'Exit fullscreen' : 'Fullscreen'}
+            aria-label={paneFullScreen ? 'Exit fullscreen' : 'Enter fullscreen'}
+          >
+            {paneFullScreen ? <Minimize2 size={18} /> : <Maximize2 size={18} />}
+          </button>
+        )}
       </div>
 
-      {/* Mobile: Tabbed interface */}
-      <div className="flex-1 overflow-hidden md:hidden">
+      {/* Mobile: Tabbed interface (Othex: up to 1023 px, where a split leaves the 3D view too narrow) */}
+      <div className="flex-1 overflow-hidden lg:hidden">
         <Tabs defaultValue="visualizer" className="h-full flex flex-col">
           <TabsList className="mx-4 mt-2 grid grid-cols-2">
             <TabsTrigger value="visualizer">Visualizer</TabsTrigger>
@@ -85,7 +91,7 @@ export function VisualizerView({ contacts, channels, config }: VisualizerViewPro
       </div>
 
       {/* Desktop: Split screen (or full screen if toggled) */}
-      <div className="hidden md:flex flex-1 overflow-hidden">
+      <div className="hidden lg:flex flex-1 overflow-hidden">
         {/* Visualizer panel */}
         <div
           className={cn(
@@ -106,7 +112,7 @@ export function VisualizerView({ contacts, channels, config }: VisualizerViewPro
         <div
           className={cn(
             'overflow-hidden transition-all duration-200',
-            fullScreen ? 'w-0' : 'w-[31rem] lg:w-[38rem]'
+            fullScreen ? 'w-0' : 'w-[24rem] xl:w-[38rem]'
           )}
         >
           <div className="h-full flex flex-col">

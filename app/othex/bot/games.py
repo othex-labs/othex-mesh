@@ -570,7 +570,7 @@ def _mines_cash(call: CommandCall, p: Player, g: dict, lead: str = "cashed") -> 
 @command(
     "mines",
     usage="!mines <bet> [1-5]",
-    help="Minefield, 4x4 grid, 1-5 mines (default 3): !mines <1-16> digs, !mines cash cashes out.",
+    help="4x4 minefield, 1-5 mines (default 3): !mines <1-16> digs, !mines cash cashes out.",
     budget=BUDGET,
     default_on=False,
     aliases=("minefield",),

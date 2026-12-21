@@ -18,3 +18,5 @@
 - [ ] Nothing changes a radio's contacts, channels or settings unless the user asked for it; no new unprompted radio traffic.
 - [ ] Bot answers still fit in one message.
 - [ ] `docs/OTHEX.md` is updated if behavior or settings changed.
+- [ ] `CHANGELOG.md` has a line for anything a user would notice.
+- [ ] No rename of a name listed under "Names that stay" in `CONTRIBUTING.md`.

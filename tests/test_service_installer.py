@@ -14,6 +14,12 @@ Dangerous characters by format:
 
 import re
 import subprocess
+import sys
+
+import pytest
+
+# The installers are bash scripts for Linux hosts.
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="bash installer scripts")
 
 SERVICE_SCRIPT = "scripts/setup/install_service.sh"
 DOCKER_SCRIPT = "scripts/setup/install_docker.sh"

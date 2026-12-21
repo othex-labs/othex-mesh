@@ -19,6 +19,17 @@ Othex Mesh can publish mesh network data to Home Assistant via MQTT Discovery. D
 
 Devices will appear in HA under **Settings > Devices & Services > MQTT** within a few seconds.
 
+## Names in Home Assistant
+
+Othex Mesh publishes under MeshCore names that stay the same from version to version, so your dashboards and automations keep working:
+
+- MQTT topics start with `meshcore/` (the topic prefix you can change in the integration settings).
+- Discovery topics are `homeassistant/<component>/meshcore_<node_id>/...`.
+- Devices are `meshcore_<node_id>`, entity unique IDs `meshcore_<node_id>_<name>`, with manufacturer "MeshCore".
+- The helpers in the examples below are `input_text.meshcore_msg_1` to `_10`.
+
+Renaming any of these would make Home Assistant create every device a second time. The full list of names that stay is in [CONTRIBUTING.md](CONTRIBUTING.md#names-that-stay).
+
 ## How MeshCore IDs Map Into Home Assistant
 
 Othex Mesh uses each node's public key to derive a stable short identifier for MQTT topics:
@@ -134,7 +145,7 @@ automation:
         entity_id: sensor.hilltop_battery_voltage
         below: 3.8
     action:
-      - service: notify.mobile_app_your_phone
+      - service: notify.mobile_app_your_device
         data:
           title: "Repeater Battery Low"
           message: >-
@@ -158,7 +169,7 @@ automation:
         to: "off"
         for: "00:05:00"
     action:
-      - service: notify.mobile_app_your_phone
+      - service: notify.mobile_app_your_device
         data:
           title: "MeshCore Radio Offline"
           message: "Radio has been disconnected for 5 minutes"
@@ -182,7 +193,7 @@ automation:
       - platform: state
         entity_id: event.myradio_messages
     action:
-      - service: notify.mobile_app_your_phone
+      - service: notify.mobile_app_your_device
         data:
           title: "Message in #emergency"
           message: >-
@@ -208,7 +219,7 @@ automation:
         value_template: >-
           {{ trigger.to_state.attributes.channel_name == '#emergency' }}
     action:
-      - service: notify.mobile_app_your_phone
+      - service: notify.mobile_app_your_device
         data:
           title: "Message in #emergency"
           message: >-
@@ -231,7 +242,7 @@ automation:
           {{ trigger.to_state.attributes.message_type == 'PRIV'
              and trigger.to_state.attributes.sender_name == 'Alice' }}
     action:
-      - service: notify.mobile_app_your_phone
+      - service: notify.mobile_app_your_device
         data:
           title: "DM from Alice"
           message: "{{ trigger.to_state.attributes.text }}"
@@ -251,7 +262,7 @@ automation:
         value_template: >-
           {{ 'emergency' in trigger.to_state.attributes.text | lower }}
     action:
-      - service: notify.mobile_app_your_phone
+      - service: notify.mobile_app_your_device
         data:
           title: "Emergency keyword detected"
           message: >-

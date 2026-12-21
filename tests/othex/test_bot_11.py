@@ -78,10 +78,10 @@ class TestRegistry:
     def test_spec_fields(self):
         whois = registry.spec("whois")
         assert whois.usage == "whois <name>" and whois.who == "all"
-        assert whois.budget <= 160 - prefix_bytes(None, is_channel=True)
+        assert whois.budget <= 155 - prefix_bytes(None, is_channel=True)
         mute = registry.spec("mute")
         assert mute.who == "admin" and mute.dm_only and mute.needs_prefix
-        assert mute.budget <= 160
+        assert mute.budget <= 155
         described = {c["name"]: c for c in registry.describe()}
         assert described["stats"]["who"] == "admin" and "handler" not in described["stats"]
 
@@ -302,7 +302,7 @@ class TestInfoCommands:
         res = await self.run(text)
         assert len(res["parts"]) == 1, res
         part = res["parts"][0]
-        assert part["bytes"] + res["prefix_bytes"] <= 160
+        assert part["bytes"] + res["prefix_bytes"] <= 155
         assert part["bytes"] <= registry.spec(text.split()[0]).budget
 
     async def test_answers(self, bot_db):

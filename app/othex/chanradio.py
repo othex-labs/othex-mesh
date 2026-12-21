@@ -158,7 +158,7 @@ async def list_dismissed() -> list[dict]:
 
 
 async def note_channel_deleted(key: str) -> None:
-    """Upstream DELETE /api/channels/{key} hook: keep a radio channel from coming back.
+    """Core DELETE /api/channels/{key} hook: keep a radio channel from coming back.
 
     Marked when a radio's slot map holds the key, the channel came from a radio
     slot (on_radio), or some radio's slots are not known right now (offline or

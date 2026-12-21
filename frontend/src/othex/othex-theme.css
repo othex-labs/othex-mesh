@@ -8,7 +8,7 @@
    ============================================================ */
 
 /* Othex UI tokens. Defaults follow whatever theme is active, so the
-   shared components (src/othex/ui) also work in the upstream themes. */
+   shared components (src/othex/ui) also work in the core themes. */
 :root {
   --surface-1: var(--background);
   --surface-2: var(--card);

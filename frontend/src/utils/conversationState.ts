@@ -9,6 +9,7 @@
  * across devices - see useUnreadCounts hook.
  */
 
+// Othex: kept name: browsers already store this under it (CONTRIBUTING.md, "Names that stay").
 const SORT_ORDER_KEY = 'remoteterm-sortOrder';
 const SIDEBAR_SECTION_SORT_ORDERS_KEY = 'remoteterm-sidebar-section-sort-orders';
 

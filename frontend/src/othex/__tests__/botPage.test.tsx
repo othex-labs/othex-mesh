@@ -71,7 +71,7 @@ function status(overrides: Record<string, unknown> = {}) {
     radio_name: 'Acme Base',
     llm_url: 'https://llm.example/v1',
     key_file: { status: 'missing', source: 'none', env_name: 'MESHCORE_OTHEX_BOT_KEY_FILE' },
-    limits: { max_bytes: 160, max_parts: 3 },
+    limits: { max_bytes: 155, max_parts: 3 },
     private_channel: {
       name: 'othex-bot',
       key_hex: '',
@@ -569,7 +569,7 @@ describe('BotPage', () => {
     expect(result).toHaveTextContent('Test · not sent');
     expect(result).toHaveTextContent('Rule: Master switch off');
     expect(result).toHaveTextContent('Limits: global 10 s');
-    expect(screen.getByTestId('byte-meter')).toHaveTextContent('26 of 160 bytes');
+    expect(screen.getByTestId('byte-meter')).toHaveTextContent('26 of 155 bytes');
     const testCall = calls.find((c) => c.url.endsWith('/othex/bot/test'));
     expect(testCall?.body).toMatchObject({ text: 'ping', channel: '', use_llm: false, hops: 2 });
     expect(testCall?.body).not.toHaveProperty('settings');

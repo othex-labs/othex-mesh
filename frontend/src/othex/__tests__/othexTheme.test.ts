@@ -26,7 +26,7 @@ describe('Othex theme', () => {
     meta.remove();
   });
 
-  it('keeps an explicit upstream choice', () => {
+  it('keeps an explicit core choice', () => {
     localStorage.setItem('remoteterm-theme', 'original');
     expect(getSavedTheme()).toBe('original');
   });

@@ -245,7 +245,7 @@ function setup(over: Partial<MessageAlertContext> = {}) {
 }
 
 describe('useMessageAlerts', () => {
-  it('runs upstream first and chimes once for a live message', () => {
+  it('runs core first and chimes once for a live message', () => {
     const { base, handlers } = setup();
     const m = msg();
     act(() => handlers.current.onMessage(m));
@@ -300,12 +300,12 @@ describe('useMessageAlerts', () => {
     expect(chime.playChime).not.toHaveBeenCalled();
   });
 
-  it('still chimes when upstream fails on the message', () => {
+  it('still chimes when the core app fails on the message', () => {
     const { base, handlers } = setup();
     base.onMessage.mockImplementation(() => {
-      throw new Error('upstream');
+      throw new Error('core');
     });
-    expect(() => handlers.current.onMessage(dm())).toThrow('upstream');
+    expect(() => handlers.current.onMessage(dm())).toThrow('core');
     expect(chime.playChime).toHaveBeenCalledTimes(1);
   });
 

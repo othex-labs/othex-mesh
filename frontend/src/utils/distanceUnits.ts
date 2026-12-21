@@ -1,3 +1,4 @@
+// Othex: kept name: browsers already store this under it (CONTRIBUTING.md, "Names that stay").
 export const DISTANCE_UNIT_KEY = 'remoteterm-distance-unit';
 
 export const DISTANCE_UNITS = ['imperial', 'metric', 'smoots'] as const;

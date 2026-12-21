@@ -513,7 +513,7 @@ def _refuse_other_device(confirmed: str | None) -> None:
 async def reveal_private_key(body: RevealRequest, response: Response) -> dict:
     """The radio's private key, for the operator who confirmed (shown for 30 s).
 
-    POST only, never cached, never logged. Same switch as the upstream export.
+    POST only, never cached, never logged. Same switch as the core export.
     """
     from app.keystore import get_private_key
 

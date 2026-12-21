@@ -285,7 +285,7 @@ function NodeDirectory() {
 
       {nodes.data && (
         <>
-          <div className="hidden grid-cols-[minmax(0,2fr)_6rem_7rem_5rem_6rem_7rem] gap-3 px-3 text-xs text-muted-foreground md:grid">
+          <div className="hidden grid-cols-[minmax(0,2fr)_6rem_7rem_5rem_6rem_7rem] gap-3 px-3 text-xs text-muted-foreground lg:grid">
             <span>Name</span>
             <span>Type</span>
             <span>Last heard</span>
@@ -305,7 +305,7 @@ function NodeDirectory() {
                     type="button"
                     onClick={() => key && openNodePage(key)}
                     data-stale={stale ? 'true' : undefined}
-                    className="grid min-h-11 w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 rounded-othex bg-card px-3 py-2 text-left hover:bg-accent md:grid-cols-[minmax(0,2fr)_6rem_7rem_5rem_6rem_7rem]"
+                    className="grid min-h-11 w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 rounded-othex bg-card px-3 py-2 text-left hover:bg-accent lg:grid-cols-[minmax(0,2fr)_6rem_7rem_5rem_6rem_7rem]"
                   >
                     <span
                       className={cn(
@@ -325,23 +325,23 @@ function NodeDirectory() {
                       </span>
                       {stale && <span className="shrink-0 text-xs text-faint">stale</span>}
                     </span>
-                    <span className="justify-self-end text-sm md:order-last md:justify-self-start">
+                    <span className="justify-self-end text-sm lg:order-last lg:justify-self-start">
                       <SignalMeter snr={n.snr} />
                     </span>
-                    <span className="col-span-2 truncate text-xs text-muted-foreground md:hidden">
+                    <span className="col-span-2 truncate text-xs text-muted-foreground lg:hidden">
                       {nodeTypeLabel(n.type)} · {timeAgo(n.last_heard)} · {hopsText(n.hops)}
                       {km != null && <> · {formatDistance(km, distanceUnit)}</>}
                     </span>
-                    <span className="hidden text-sm text-muted-foreground md:block">
+                    <span className="hidden text-sm text-muted-foreground lg:block">
                       {nodeTypeLabel(n.type)}
                     </span>
-                    <span className="hidden text-sm text-muted-foreground md:block">
+                    <span className="hidden text-sm text-muted-foreground lg:block">
                       {timeAgo(n.last_heard)}
                     </span>
-                    <span className="hidden text-sm text-muted-foreground md:block">
+                    <span className="hidden text-sm text-muted-foreground lg:block">
                       {hopsText(n.hops)}
                     </span>
-                    <span className="hidden text-sm text-muted-foreground md:block">
+                    <span className="hidden text-sm text-muted-foreground lg:block">
                       {km == null ? '—' : formatDistance(km, distanceUnit)}
                     </span>
                   </button>

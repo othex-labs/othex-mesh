@@ -9,9 +9,16 @@ import { PageHeader, PageSkeleton, Section, SectionGroup } from '../ui';
 import { useRadios } from '../useRadios';
 import { BackupSection } from '../radio/BackupSection';
 import { ConnectionSection, connectionSummary } from '../radio/ConnectionSection';
-import { radioApi, useRadioPageState, type ConnectionState } from '../radio/radioApi';
+import {
+  radioApi,
+  useRadioPageState,
+  type AutoAddSettings,
+  type ConnectionState,
+} from '../radio/radioApi';
+import { autoAddSummary } from '../radio/radioFacts';
 import {
   AnnounceSection,
+  AutoAddSection,
   DiscoverSection,
   groupSummary,
   IdentitySection,
@@ -28,7 +35,7 @@ import { useRadioForm } from '../radio/useRadioForm';
 
 export { REPEATER_QUICK_COMMANDS } from '../radio/RepeaterTools';
 
-/** Thrown when the user says no; upstream shows it as the form's error line. */
+/** Thrown when the user says no; core shows it as the form's error line. */
 export class NotSentError extends Error {
   constructor() {
     super('Cancelled. Nothing was sent to the radio.');
@@ -79,6 +86,7 @@ export const SECTION_ORDER = [
   'location',
   'telemetry',
   'messaging',
+  'autoadd',
   'backup',
   'connection',
 ] as const;
@@ -93,6 +101,7 @@ export default function RadioPage() {
   const { form, set, adopt } = useRadioForm(s?.config ?? null, s?.appSettings ?? null);
   const [openId, setOpenId] = useState<string | null>(null);
   const [conn, setConn] = useState<{ state: ConnectionState; at: number } | null>(null);
+  const [autoAdd, setAutoAdd] = useState<AutoAddSettings | null>(null);
 
   if (!shell || !s) {
     return <PageSkeleton label="Loading radio controls" header rows={6} className="p-4 md:p-6" />;
@@ -231,6 +240,9 @@ export default function RadioPage() {
           summary={ctx ? groupSummary(ctx, 'messaging') : undefined}
         >
           {ctx ? <MessagingSection ctx={ctx} /> : waiting}
+        </Section>
+        <Section id="autoadd" title="Auto-add contacts" summary={autoAddSummary(autoAdd)}>
+          {ctx ? <AutoAddSection ctx={ctx} onRead={setAutoAdd} /> : waiting}
         </Section>
         <Section
           id="backup"

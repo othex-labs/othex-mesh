@@ -1,5 +1,27 @@
 # Changelog
 
+## [1.1.6] - 2026-12-21
+
+- `help` ends with `help ask for extras` when ask is on.
+- `help ask` lists every ask keyword in two messages; a short room gets a third message rather than losing a keyword.
+- `help wx`, `help look`, `help radio`, `help money` and `help misc`: one message each of ask examples that need no AI call.
+- With ask off, `help wx` is still the weather usage and `help money` the `!bal` usage.
+- `ask bands` (also `band`, `band conditions`, `conditions`, `propagation`) gives the HF band conditions, day and night. `ask band tonight` and `ask band price` still go to the AI.
+- A bare keyword that needs more (`ask flight`, `ask grid`, `ask dbm`, `ask convert` and the rest) answers with a one-line example, no AI call.
+- `ask define life` is a definition; `ask meaning of life` still goes to the AI.
+- The bot answers who made it and whether it is an AI, from the operator name.
+- The help page says `score <US team>`: other teams go to the AI, which can search.
+- Bot replies stay within 155 bytes per radio message so repeaters pass them on.
+- `test` replies say just `ack`; the mention in front already names the sender, which leaves more room for the route.
+- The ask examples page starts with help on the air and lists every `help ask` keyword in the same order, each with an example that answers without the AI (a test keeps it that way).
+- Contacts on radio counts the contacts the radio holds, including ones it adds on its own, and drops one it replaces when full.
+- Radio page: the radio's auto-add settings, including replace the oldest contact when full.
+- The small-screen menu matches the wide sidebar: Sections on top, chats grouped by Favorites, Channels, Contacts, Repeaters, Room Servers and Tools, plus the status, Settings and theme switch the narrow header leaves out.
+- Runs on Windows 10 and 11 with USB (COM ports), Wi-Fi and Bluetooth radios; a [Windows guide](docs/WINDOWS.md) walks through it, and CI tests on Windows too.
+- An [install guide](docs/INSTALL.md) for Ubuntu, Debian, Raspberry Pi OS, Arch, macOS, Windows and Docker, with start at boot, updates and backups. With HTTPS on, the Docker setup script serves on port 8444.
+- Each release publishes a container image, `ghcr.io/othex-labs/othex-mesh` for x86-64 and 64-bit ARM, and a zip with the web pages already built, for installs without Node.js ([install guide](docs/INSTALL.md)).
+- New README front page, issue forms, the full Code of Conduct and a social preview image.
+
 ## [1.1.5] - 2026-12-20
 
 - `help` is one message: the commands, then `!games` and `help <cmd> for more`. `help ask` explains ask and its keywords, `help games` lists the games.

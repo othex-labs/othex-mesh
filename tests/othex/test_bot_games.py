@@ -68,7 +68,7 @@ class Table:
         new = self.sent[before:]
         for c, text_sent in new:
             pre = 0 if c.is_dm else prefix_bytes(self.radio, is_channel=True)
-            assert blen(text_sent) + pre <= 160, text_sent
+            assert blen(text_sent) + pre <= 155, text_sent
         return out, [t.split("bot: ", 1)[1] for _, t in new]
 
     async def one(self, text, sender="Ada", key=ADA, *, private=False) -> str:
@@ -188,7 +188,7 @@ class TestCoins:
         assert await coins(f"key:{ADA}") == 620
         # A DM wallet follows the key, whatever the name.
         assert await t.one("!bal", "Ada (new radio)", ADA, private=True) == "you have 620 coins"
-        # On a channel the wallet is the name's, even when upstream matched
+        # On a channel the wallet is the name's, even when the core app matched
         # the name to Ada's contact key: never her DM wallet.
         assert await t.one("!bal", "Ada", ADA) == "you have 500 coins"
         assert await t.one("!bal", "ADA", None) == "you have 500 coins"  # same name, any case
@@ -773,7 +773,7 @@ class TestHelpAndQuiet:
         t = Table(games_on=False)
         reply = await t.one("help mines")
         assert reply == (
-            "!mines <bet> [1-5] (off) - minefield, 4x4 grid, 1-5 mines (default 3):"
+            "!mines <bet> [1-5] (off) - 4x4 minefield, 1-5 mines (default 3):"
             " !mines <1-16> digs, !mines cash cashes out"
         )
 

@@ -24,7 +24,7 @@ VERSION=""
 GIT_HASH=""
 FULL_GIT_HASH=""
 OUTPUT_PATH=""
-BUNDLE_NAME="Remote-Terminal-for-MeshCore"
+BUNDLE_NAME="othex-mesh"
 SKIP_PREBUILT_BUILD=0
 
 while [ $# -gt 0 ]; do

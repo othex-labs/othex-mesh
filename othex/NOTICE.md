@@ -1,5 +1,7 @@
 # Othex Mesh notices
 
+Made by Othex Corp. Licensed under the MIT license (`LICENSE.md`).
+
 Othex Mesh brings the open-source projects below together into one tool.
 Each keeps its own copyright and license; full license texts are in each
 project's repository. The MIT license for this codebase, with every original
@@ -13,7 +15,7 @@ bundled third-party packages are listed in `LICENSES.md`.
 | meshcore-bot | https://github.com/agessaman/meshcore-bot | MIT | Bot command formats (ping, test, path), rate-limit order, mesh graph |
 | meshcore_py | https://github.com/fdlamotte/meshcore_py | MIT | Python library for companion radios |
 | MESHTop | https://github.com/HamRadioDude/MESHTop | MIT (code); SIL Open Font License (emoji assets) | Network health view; emoji assets |
-| Remote Terminal for MeshCore | https://github.com/jkingsman/Remote-Terminal-for-MeshCore | MIT | Web client and server for companion radios |
+| RemoteTerm for MeshCore, by Jack Kingsman | https://github.com/jkingsman/Remote-Terminal-for-MeshCore | MIT | The web client and server for MeshCore companion radios |
 
 ## Data sources
 

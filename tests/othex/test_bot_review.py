@@ -27,6 +27,7 @@ from app.othex.bot.commands import (
     marked_parts,
     parse_command,
 )
+from app.othex.bot.instant import ASK_HINTS
 from app.othex.bot.llm import LlmClient, LlmResult, _parse, final_answer, system_prompt
 from app.othex.bot.lookup import (
     API_MAX_BYTES,
@@ -49,7 +50,7 @@ from tests.othex.test_bot_lookup import (
     lookups,
     public_dns,
 )
-from tests.othex.test_bot_loops import NO_GAPS, TalkativeLlm, engine
+from tests.othex.test_bot_loops import HELP_ASKS, HINT_ASKS, NO_GAPS, TalkativeLlm, engine
 
 
 @pytest.fixture
@@ -134,7 +135,10 @@ async def _a_replies() -> list[tuple[object, str]]:
     )
     senders = [("Acme Beta", B_KEY), ("Ada", ADA), ("Cy Ödön 🛰", None)]
     for name, _key in senders:
-        await eng.process(chan("help", sender=name))
+        for text in HELP_ASKS:  # help, help ask (two messages), every topic page
+            await eng.process(chan(text, sender=name))
+        for text in HINT_ASKS:  # "ask flight": "flight: add a flight number, ..."
+            await eng.process(chan(text, sender=name))
         await eng.process(chan("ping", sender=name))
         await eng.process(chan("ask", sender=name))
         for text in NASTY:
@@ -147,8 +151,23 @@ async def _a_replies() -> list[tuple[object, str]]:
         await eng.process(chan("ask anything", sender=name))  # busy
     eng.llm = TalkativeLlm("@[Beta] ask: no answer right now")
     await eng.process(dm("ask what", key=ADA, sender="Ada"))
-    await eng.process(dm("help", key=ADA, sender="Ada"))
+    for text in HELP_ASKS + HINT_ASKS:
+        await eng.process(dm(text, key=ADA, sender="Ada"))
     assert len(sent) > 100
+    texts = [t for _, t in sent]
+    # both "help ask" messages and every topic page are in what B hears
+    assert any("| extras: tide sun uv" in t for t in texts)
+    assert any(t.endswith("| help wx, look, radio, money, misc") for t in texts)
+    for page in (
+        "ask tide, sun",
+        "ask launch, iss",
+        "ask los 30 6",
+        "ask crypto",
+        "ask time Tokyo",
+    ):
+        assert any(f"bot: {page}" in t for t in texts), page
+    for hint in ASK_HINTS.values():
+        assert any(t.endswith(f"bot: {hint}") for t in texts), hint
     return sent
 
 
@@ -615,14 +634,14 @@ class TestWikipediaFallback:
         )
         look = lk.session()
         await look.presearch("acme ridge")
-        assert "en.wikipedia.org" in api.hosts()
+        assert any(h == "en.wikipedia.org" for h in api.hosts())
         assert "Acme Ridge is a fictional ridge" in look.sources()
 
     async def test_a_useful_search_does_not(self):
         lk, api, _ = lookups()
         look = lk.session()
         await look.presearch("how long is the acme ridge trail")
-        assert "lite.duckduckgo.com" in api.hosts() and "en.wikipedia.org" not in api.hosts()
+        assert set(api.hosts()) == {"lite.duckduckgo.com"}
 
 
 class _RecordingBackend:

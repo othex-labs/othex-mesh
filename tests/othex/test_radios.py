@@ -1029,7 +1029,7 @@ async def test_read_only_serial_without_the_safe_opener_is_not_opened(profile, m
     with pytest.raises(ConnectionError, match="safe serial opener"):
         sec._build()
     monkeypatch.setattr(settings, "radio_read_only", False)
-    if not readonly.listen_sync_enabled():  # live mode: upstream's opener is fine
+    if not readonly.listen_sync_enabled():  # live mode: the core app's opener is fine
         assert sec._build() is not None
 
 

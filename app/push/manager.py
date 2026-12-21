@@ -100,10 +100,10 @@ class PushManager:
             logger.debug("Push dispatch: failed to load push_conversations", exc_info=True)
             return
 
-        upstream_wanted = state_key in push_conversations
+        core_wanted = state_key in push_conversations
         # Othex: DMs, mentions and channels alert by each device's own rules too
         kind = await othex_alerts.kind_of(data)
-        if not upstream_wanted and kind is None:
+        if not core_wanted and kind is None:
             return
 
         # Skip muted channels
@@ -122,9 +122,7 @@ class PushManager:
             return
 
         # Othex: only the devices whose rules want this message
-        subs = await othex_alerts.select_targets(
-            data, subs, upstream_wanted=upstream_wanted, kind=kind
-        )
+        subs = await othex_alerts.select_targets(data, subs, core_wanted=core_wanted, kind=kind)
         if not subs:
             return
 

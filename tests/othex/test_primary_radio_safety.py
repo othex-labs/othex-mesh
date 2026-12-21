@@ -212,7 +212,7 @@ async def test_radio_operation_does_not_restart_held_auto_fetch(monkeypatch):
         pass
     assert GET_MSG not in cx.codes()
 
-    rm.othex_queue_halted = None  # upstream behaviour otherwise
+    rm.othex_queue_halted = None  # core behaviour otherwise
     async with rm.radio_operation("normal", suspend_auto_fetch=True):
         pass
     assert GET_MSG in cx.codes()
@@ -266,7 +266,7 @@ async def test_unresolved_channel_slot_is_not_stored(protected, global_queue):
     assert stored is False
 
 
-async def test_writable_drain_keeps_upstream_behaviour(writable, global_queue, monkeypatch):
+async def test_writable_drain_keeps_core_behaviour(writable, global_queue, monkeypatch):
     monkeypatch.setattr(radio_sync.asyncio, "sleep", AsyncMock())
     mc = _queue_mc(3)
     store = AsyncMock(side_effect=[True, False, True])
@@ -478,7 +478,7 @@ async def test_protected_send_finds_a_moved_channel_by_reading(protected):
 
 async def test_protected_send_refuses_channel_not_on_radio(protected):
     mc, rm = _send_mc(KEY_B), _send_rm()
-    rm.note_channel_slot_loaded(KEY_B, 0)  # slot 0 full: upstream would evict it
+    rm.note_channel_slot_loaded(KEY_B, 0)  # slot 0 full: the core app would evict it
     with pytest.raises(HTTPException) as exc:
         await _send(mc, rm, _channel())
     assert exc.value.status_code == 422 and "not on the radio" in exc.value.detail

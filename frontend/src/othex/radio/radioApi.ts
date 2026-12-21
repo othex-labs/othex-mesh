@@ -112,6 +112,45 @@ export interface AdvertRequest {
   lon: number | null;
 }
 
+/** Which kinds of new node the radio adds (used when it does not add every type). */
+export interface AutoAddTypes {
+  chat: boolean;
+  repeater: boolean;
+  room: boolean;
+  sensor: boolean;
+}
+
+/** The radio's auto-add settings as read from it (GET /radio/autoadd). */
+export interface AutoAddSettings {
+  /** The raw auto-add byte; the save keeps every bit it does not change. */
+  config: number;
+  overwrite_oldest: boolean;
+  types: AutoAddTypes;
+  /** 0 any distance, 1 direct only, N up to N-1 hops; null when the radio does not say. */
+  max_hops: number | null;
+  /** The radio's manual-add setting off; null when the radio does not say. */
+  adds_every_type: boolean | null;
+  device: string | null;
+  /** Unix seconds. */
+  read_at: number;
+  protect_radio: boolean;
+  read_only: boolean;
+  /** Writes on and not protected: the server turns "overwrite oldest" on when it loads contacts. */
+  server_sets_overwrite: boolean;
+  /** Only on a save answer. */
+  status?: 'ok' | 'unchanged';
+}
+
+/** Only the fields that change; the server refuses if the radio no longer holds `seen`. */
+export interface AutoAddSave {
+  device: string;
+  seen: Pick<AutoAddSettings, 'config' | 'max_hops' | 'adds_every_type'>;
+  overwrite_oldest?: boolean;
+  types?: Partial<AutoAddTypes>;
+  max_hops?: number;
+  adds_every_type?: boolean;
+}
+
 export const radioApi = {
   summary: (refresh = false, signal?: AbortSignal) =>
     call<RadioSummary>(`/radio/summary${refresh ? '?refresh=true' : ''}`, signal),
@@ -147,6 +186,14 @@ export const radioApi = {
   /** Sends the advert the operator confirmed. */
   advertise: (req: AdvertRequest) =>
     call<{ status: string }>('/radio/advertise', undefined, {
+      method: 'POST',
+      body: JSON.stringify({ confirm: true, ...req }),
+    }),
+  /** What the radio does with nodes it hears for the first time (reads only). */
+  autoadd: (signal?: AbortSignal) => call<AutoAddSettings>('/radio/autoadd', signal),
+  /** Writes the auto-add settings the operator confirmed, then reads them back. */
+  saveAutoadd: (req: AutoAddSave) =>
+    call<AutoAddSettings>('/radio/autoadd', undefined, {
       method: 'POST',
       body: JSON.stringify({ confirm: true, ...req }),
     }),

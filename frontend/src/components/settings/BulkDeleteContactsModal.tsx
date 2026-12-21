@@ -335,13 +335,13 @@ export function BulkDeleteContactsModal({
               {selectedKeys.size} selected
             </div>
 
-            <div className="flex-1 overflow-y-auto min-h-0 border border-border rounded-md">
+            <div className="flex-1 overflow-auto min-h-0 border border-border rounded-md">
               {filteredContacts.length === 0 ? (
                 <div className="p-4 text-center text-sm text-muted-foreground">
                   No contacts match the selected filters.
                 </div>
               ) : (
-                <table className="w-full text-sm">
+                <table className="w-full min-w-[34rem] text-sm">
                   <thead className="sticky top-0 bg-muted/90 backdrop-blur-sm">
                     <tr className="text-left text-xs text-muted-foreground">
                       <th className="px-3 py-1.5 w-8" />
@@ -358,7 +358,6 @@ export function BulkDeleteContactsModal({
                         sortField={sortField}
                         sortDir={sortDir}
                         onSort={handleSort}
-                        className="hidden sm:table-cell"
                       />
                       <SortableHeader
                         label="Key"
@@ -373,7 +372,6 @@ export function BulkDeleteContactsModal({
                         sortField={sortField}
                         sortDir={sortDir}
                         onSort={handleSort}
-                        className="hidden sm:table-cell"
                       />
                       <SortableHeader
                         label="Last heard"
@@ -381,7 +379,6 @@ export function BulkDeleteContactsModal({
                         sortField={sortField}
                         sortDir={sortDir}
                         onSort={handleSort}
-                        className="hidden sm:table-cell"
                       />
                     </tr>
                   </thead>
@@ -409,16 +406,16 @@ export function BulkDeleteContactsModal({
                         <td className="px-3 py-1.5 truncate max-w-[10rem]">
                           {getContactDisplayName(c.name, c.public_key, c.last_advert)}
                         </td>
-                        <td className="px-3 py-1.5 hidden sm:table-cell text-xs text-muted-foreground">
+                        <td className="px-3 py-1.5 text-xs text-muted-foreground">
                           {CONTACT_TYPE_LABELS[c.type] ?? 'Unknown'}
                         </td>
                         <td className="px-3 py-1.5 font-mono text-xs text-muted-foreground truncate max-w-[8rem]">
                           {c.public_key.slice(0, 12)}
                         </td>
-                        <td className="px-3 py-1.5 hidden sm:table-cell text-xs text-muted-foreground">
+                        <td className="px-3 py-1.5 text-xs text-muted-foreground">
                           {c.first_seen ? formatDate(c.first_seen) : '—'}
                         </td>
-                        <td className="px-3 py-1.5 hidden sm:table-cell text-xs text-muted-foreground">
+                        <td className="px-3 py-1.5 text-xs text-muted-foreground">
                           {c.last_seen ? formatDate(c.last_seen) : '—'}
                         </td>
                       </tr>
@@ -446,15 +443,15 @@ export function BulkDeleteContactsModal({
 
         {step === 'confirm' && (
           <>
-            <div className="flex-1 overflow-y-auto min-h-0 border border-border rounded-md">
-              <table className="w-full text-sm">
+            <div className="flex-1 overflow-auto min-h-0 border border-border rounded-md">
+              <table className="w-full min-w-[34rem] text-sm">
                 <thead className="sticky top-0 bg-muted/90 backdrop-blur-sm">
                   <tr className="text-left text-xs text-muted-foreground">
                     <th className="px-3 py-1.5">Name</th>
                     <th className="px-3 py-1.5">Type</th>
                     <th className="px-3 py-1.5">Key</th>
-                    <th className="px-3 py-1.5 hidden sm:table-cell">Created</th>
-                    <th className="px-3 py-1.5 hidden sm:table-cell">Last heard</th>
+                    <th className="px-3 py-1.5">Created</th>
+                    <th className="px-3 py-1.5">Last heard</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -469,10 +466,10 @@ export function BulkDeleteContactsModal({
                       <td className="px-3 py-1.5 font-mono text-xs text-muted-foreground truncate max-w-[8rem]">
                         {c.public_key.slice(0, 12)}
                       </td>
-                      <td className="px-3 py-1.5 hidden sm:table-cell text-xs text-muted-foreground">
+                      <td className="px-3 py-1.5 text-xs text-muted-foreground">
                         {c.first_seen ? formatDate(c.first_seen) : '—'}
                       </td>
-                      <td className="px-3 py-1.5 hidden sm:table-cell text-xs text-muted-foreground">
+                      <td className="px-3 py-1.5 text-xs text-muted-foreground">
                         {c.last_seen ? formatDate(c.last_seen) : '—'}
                       </td>
                     </tr>

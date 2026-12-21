@@ -19,6 +19,8 @@ describe('CreditsPage', () => {
       expect(container.querySelector(`a[href="https://github.com/${source}"]`)).not.toBeNull();
     }
     expect(container).toHaveTextContent('SIL Open Font License (OFL)');
+    expect(container).toHaveTextContent('RemoteTerm for MeshCore');
+    expect(container).toHaveTextContent('By Jack Kingsman.');
     expect(screen.getAllByText(/License: MIT/)).toHaveLength(6);
     expect(screen.getByRole('link', { name: 'Florida mesh analyzer' })).toHaveAttribute(
       'href',

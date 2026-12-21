@@ -1,6 +1,6 @@
 # Othex Mesh setup notes
 
-The [README](../README.md) has the quick start and [OTHEX.md](OTHEX.md) the full guide. These are the extra details: finding the radio, every standard environment variable, and Windows.
+The [install guide](INSTALL.md) has step-by-step setup for each system, the [README](../README.md#quick-start) the quick start and [OTHEX.md](OTHEX.md) the full guide. This page is the reference: finding the radio and every environment variable. Windows has [its own guide](WINDOWS.md).
 
 ## Finding your radio
 
@@ -20,15 +20,10 @@ ls /dev/ttyUSB* /dev/ttyACM*
 #######
 ls /dev/cu.usbserial-* /dev/cu.usbmodem*
 
-###########
-# Windows
-###########
-# In PowerShell:
-Get-CimInstance Win32_SerialPort | Select-Object DeviceID, Caption
-
 ######
 # WSL2
 ######
+# Windows (COM ports): see docs/WINDOWS.md
 # Run this in an elevated PowerShell (not WSL) window
 winget install usbipd
 # restart console
@@ -78,30 +73,28 @@ MESHCORE_BLE_ADDRESS=AA:BB:CC:DD:EE:FF MESHCORE_BLE_PIN=123456 uv run uvicorn ap
 
 Before you open it to other computers with `--host 0.0.0.0`, set a login (`MESHCORE_OTHEX_PASSWORD_FILE`, see the [README](../README.md#quick-start), or Basic Auth) and use HTTPS. Anyone who can reach an open server can change its settings, bots included. `MESHCORE_DISABLE_BOTS=true` turns the bot system off completely.
 
-On Windows (PowerShell), set environment variables as a separate statement:
-
-```powershell
-$env:MESHCORE_SERIAL_PORT="COM8" # or your COM port
-$env:MESHCORE_OTHEX_PROTECT_RADIO="true"
-uv run uvicorn app.main:app --host 127.0.0.1 --port 8000
-```
-
-> [!WARNING]
-> **Windows + MQTT fanout:** Python's default Windows event loop (ProactorEventLoop) is not compatible with the MQTT libraries used by Othex Mesh. If you configure any MQTT integration, add `--loop none` to your uvicorn command:
->
-> ```powershell
-> uv run uvicorn app.main:app --host 127.0.0.1 --port 8000 --loop none
-> ```
->
-> If you forget, the app will start normally but MQTT connections will fail and you'll see a toast in the UI with this same guidance.
+On Windows, the [Windows guide](WINDOWS.md) shows how to set these in PowerShell, and why MQTT needs `--loop asyncio:SelectorEventLoop` there.
 
 If you enable Basic Auth, protect the app with HTTPS. HTTP Basic credentials are not safe on plain HTTP. Also note that the app's permissive CORS policy is a deliberate trusted-network tradeoff, so cross-origin browser JavaScript is not a reliable way to use that Basic Auth gate.
 
-The Othex settings (`MESHCORE_RADIO_READ_ONLY`, `MESHCORE_OTHEX_PROTECT_RADIO`, `MESHCORE_OTHEX_PASSWORD_FILE`, the bot's key file and the rest) are in [OTHEX.md](OTHEX.md).
+### Othex settings
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `MESHCORE_RADIO_READ_ONLY` | false | Listen only: never transmit and never change the radio. Start with `true`. |
+| `MESHCORE_OTHEX_PROTECT_RADIO` | false | Protected mode once sending is on: the radio's own contacts, channel slots, clock and flood scope are left alone. The quick start and the examples turn it on. |
+| `MESHCORE_OTHEX_PASSWORD_FILE` | | Path of the password hash file. Setting it turns on password login; set the password with `.venv/bin/python -m app.othex.auth set-password`. |
+| `MESHCORE_OTHEX_CA_CERT_PATH` | | Your private CA certificate, offered for download at `/othex/ca.crt` ([TLS](OTHEX.md#tls-and-the-ca-download)). |
+| `MESHCORE_OTHEX_BOT_KEY_FILE` | | File holding the AI key for the bot's `ask` (mode 600, outside the checkout). No key ships. |
+| `MESHCORE_OTHEX_BOT_LLM_URL` | OpenCode Go | Base URL of any OpenAI-compatible chat completions endpoint for `ask`. The model is picked on the Bot page. |
+| `MESHCORE_OTHEX_MESHPIC_STATE` | `~/.config/othex-mesh/meshpic-session.json` | Where the meshpic.org image session is kept (mode 600). |
+| `MESHCORE_SKIP_POST_CONNECT_SYNC` | false | Skip every read after connecting (contacts, channels, the message queue), so the queue stays on the radio. |
+
+The rest of the advanced settings (message poll fallback, channel slot reconfigure, autoevict, private key export) are in [README_ADVANCED.md](../README_ADVANCED.md). How each Othex setting behaves is in [OTHEX.md](OTHEX.md).
 
 ## Running it as a service
 
-[OTHEX.md](OTHEX.md#deploy) has an env file and a systemd user unit. Run a single uvicorn worker, over HTTPS, on a private network.
+The [install guide](INSTALL.md) has a systemd user service for Linux, a launchd agent for macOS and Docker; the [Windows guide](WINDOWS.md#7-start-it-with-windows) has Task Scheduler. [OTHEX.md](OTHEX.md#deploy) has an HTTPS example. Run a single uvicorn worker, over HTTPS, on a private network.
 
 ## More
 

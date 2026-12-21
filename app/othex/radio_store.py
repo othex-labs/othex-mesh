@@ -2,11 +2,11 @@
 
 One database is one profile. The profile owns the shared chat archive; every
 radio is a *source* attached to it. These tables are Othex-only and are created
-with ``CREATE TABLE IF NOT EXISTS`` after upstream's migrations have run.
+with ``CREATE TABLE IF NOT EXISTS`` after the core app's migrations have run.
 
-Why not an upstream-numbered migration: upstream versions its schema with
+Why not a core-numbered migration: the core app versions its schema with
 ``PRAGMA user_version`` and sequential files (``_001`` .. ``_063``). An Othex
-``_064`` would collide with the next upstream migration on every merge, and
+``_064`` would collide with the next core migration on every merge, and
 with other Othex builders. Idempotent, additive tables need no version number.
 """
 
@@ -251,7 +251,7 @@ async def get_radio(radio_id: int) -> dict | None:
 
 
 async def ensure_primary(transport: str, address: str | None, port: int | None) -> int:
-    """Create or refresh the row that mirrors upstream's own (primary) radio."""
+    """Create or refresh the row that mirrors the core app's own (primary) radio."""
     async with db.tx() as conn:
         async with conn.execute("SELECT id FROM othex_radios WHERE is_primary = 1") as cur:
             row = await cur.fetchone()
@@ -404,7 +404,7 @@ async def sent_radio(message_id: int) -> int | None:
 async def find_incoming_dm(
     conversation_key: str, text: str, sender_timestamp: int | None, sender_key: str | None
 ) -> int | None:
-    """Id of the stored incoming DM, matched like upstream's PRIV dedup (incl. sender)."""
+    """Id of the stored incoming DM, matched like the core app's PRIV dedup (incl. sender)."""
     async with db.readonly() as conn:
         async with conn.execute(
             "SELECT id FROM messages WHERE type = 'PRIV' AND outgoing = 0 "
@@ -522,7 +522,7 @@ async def contact_freshness(public_key: str, primary_id: int | None) -> dict[int
     """Newest sign of a working path to ``public_key``, per radio (unix time).
 
     Counts a learned route on that radio, a DM from the contact delivered to
-    that radio, and (for the primary) upstream's own learned direct route.
+    that radio, and (for the primary) the core app's own learned direct route.
     """
     key = public_key.lower()
     fresh: dict[int, int] = {}

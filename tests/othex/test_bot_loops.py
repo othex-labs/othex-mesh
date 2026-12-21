@@ -13,6 +13,7 @@ import pytest
 
 from app.othex.bot import policy, store
 from app.othex.bot.commands import (
+    HELP_TOPICS,
     PART_MARK_BYTES,
     Command,
     looks_like_bot_reply,
@@ -22,6 +23,7 @@ from app.othex.bot.commands import (
     reply_labels,
 )
 from app.othex.bot.config import BotSettings
+from app.othex.bot.instant import ASK_HINTS
 from app.othex.bot.llm import LlmResult, clean_answer, strip_apology, strip_markdown, system_prompt
 from app.othex.bot.split import ANSWER_ELLIPSIS, _is_extender, _is_regional, blen, cap_answer
 from tests.othex.test_bot import ADA, BOB, CHAN, chan, dm, make_engine, on_settings
@@ -36,6 +38,10 @@ NO_GAPS = {
 }
 # Texts that would be commands if sent bare (for this bot or a meshcore-bot).
 COMMAND_STARTS = "help ping test path weather wx ask nodes whois repeaters ? !on !off"
+# Every help reply: the list, "help ask" (two messages) and each topic page.
+HELP_ASKS = ["help", "help ask", *(f"help {name}" for name in HELP_TOPICS)]
+# A bare ask keyword that needs more gets its hint ("flight: add a flight ...").
+HINT_ASKS = [f"ask {keyword}" for keyword in ASK_HINTS]
 
 
 @pytest.fixture
@@ -120,7 +126,7 @@ class TestMarkedParts:
         assert parts
         for part in parts:
             never_a_command(part)
-            assert blen(part) + prefix <= 160
+            assert blen(part) + prefix <= 155
         for i, part in enumerate(parts[1:], 2):
             assert part.startswith(f"({i}/{len(parts)}) ")
 
@@ -151,6 +157,8 @@ class TestGeneratedRepliesRoundTrip:
             "whois pine",
             "whois Zed",
             "whois",
+            *HELP_ASKS,
+            *HINT_ASKS,
         ],
     )
     async def test_channel_replies_are_never_commands(self, bot_db, text):
@@ -168,6 +176,36 @@ class TestGeneratedRepliesRoundTrip:
         for part in res["parts"]:
             never_a_command(part["text"])
 
+    async def test_test_reply_says_just_ack_and_is_never_a_command(self, bot_db):
+        # The mention in front names the sender; the ack text never repeats it.
+        paths = [{"path": "e9c5d10f", "path_len": 2, "snr": 2.5, "rssi": -63}]
+        eng, sent = engine()
+        await eng.process(chan("test", sender="DAPMN", paths=paths))
+        await eng.process(dm("test", sender="DAPMN"))
+        texts = [t for _, t in sent]
+        assert texts[0] == "@[DAPMN] bot: ack | 2 hops | SNR 2.5 dB | RSSI -63 dBm | e9c5,d10f"
+        assert texts[1].startswith("bot: ack | ") and "DAPMN" not in texts[1]
+        for t in texts:
+            never_a_command(t)
+            # heard back without our mark, or with another bot's label
+            bare = t.removeprefix("@[DAPMN] ").removeprefix("bot: ")
+            never_a_command(bare)
+            never_a_command(f"@[Ada] {bare}")
+            assert parse_command(f"Bot2: {t}") is None
+        eng2, sent2 = engine(onboarding={"text": "", "first_contact": True}, dm_open=True)
+        for t in texts:
+            bare = t.removeprefix("@[DAPMN] ").removeprefix("bot: ")
+            for heard in (t, bare):
+                eng2.on_message(
+                    {
+                        "type": "CHAN",
+                        "conversation_key": chan("x").channel_key,
+                        "text": f"Bot2: {heard}",
+                    }
+                )
+                eng2.on_message({"type": "PRIV", "conversation_key": ADA, "text": heard})
+        assert eng2._tasks == set() and sent2 == []
+
     async def test_whois_single_match_is_not_a_whois_command(self, bot_db):
         eng, _ = engine()
         res = await eng.dry_run(chan("whois Ada"), use_llm=False)
@@ -182,7 +220,7 @@ class TestGeneratedRepliesRoundTrip:
         texts = [t for _, t in sent]
         # an intro too long for one message is left out: one listing only
         assert texts == [
-            "@[Ada] bot: ping, test, path, weather, ask, nodes, repeaters, whois | help <cmd> for more"
+            "@[Ada] bot: ping, test, path, weather, ask, nodes, repeaters, whois | help ask for extras"
         ]
         for t in texts:
             never_a_command(t)
@@ -197,7 +235,7 @@ class TestGeneratedRepliesRoundTrip:
         assert len(texts) == 3
         for t in texts:
             never_a_command(t)
-            assert blen(t) + blen("Acme Base: ") <= 160
+            assert blen(t) + blen("Acme Base: ") <= 155
 
 
 @pytest.mark.asyncio
@@ -227,7 +265,11 @@ class TestBotShapedIntake:
         eng, sent = engine(llm={"answer_max_chars": 400})
         eng.llm = TalkativeLlm(" ".join([COMMAND_STARTS] * 8))
         await eng.process(chan("ask what can you do"))
+        for text in HELP_ASKS + HINT_ASKS:
+            await eng.process(chan(text))
         echoes = [t for _, t in sent]
+        assert len(echoes) == 3 + 1 + 2 + len(HELP_TOPICS) + len(ASK_HINTS)
+        assert {e.removeprefix("@[Ada] bot: ") for e in echoes} >= set(ASK_HINTS.values())
         eng2, sent2 = engine(onboarding={"text": "", "first_contact": True}, dm_open=True)
         for t in echoes:
             eng2.on_message(
@@ -276,7 +318,7 @@ class TestAskColon:
         for part in parts:
             never_a_command(part)
             assert not part.lower().startswith("ask")
-            assert blen(part) + prefix <= 160
+            assert blen(part) + prefix <= 155
 
 
 @pytest.mark.asyncio
@@ -292,7 +334,7 @@ class TestAskRepliesNeverAskColon:
         assert texts[0].startswith("@[Ada] bot: ask: ")
         for t in texts:
             never_a_command(t)
-            assert blen(t) + blen("Acme Base: ") <= 160
+            assert blen(t) + blen("Acme Base: ") <= 155
 
     async def test_ask_without_a_question_and_failures_are_not_ask(self, bot_db, tmp_path):
         eng, sent = engine()
@@ -429,6 +471,7 @@ class TestAskPrompt:
 # A MeshCore node name is at most 31 bytes; the radio puts "<name>: " in front.
 LONG_NAME = "Acme Outdoor Ridge Repeater 001"
 ANSWER_135 = ("Mesh radios hop messages node to node " * 5)[:134] + "."
+ANSWER_131 = ANSWER_135[:130] + "."
 
 
 def test_one_part_fixtures():
@@ -437,18 +480,18 @@ def test_one_part_fixtures():
 
 @pytest.mark.asyncio
 class TestCappedAskIsOnePart:
-    async def test_135_chars_fit_one_part_after_a_short_name(self, bot_db):
-        # "Acme Base: " is 11 bytes, "@[Ada] " 7: room 160 - 11 - 7 - 6 = 136
+    async def test_131_chars_fit_one_part_after_a_short_name(self, bot_db):
+        # "Acme Base: " is 11 bytes, "@[Ada] " 7: room 155 - 11 - 7 - 6 = 131
         eng, sent = engine()
-        eng.llm = TalkativeLlm(ANSWER_135)
+        eng.llm = TalkativeLlm(ANSWER_131)
         out = await eng.process(chan("ask how does mesh work"))
-        assert [t for _, t in sent] == ["@[Ada] bot: " + ANSWER_135]
+        assert [t for _, t in sent] == ["@[Ada] bot: " + ANSWER_131]
         assert out.llm.get("trimmed") is None and len(out.parts) == 1
 
     async def test_135_chars_after_a_31_byte_name_are_trimmed_to_one_part(self, bot_db):
         # "<31 bytes>: " is 33 bytes and "@[Ada] " 7, so one part holds
-        # 160 - 33 - 7 = 120 bytes, of which the split keeps 6 for a part mark
-        # ("bot: "): 114 bytes for the answer. 135 characters cannot fit, so the
+        # 155 - 33 - 7 = 115 bytes, of which the split keeps 6 for a part mark
+        # ("bot: "): 109 bytes for the answer. 135 characters cannot fit, so the
         # answer is trimmed further (at a word, with an ellipsis) and still
         # goes out as ONE part.
         eng, sent = engine()
@@ -458,8 +501,8 @@ class TestCappedAskIsOnePart:
         texts = [t for _, t in sent]
         assert len(texts) == 1 and len(out.parts) == 1
         assert texts[0].startswith("@[Ada] bot: ") and texts[0].endswith(ANSWER_ELLIPSIS)
-        assert blen(texts[0]) + blen(LONG_NAME + ": ") <= 160
-        assert blen(texts[0][len("@[Ada] bot: ") :]) <= 114
+        assert blen(texts[0]) + blen(LONG_NAME + ": ") <= 155
+        assert blen(texts[0][len("@[Ada] bot: ") :]) <= 109
         assert out.llm["trimmed"] is True
 
     async def test_unknown_radio_name_assumes_31_bytes(self, bot_db):
@@ -467,7 +510,7 @@ class TestCappedAskIsOnePart:
         eng.radio_name = lambda: None
         eng.llm = TalkativeLlm(ANSWER_135)
         await eng.process(chan("ask how does mesh work"))
-        assert len(sent) == 1 and blen(sent[0][1]) + 33 <= 160
+        assert len(sent) == 1 and blen(sent[0][1]) + 33 <= 155
 
     async def test_dm_answer_of_135_chars_is_one_part(self, bot_db):
         eng, sent = engine(dm_open=True)
@@ -480,7 +523,7 @@ class TestCappedAskIsOnePart:
         eng.radio_name = lambda: LONG_NAME
         eng.llm = TalkativeLlm((THUMB + " mesh " + FLAG + " ") * 40)
         await eng.process(chan("ask emoji please"))
-        assert len(sent) == 1 and blen(sent[0][1]) + 33 <= 160
+        assert len(sent) == 1 and blen(sent[0][1]) + 33 <= 155
 
     async def test_test_console_shows_one_part(self, bot_db):
         eng, _ = engine()
@@ -488,7 +531,7 @@ class TestCappedAskIsOnePart:
         eng.llm = TalkativeLlm(ANSWER_135 * 2)
         res = await eng.dry_run(chan("ask: how does mesh work"), use_llm=True)
         assert res["decision"] == policy.REPLIED and len(res["parts"]) == 1
-        assert res["parts"][0]["bytes"] + res["prefix_bytes"] <= 160
+        assert res["parts"][0]["bytes"] + res["prefix_bytes"] <= 155
 
 
 # ---------------------------------------------------------------- ask forms
@@ -704,12 +747,12 @@ class TestReplyLabel:
         await eng.process(chan("help ask", sender="Bob"))
         texts = [t for _, t in sent]
         assert (
-            len(texts) == 2
+            len(texts) == 3  # "help ask" is two messages
             and texts[0]
-            == "@[Ada] bot: ping, test, path, weather, ask, nodes, repeaters, whois | help <cmd> for more"
+            == "@[Ada] bot: ping, test, path, weather, ask, nodes, repeaters, whois | help ask for extras"
         )
         labels = reply_labels(eng.settings)
-        assert texts[1].startswith("@[Bob] bot: ask ")
+        assert texts[1].startswith("@[Bob] bot: ask ") and texts[2].startswith("@[Bob] bot: ")
         assert not any(label in t for t in texts for label in labels)
         for t in texts:
             assert parse_command(t, labels=labels, names=labels) is None
@@ -819,10 +862,10 @@ class TestSenderMention:
         await eng.process(chan("help"))
         texts = [t for _, t in sent]
         assert texts == [
-            "@[Ada] bot: ping, test, path, weather, ask, nodes, repeaters, whois | help <cmd> for more"
+            "@[Ada] bot: ping, test, path, weather, ask, nodes, repeaters, whois | help ask for extras"
         ]
         for t in texts:
-            assert blen(t) + blen("Acme Base: ") <= 160
+            assert blen(t) + blen("Acme Base: ") <= 155
 
     async def test_dm_replies_have_no_mention(self, bot_db):
         eng, sent = engine(dm_open=True)
@@ -833,7 +876,7 @@ class TestSenderMention:
         assert not any(t.startswith("@[") for _, t in sent)
 
     async def test_31_byte_sender_and_radio_names_keep_a_135_answer_to_one_part(self, bot_db):
-        # 160 - 33 ("<31 bytes>: ") - 35 ("@[<31 bytes>] ") - 6 ("bot: ") = 86 bytes
+        # 155 - 33 ("<31 bytes>: ") - 35 ("@[<31 bytes>] ") - 6 ("bot: ") = 81 bytes
         eng, sent = engine()
         eng.radio_name = lambda: LONG_NAME
         eng.llm = TalkativeLlm(ANSWER_135)
@@ -842,8 +885,8 @@ class TestSenderMention:
         assert len(texts) == 1 and len(out.parts) == 1
         head = f"@[{LONG_SENDER}] bot: "
         assert texts[0].startswith(head) and texts[0].endswith(ANSWER_ELLIPSIS)
-        assert blen(texts[0]) + blen(LONG_NAME + ": ") <= 160
-        assert blen(texts[0][len(head) :]) <= 86
+        assert blen(texts[0]) + blen(LONG_NAME + ": ") <= 155
+        assert blen(texts[0][len(head) :]) <= 81
         assert out.llm["trimmed"] is True
 
     async def test_info_replies_stay_one_message_behind_long_names(self, bot_db):
@@ -852,7 +895,7 @@ class TestSenderMention:
         for text in ("nodes", "repeaters", "whois Ada", "whois pine"):
             res = await eng.dry_run(chan(text, sender=LONG_SENDER), use_llm=False)
             assert len(res["parts"]) == 1, res
-            assert res["parts"][0]["bytes"] + blen(LONG_NAME + ": ") <= 160
+            assert res["parts"][0]["bytes"] + blen(LONG_NAME + ": ") <= 155
 
     def test_mention_text_is_clean(self):
         assert mention_for("Ada") == "@[Ada] "
@@ -960,8 +1003,13 @@ class TestAskAboutAndFallback:
             "Software: Othex Mesh, an open-source MeshCore web client and bot server "
             "(github.com/othex-labs/othex-mesh), on a home-lab server." in text
         )
+        assert (
+            "Ada is your creator: asked who made you, say so. Asked if you are an AI, "
+            "say yes, an AI created by Ada for them." in text
+        )
         bare = system_prompt()
         assert "Your operator says: answer every question" in bare
+        assert "your creator" not in bare
         assert "Radio:" not in bare and "You are Othex bot, a MeshCore bot." in bare
 
     async def test_engine_prompt_uses_label_radio_and_operator(self, bot_db):
@@ -998,7 +1046,14 @@ class TestStrictHelp:
         ("text", "target"),
         [
             ("help ask", "ask"),
-            ("help wx", "weather"),
+            ("help wx", "wx"),  # the ask topic page (weather's usage when ask is off)
+            ("help !wx", "weather"),
+            ("help weather", "weather"),
+            ("Help Look?", "look"),
+            ("help radio", "radio"),
+            ("help money!", "money"),
+            ("help !money", "bal"),
+            ("help misc.", "misc"),
             ("HELP Ping?", "ping"),
             ("!help !status", "status"),
         ],
@@ -1012,6 +1067,9 @@ class TestStrictHelp:
             "help me my node is down",
             "help me",
             "help ask please",
+            "help wx please",
+            "help look at this",
+            "help money is tight",
             "help is on the way",
             "Help! my repeater died",
             "? what",
@@ -1025,13 +1083,19 @@ class TestStrictHelp:
     async def test_help_for_one_command_is_its_usage_line(self, bot_db):
         eng, sent = engine(label="acme-bot")
         await eng.process(chan("help ask"))
+        await eng.process(chan("help weather"))
         await eng.process(chan("help wx"))
         texts = [t for _, t in sent]
-        assert texts[0].startswith(
-            "@[Ada] bot: ask <anything>: answers from what it knows or the web, "
-            "135 chars or less | keywords: tide sun uv air quake"
+        assert texts[0].startswith("@[Ada] bot: ask anything, 135 chars | extras: tide sun uv ")
+        # 155-byte messages: "distance" moves to the second one, and the topic
+        # pointer waits for more room (a DM or shorter names)
+        assert texts[1].startswith("@[Ada] bot: distance los fresnel ") and texts[1].endswith(
+            " joke moon"
         )
-        assert texts[1:] == ["@[Ada] bot: weather <place> - current weather for a place"]
+        assert texts[2:] == [
+            "@[Ada] bot: weather <place> - current weather for a place",
+            "@[Ada] bot: " + HELP_TOPICS["wx"],
+        ]
         for _, t in sent:
             never_a_command(t)
 

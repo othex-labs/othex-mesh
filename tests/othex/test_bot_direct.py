@@ -395,3 +395,59 @@ def test_eight_ball():
 )
 def test_not_dates_or_jokes(question):
     assert local_answer(question, NOW) is None
+
+
+# ---------------------------------------------------------------- about
+@pytest.mark.parametrize(
+    ("question", "answer"),
+    [
+        ("who is your creator", "⚡️Zany is my creator."),
+        ("Who is your creator?", "⚡️Zany is my creator."),
+        ("who made you", "⚡️Zany is my creator."),
+        ("who created you?", "⚡️Zany is my creator."),
+        ("who built this bot", "⚡️Zany is my creator."),
+        ("whos your owner", "⚡️Zany is my creator."),
+        ("what's your creator", "⚡️Zany is my creator."),
+        ("are you an ai", "Yes, I'm an AI, created by ⚡️Zany for you."),
+        ("Are you AI?", "Yes, I'm an AI, created by ⚡️Zany for you."),
+        ("r u a bot", "Yes, I'm an AI, created by ⚡️Zany for you."),
+        ("is this a robot", "Yes, I'm an AI, created by ⚡️Zany for you."),
+        ("are you human", "No, I'm an AI, created by ⚡️Zany for you."),
+        ("are you a real person?", "No, I'm an AI, created by ⚡️Zany for you."),
+    ],
+)
+def test_about_answers(question, answer):
+    from app.othex.bot.instant import about_answer
+
+    assert direct_kind(question) == "about"
+    assert about_answer(question, "⚡️Zany") == answer
+
+
+@pytest.mark.parametrize(
+    "question",
+    [
+        "who made the first radio",
+        "who is the creator of linux",
+        "are you open tomorrow",
+        "is ai safe",
+    ],
+)
+def test_about_leaves_other_questions_alone(question):
+    assert direct_kind(question) != "about"
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("bot_db")
+async def test_about_skips_the_llm_and_uses_the_operator_name():
+    s = on_settings(
+        commands={"ask": True},
+        limits={**NO_GAPS, "llm_user_daily": 0, "llm_global_daily": 0},
+        llm={"operator_name": "⚡️Zany"},
+    )
+    eng, _, sent = make_engine(s)
+    eng.llm = NoLlm()
+    out = await eng.process(chan("ask who is your creator"))
+    assert out.decision == policy.REPLIED and sent[-1][1] == "@[Ada] bot: ⚡️Zany is my creator."
+    out = await eng.process(chan("ask are you an AI?"))
+    assert sent[-1][1] == "@[Ada] bot: Yes, I'm an AI, created by ⚡️Zany for you."
+    assert NoLlm.calls == 0

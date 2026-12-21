@@ -1,3 +1,4 @@
+// Othex: kept name: browsers already store this under it (CONTRIBUTING.md, "Names that stay").
 const LOCAL_LABEL_KEY = 'remoteterm-local-label';
 
 export interface LocalLabel {

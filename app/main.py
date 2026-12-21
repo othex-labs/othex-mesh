@@ -8,7 +8,8 @@ import sys
 # implement add_reader()/add_writer(), which paho-mqtt (via aiomqtt) requires.
 # We cannot fix this from inside the app — the loop is already created by the
 # time this module is imported.  Log a prominent warning so Windows operators
-# who want MQTT know to add ``--loop none`` to their uvicorn command.
+# who want MQTT know to add ``--loop asyncio:SelectorEventLoop`` to their uvicorn
+# command. Othex: ``--loop none`` does not help (uvicorn then keeps Proactor).
 # ---------------------------------------------------------------------------
 if sys.platform == "win32":
     import asyncio as _asyncio
@@ -23,9 +24,9 @@ if sys.platform == "win32":
             "  The running event loop is ProactorEventLoop, which is not\n"
             "  compatible with MQTT fanout (aiomqtt / paho-mqtt).\n"
             "\n"
-            "  If you use MQTT integrations, restart with --loop none:\n"
+            "  If you use MQTT integrations, restart with --loop asyncio:SelectorEventLoop:\n"
             "\n"
-            "    uv run uvicorn app.main:app \033[1m--loop none\033[0m"
+            "    uv run uvicorn app.main:app \033[1m--loop asyncio:SelectorEventLoop\033[0m"
             " [... other options ...]\n"
             "\n"
             "  Everything else works fine as-is.\n"

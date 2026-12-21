@@ -49,7 +49,6 @@ import {
 import { draftKey, useDraftPreviews } from '../othex/chat/drafts';
 import { usePreviews } from '../othex/chat/previews';
 import { RecentlyDeletedSheet } from '../othex/chat/RecentlyDeleted';
-import { useSmallScreen } from '../othex/chat/smallScreen';
 
 type FavoriteItem = { type: 'channel'; channel: Channel } | { type: 'contact'; contact: Contact };
 
@@ -134,6 +133,7 @@ const SECTION_ORDER: SectionId[] = [
   'tools',
 ];
 
+// Othex: kept name: browsers already store this under it (CONTRIBUTING.md, "Names that stay").
 const SIDEBAR_COLLAPSE_STATE_KEY = 'remoteterm-sidebar-collapse-state';
 const SIDEBAR_OPEN_SECTION_KEY = 'othex-sidebar-open-section';
 
@@ -204,16 +204,11 @@ export function Sidebar({
   blockedNames = [],
   othexChatActions,
 }: SidebarProps) {
-  // Othex: chats first on small screens, previews and drafts on every row
-  const small = useSmallScreen();
+  // Othex: previews and drafts on every row
   const previews = usePreviews();
   const draftPreviews = useDraftPreviews();
   const [actionTarget, setActionTarget] = useState<ChatActionTarget | null>(null);
   const [deletedOpen, setDeletedOpen] = useState(false);
-  // Othex: small screens fold Repeaters and Tools; at most one of them is open.
-  const [smallOpen, setSmallOpen] = useState<'repeaters' | 'tools' | null>(null);
-  const smallToolsOpen = smallOpen === 'tools';
-  const smallRepeatersOpen = smallOpen === 'repeaters';
 
   const isContactBlocked = useCallback(
     (c: Contact) =>
@@ -799,7 +794,7 @@ export function Sidebar({
           <div className="ml-auto flex items-center gap-1.5">
             {sortSection && sectionSortOrder && (
               <button
-                className="min-h-[44px] whitespace-nowrap rounded bg-transparent px-2 text-xs text-muted-foreground/70 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="min-h-[44px] min-w-[44px] whitespace-nowrap rounded bg-transparent px-2 text-xs text-muted-foreground/70 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 onClick={() => handleSortToggle(sortSection)}
                 aria-label={`Sort ${title} ${sortOrderDescription(
                   nextSortOrder(sortSection, sectionSortOrder)
@@ -832,30 +827,6 @@ export function Sidebar({
     );
   };
 
-  // Othex: small screens put chats first. Unread on top, then Favorites, then
-  // Recent (every channel, contact and room by last activity); repeaters and
-  // tools follow, folded.
-  const rowRecency = (row: ConversationRow): number =>
-    row.type === 'contact' && row.contact ? getContactRecentTime(row.contact) : row.time;
-  const byRecency = (a: ConversationRow, b: ConversationRow) => rowRecency(b) - rowRecency(a);
-  const smallUnreadRows = small
-    ? [...favoriteRows, ...channelRows, ...contactRows, ...roomRows]
-        .filter((row) => row.unreadCount > 0)
-        .sort(byRecency)
-    : [];
-  const smallFavoriteRows = small ? favoriteRows.filter((row) => row.unreadCount === 0) : [];
-  const smallRecentRows = small
-    ? [...channelRows, ...contactRows, ...roomRows]
-        .filter((row) => row.unreadCount === 0)
-        .sort(byRecency)
-    : [];
-
-  const renderListHeading = (title: string) => (
-    <div role="heading" aria-level={3} className="px-4 pb-1 pt-4 text-[0.8125rem] text-faint">
-      {title}
-    </div>
-  );
-
   const markAllReadRow =
     !query && Object.values(unreadCounts).some((c) => c > 0)
       ? renderSidebarActionRow({
@@ -872,51 +843,6 @@ export function Sidebar({
     nonFavoriteChannels.length === 0 &&
     nonFavoriteRepeaters.length === 0 &&
     favoriteItems.length === 0;
-
-  const smallList = (
-    <>
-      {markAllReadRow}
-      {smallUnreadRows.length > 0 && (
-        <>
-          {renderListHeading('Unread')}
-          {smallUnreadRows.map((row) => renderConversationRow(row))}
-        </>
-      )}
-      {smallFavoriteRows.length > 0 && (
-        <>
-          {renderListHeading('Favorites')}
-          {smallFavoriteRows.map((row) => renderConversationRow(row))}
-        </>
-      )}
-      {smallRecentRows.length > 0 && (
-        <>
-          {renderListHeading('Recent')}
-          {smallRecentRows.map((row) => renderConversationRow(row))}
-        </>
-      )}
-      {nonFavoriteRepeaters.length > 0 && (
-        <>
-          {renderSectionHeader(
-            'Repeaters',
-            !smallRepeatersOpen,
-            () => setSmallOpen((v) => (v === 'repeaters' ? null : 'repeaters')),
-            'repeaters',
-            repeatersUnreadCount
-          )}
-          {(isSearching || smallRepeatersOpen) &&
-            repeaterRows.map((row) => renderConversationRow(row))}
-        </>
-      )}
-      {toolRows.length > 0 && (
-        <>
-          {renderSectionHeader('Tools', !smallToolsOpen, () =>
-            setSmallOpen((v) => (v === 'tools' ? null : 'tools'))
-          )}
-          {smallToolsOpen && toolRows}
-        </>
-      )}
-    </>
-  );
 
   // Othex: the kept section, or the first one that has rows when it has none.
   const presentSections: Record<SectionId, boolean> = {
@@ -939,7 +865,7 @@ export function Sidebar({
   const roomsCollapsed = shownSection !== 'rooms';
   const toolsCollapsed = shownSection !== 'tools';
 
-  const wideList = (
+  const sectionList = (
     <>
       {markAllReadRow}
 
@@ -1021,7 +947,7 @@ export function Sidebar({
         </>
       )}
 
-      {/* Othex: Tools after the chats, as on small screens */}
+      {/* Othex: Tools after the chats */}
       {toolRows.length > 0 && (
         <>
           {renderSectionHeader('Tools', toolsCollapsed, () => toggleSection('tools'))}
@@ -1093,7 +1019,7 @@ export function Sidebar({
           </div>
         </div>
 
-        {small ? smallList : wideList}
+        {sectionList}
 
         {/* Empty state */}
         {isEmpty && (

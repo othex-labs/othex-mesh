@@ -16,8 +16,9 @@ server keeps its hands off the radio's own lists:
     startup or periodic advert, no automatic telemetry requests);
   * removing, importing or path-resetting contacts, writing channel slots,
     setting the clock and changing auto-add are refused at the command choke
-    point; adding a contact the radio already holds is answered locally
-    without a write, and adding a new one is refused;
+    point (the operator's own confirmed slot or auto-add write passes once);
+    adding a contact the radio already holds is answered locally without a
+    write, and adding a new one is refused;
   * contact delete, routing-override and channel flood-scope-override routes
     answer 409; channel sends keep the radio's own flood scope and only use a
     slot the radio already holds for that channel (checked by a read first).
@@ -91,13 +92,38 @@ def protected_decision(handler, data: bytes | bytearray) -> str:
     return "send"
 
 
-# One-shot allowances for the operator's own "Put on radio" / "Clear from radio"
-# (app/othex/chanradio.py). Each is bound to one command handler (one radio),
-# the exact command-32 bytes and the asyncio task that opened it; it is used at
-# most once and removed when its block ends. Nothing else is ever let through.
+# One-shot allowances for the operator's own writes: "Put on radio" / "Clear
+# from radio" (command 32, app/othex/chanradio.py) and the Radio page's auto-add
+# settings (command 58, app/othex/autoadd.py). Each is bound to one command
+# handler (one radio), the exact command bytes and the asyncio task that opened
+# it; it is used at most once and removed when its block ends. Nothing else is
+# ever let through.
 SET_CHANNEL = 32
 SET_CHANNEL_FRAME_LEN = 1 + 1 + 32 + 16
-_slot_write_allowances: list[dict] = []
+SET_AUTOADD = 58
+AUTOADD_MAX_HOPS = 64
+_ALLOWABLE = frozenset({SET_CHANNEL, SET_AUTOADD})
+_write_allowances: list[dict] = []
+
+
+@contextmanager
+def _allow_one_write(handler, frame: bytes, what: str):
+    if not protect_enabled():
+        # read-only refuses every write; outside protected mode nothing needs allowing
+        raise RuntimeError(f"a {what} allowance only exists in protected radio mode")
+    task = asyncio.current_task()
+    if task is None:
+        raise RuntimeError(f"a {what} allowance needs a running task")
+    allowance = {"handler": handler, "frame": frame, "task": task, "used": False}
+    _write_allowances.append(allowance)
+    try:
+        yield allowance
+    finally:
+        allowance["used"] = True
+        try:
+            _write_allowances.remove(allowance)
+        except ValueError:
+            pass
 
 
 @contextmanager
@@ -106,27 +132,28 @@ def allow_one_slot_write(handler, frame: bytes | bytearray):
     frame = bytes(frame)
     if len(frame) != SET_CHANNEL_FRAME_LEN or frame[0] != SET_CHANNEL:
         raise ValueError("only a single channel-slot write can be allowed")
-    if not protect_enabled():
-        # read-only refuses every write; outside protected mode nothing needs allowing
-        raise RuntimeError("a slot write allowance only exists in protected radio mode")
-    task = asyncio.current_task()
-    if task is None:
-        raise RuntimeError("a slot write allowance needs a running task")
-    allowance = {"handler": handler, "frame": frame, "task": task, "used": False}
-    _slot_write_allowances.append(allowance)
-    try:
+    with _allow_one_write(handler, frame, "slot write") as allowance:
         yield allowance
-    finally:
-        allowance["used"] = True
-        try:
-            _slot_write_allowances.remove(allowance)
-        except ValueError:
-            pass
 
 
-def _take_slot_write_allowance(handler, data) -> bool:
+@contextmanager
+def allow_one_autoadd_write(handler, frame: bytes | bytearray):
+    """Let exactly this one auto-add settings write (command 58) through the
+    protected guard: [58, config] or [58, config, max hops 0-64]."""
+    frame = bytes(frame)
+    if (
+        len(frame) not in (2, 3)
+        or frame[0] != SET_AUTOADD
+        or (len(frame) == 3 and frame[2] > AUTOADD_MAX_HOPS)
+    ):
+        raise ValueError("only a single auto-add settings write can be allowed")
+    with _allow_one_write(handler, frame, "auto-add write") as allowance:
+        yield allowance
+
+
+def _take_write_allowance(handler, data) -> bool:
     """True once, for the handler, task and exact bytes an allowance was opened for."""
-    if not data or data[0] != SET_CHANNEL:
+    if not data or data[0] not in _ALLOWABLE:
         return False
     try:
         task = asyncio.current_task()
@@ -135,7 +162,7 @@ def _take_slot_write_allowance(handler, data) -> bool:
     if task is None:
         return False
     payload = bytes(data)
-    for allowance in list(_slot_write_allowances):
+    for allowance in list(_write_allowances):
         if (
             not allowance["used"]
             and allowance["handler"] is handler
@@ -143,16 +170,25 @@ def _take_slot_write_allowance(handler, data) -> bool:
             and allowance["frame"] == payload
         ):
             allowance["used"] = True
-            _slot_write_allowances.remove(allowance)
+            _write_allowances.remove(allowance)
             return True
     return False
 
 
-def open_slot_write_allowances() -> int:
-    return len(_slot_write_allowances)
+# the name the slot-write code and its tests use
+_take_slot_write_allowance = _take_write_allowance
+
+
+def open_write_allowances() -> int:
+    return len(_write_allowances)
+
+
+open_slot_write_allowances = open_write_allowances
 
 
 def blocked_log() -> list[dict]:
+    """The last 50 commands the guard refused, and the operator-confirmed writes it
+    let through once (reason "allowed")."""
     return list(_blocked[-50:])
 
 
@@ -186,8 +222,20 @@ def install_command_guard() -> None:
             if decision == "noop":
                 logger.debug("Protected radio: contact already on the radio, not rewritten")
                 return Event(EventType.OK, {"othex": "kept"})
-            if decision == "refuse" and _take_slot_write_allowance(self, data):
-                logger.info("Protected radio: operator-confirmed channel slot %d write", data[1])
+            if decision == "refuse" and _take_write_allowance(self, data):
+                code = data[0]
+                _blocked.append({"code": code, "at": int(time.time()), "reason": "allowed"})
+                del _blocked[:-200]
+                if code == SET_CHANNEL:
+                    logger.info(
+                        "Protected radio: operator-confirmed channel slot %d write", data[1]
+                    )
+                else:
+                    logger.info(
+                        "Protected radio: operator-confirmed auto-add settings write 0x%02x%s",
+                        data[1],
+                        f", max hops {data[2]}" if len(data) > 2 else "",
+                    )
                 return await original(self, data, expected_events, timeout)
             if decision == "refuse":
                 code = data[0]
@@ -304,9 +352,15 @@ async def read_only_sync(mc, radio_manager) -> dict:
     from app.radio_sync import ensure_default_channels, sync_contacts_from_radio
 
     # meshcore's get_contacts gives the WHOLE list this many seconds; a full
-    # table over Bluetooth needs far more than upstream's 10 s.
+    # table over Bluetooth needs far more than the core app's 10 s.
     radio_sync_module._GET_CONTACTS_TIMEOUT = max(radio_sync_module._GET_CONTACTS_TIMEOUT, 120)
     contacts = await sync_contacts_from_radio(mc)
+    if "error" not in contacts:
+        # The base sync stores every contact with on_radio=0 (its own meaning:
+        # loaded by us). Here the radio keeps its own list: count what it holds.
+        from app.othex.radiocontacts import mark_radio_contacts
+
+        await mark_radio_contacts(contacts.get("radio_contacts") or {})
     slots = await read_channel_slots(mc, radio_manager)
     await ensure_default_channels()
     return {

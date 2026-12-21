@@ -1,8 +1,8 @@
 """Othex bot: a built-in command bot with a command center (ships disabled).
 
-Separate from upstream's Python-code bot fanout (app/fanout/bot.py), which is
+Separate from the core app's Python-code bot fanout (app/fanout/bot.py), which is
 left untouched. This bot listens by wrapping ``FanoutManager.broadcast_message``
-on the singleton instance, so no upstream file needs editing.
+on the singleton instance, so no core file needs editing.
 """
 
 from __future__ import annotations

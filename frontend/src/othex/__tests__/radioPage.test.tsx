@@ -367,7 +367,7 @@ describe('RadioPage', () => {
         { confirm: true, device: CONFIG.public_key, private_key: 'cd'.repeat(64) },
       ],
     ]);
-    // one bound call: no unbound upstream key write or separate reboot
+    // one bound call: no unbound core key write or separate reboot
     expect(shell.settingsProps.onSetPrivateKey).not.toHaveBeenCalled();
     expect(shell.settingsProps.onReboot).not.toHaveBeenCalled();
   });
@@ -499,5 +499,216 @@ describe('RadioPage', () => {
     fireEvent.click(within(dialog).getByRole('button', { name: 'Show channel keys' }));
     expect(await screen.findByRole('button', { name: 'Copy link for #hike' })).toBeInTheDocument();
     expect(posts(fetchMock)).toEqual([['./api/othex/radio/backup/export', { confirm: true }]]);
+  });
+});
+
+describe('RadioPage auto-add contacts', () => {
+  beforeEach(() => {
+    h.shell = makeShell();
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const READ = {
+    config: 0x05, // overwrite oldest + repeaters
+    overwrite_oldest: true,
+    types: { chat: false, repeater: true, room: false, sensor: false },
+    max_hops: 0,
+    adds_every_type: false,
+    device: 'ab'.repeat(32),
+    read_at: Math.floor(Date.now() / 1000),
+    protect_radio: true,
+    read_only: false,
+    server_sets_overwrite: false,
+  };
+
+  function autoaddServer(
+    read: Record<string, unknown> = READ,
+    opts: { protect?: boolean; readOnly?: boolean; save?: { status?: number; body: unknown } } = {}
+  ) {
+    return stubServer({
+      protect: opts.protect ?? true,
+      readOnly: opts.readOnly,
+      route: (url, init) => {
+        if (!url.endsWith('/radio/autoadd')) return undefined;
+        if (init?.method === 'POST')
+          return (
+            opts.save ?? {
+              body: {
+                ...read,
+                config: 0x07,
+                types: { chat: true, repeater: true, room: false, sensor: false },
+                max_hops: 3,
+                status: 'ok',
+              },
+            }
+          );
+        return { body: { ...read } }; // a new object per read, like a real answer
+      },
+    });
+  }
+
+  const gets = (fetchMock: ReturnType<typeof stubServer>) =>
+    fetchMock.mock.calls.filter(
+      ([url, init]) =>
+        String(url).endsWith('/radio/autoadd') &&
+        (init as RequestInit | undefined)?.method !== 'POST'
+    ).length;
+
+  const sw = (name: string) => screen.getByRole('switch', { name });
+
+  it('shows what the radio holds and writes only the change after a confirm', async () => {
+    const fetchMock = autoaddServer();
+    render(<RadioPage />);
+    await ready();
+    expect(gets(fetchMock)).toBe(0); // nothing is read from the radio until the group opens
+    openSection('Auto-add contacts');
+    await screen.findByText(/What the radio does with a node it hears for the first time/);
+    expect(sw('Add every type')).toHaveAttribute('aria-checked', 'false');
+    expect(sw('Companions')).toHaveAttribute('aria-checked', 'false');
+    expect(sw('Repeaters')).toHaveAttribute('aria-checked', 'true');
+    expect(sw('Room servers')).toHaveAttribute('aria-checked', 'false');
+    expect(sw('Sensors')).toHaveAttribute('aria-checked', 'false');
+    expect(sw('Overwrite oldest when full')).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByRole('radio', { name: 'Any distance' })).toHaveAttribute(
+      'aria-checked',
+      'true'
+    );
+    expect(
+      screen.getByText(/saving writes only these settings to the radio, once/)
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/The server turns this on/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+
+    fireEvent.click(sw('Companions'));
+    fireEvent.click(screen.getByRole('radio', { name: 'Up to 2 hops' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(
+      within(dialog).getByText(/Save the auto-add settings on Acme Ridge\?/)
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(/once\. Nothing else on the radio changes/)
+    ).toBeInTheDocument();
+    expect(within(dialog).getByText(/Companions off → on/)).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(/How far away Any distance → Up to 2 hops/)
+    ).toBeInTheDocument();
+    expect(within(dialog).queryByText(/Repeaters/)).not.toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Write settings' }));
+    expect(await screen.findByText('Saved.')).toBeInTheDocument();
+    expect(posts(fetchMock)).toEqual([
+      [
+        './api/othex/radio/autoadd',
+        {
+          confirm: true,
+          device: 'ab'.repeat(32),
+          seen: { config: 0x05, max_hops: 0, adds_every_type: false },
+          types: { chat: true },
+          max_hops: 3,
+        },
+      ],
+    ]);
+    // the radio's answer is what the group shows now
+    expect(sw('Companions')).toHaveAttribute('aria-checked', 'true');
+  });
+
+  it('sends nothing when the confirm is cancelled', async () => {
+    const fetchMock = autoaddServer();
+    render(<RadioPage />);
+    await ready();
+    openSection('Auto-add contacts');
+    fireEvent.click(await screen.findByRole('switch', { name: 'Overwrite oldest when full' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/Overwrite oldest when full on → off/)).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+    expect(await screen.findByText(/Cancelled\. Nothing was sent/)).toBeInTheDocument();
+    expect(posts(fetchMock)).toEqual([]);
+  });
+
+  it('turns the type switches off while every type is added, and keeps Save off read-only', async () => {
+    autoaddServer({ ...READ, adds_every_type: true }, { readOnly: true });
+    render(<RadioPage />);
+    expect(await screen.findByTestId('othex-radio-readonly')).toBeInTheDocument();
+    openSection('Auto-add contacts');
+    expect(await screen.findByRole('switch', { name: 'Repeaters' })).toBeDisabled();
+    expect(screen.getAllByText(/Used only while Add every type is off/)).toHaveLength(4);
+    fireEvent.click(sw('Add every type'));
+    expect(sw('Repeaters')).not.toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+  });
+
+  it('says when the server sets overwrite itself and when the radio does not report a value', async () => {
+    autoaddServer(
+      {
+        ...READ,
+        max_hops: null,
+        adds_every_type: null,
+        protect_radio: false,
+        server_sets_overwrite: true,
+      },
+      { protect: false }
+    );
+    render(<RadioPage />);
+    await ready();
+    openSection('Auto-add contacts');
+    expect(
+      await screen.findByText(/The server turns this on when it loads contacts/)
+    ).toBeInTheDocument();
+    expect(screen.getByText('This radio does not report this setting.')).toBeInTheDocument();
+    expect(screen.getByText('This radio does not report a distance limit.')).toBeInTheDocument();
+    expect(screen.queryByRole('radio', { name: 'Any distance' })).not.toBeInTheDocument();
+    expect(screen.queryByText(/saving writes only these settings/)).not.toBeInTheDocument();
+    expect(sw('Repeaters')).not.toBeDisabled();
+  });
+
+  it('keeps Save off while a read again has failed', async () => {
+    let fail = false;
+    stubServer({
+      route: (url, init) => {
+        if (!url.endsWith('/radio/autoadd') || init?.method === 'POST') return undefined;
+        return fail
+          ? { status: 504, body: { detail: 'The radio is busy. Try again in a moment.' } }
+          : { body: { ...READ } };
+      },
+    });
+    render(<RadioPage />);
+    await ready();
+    openSection('Auto-add contacts');
+    await screen.findByRole('switch', { name: 'Sensors' });
+    fail = true;
+    fireEvent.click(screen.getByRole('button', { name: 'Read again' }));
+    expect(
+      await screen.findByText(/The radio did not answer the last read: .*Read again before saving/)
+    ).toBeInTheDocument();
+    expect(sw('Repeaters')).toHaveAttribute('aria-checked', 'true'); // the last values stay
+    fireEvent.click(sw('Sensors'));
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    fail = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Read again' }));
+    await waitFor(() =>
+      expect(screen.queryByText(/did not answer the last read/)).not.toBeInTheDocument()
+    );
+    fireEvent.click(sw('Sensors'));
+    expect(screen.getByRole('button', { name: 'Save' })).not.toBeDisabled();
+  });
+
+  it('shows a refused save and reads the radio again', async () => {
+    const changed =
+      'The auto-add settings changed on the radio since this page read them. Nothing was written. Read them again and try again.';
+    const fetchMock = autoaddServer(READ, { save: { status: 409, body: { detail: changed } } });
+    render(<RadioPage />);
+    await ready();
+    openSection('Auto-add contacts');
+    fireEvent.click(await screen.findByRole('switch', { name: 'Sensors' }));
+    const before = gets(fetchMock);
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Write settings' }));
+    expect(await screen.findByText(changed)).toBeInTheDocument();
+    await waitFor(() => expect(gets(fetchMock)).toBe(before + 1));
+    await waitFor(() => expect(sw('Sensors')).toHaveAttribute('aria-checked', 'false'));
   });
 });

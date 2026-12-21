@@ -41,6 +41,54 @@ jobs:
       - name: Backend tests
         run: PYTHONPATH=. uv run pytest tests/ -v
 
+  backend-windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+
+      - name: Install backend dependencies
+        run: uv sync --dev
+
+      - name: Backend tests
+        run: uv run pytest tests/ -v
+        env:
+          PYTHONPATH: .
+
+      - name: Startup smoke test (no radio)
+        shell: pwsh
+        env:
+          # A closed local TCP port: nothing to connect to, so no serial port is probed.
+          MESHCORE_TCP_HOST: 127.0.0.1
+          MESHCORE_TCP_PORT: "9"
+          MESHCORE_RADIO_READ_ONLY: "true"
+          MESHCORE_DISABLE_BOTS: "true"
+        run: |
+          $server = Start-Process -FilePath .venv\Scripts\uvicorn.exe `
+            -ArgumentList "app.main:app", "--host", "127.0.0.1", "--port", "8000" `
+            -PassThru -NoNewWindow -RedirectStandardOutput smoke.out -RedirectStandardError smoke.err
+          $health = $null
+          for ($i = 0; $i -lt 60 -and -not $health; $i++) {
+            try { $health = Invoke-RestMethod http://127.0.0.1:8000/api/health -TimeoutSec 2 }
+            catch { Start-Sleep -Seconds 1 }
+          }
+          Stop-Process -Id $server.Id -Force
+          Get-Content smoke.err -Tail 20
+          if (-not $health) { Write-Error "/api/health did not answer"; exit 1 }
+          "health: $($health.status), version $($health.app_info.version)"
+
   frontend-checks:
     runs-on: ubuntu-latest
     timeout-minutes: 45

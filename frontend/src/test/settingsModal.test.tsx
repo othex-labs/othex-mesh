@@ -584,7 +584,7 @@ describe('SettingsModal', () => {
   it('lists the new Windows 95 and iPhone themes', () => {
     renderModal();
     openLocalSection();
-    // Othex: the upstream themes sit behind "Other themes"
+    // Othex: the core themes sit behind "Other themes"
     expect(screen.queryByText('Windows 95')).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Other themes/i }));
 

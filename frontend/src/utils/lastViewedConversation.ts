@@ -1,6 +1,7 @@
 import type { Conversation } from '../types';
 import { parseHashConversation } from './urlHash';
 
+// Othex: kept name: browsers already store this under it (CONTRIBUTING.md, "Names that stay").
 export const REOPEN_LAST_CONVERSATION_KEY = 'remoteterm-reopen-last-conversation';
 export const LAST_VIEWED_CONVERSATION_KEY = 'remoteterm-last-viewed-conversation';
 

@@ -24,7 +24,7 @@ data/
 
 # Tests
 tests/
-frontend/src/test/
+# frontend/src/test/ stays: the build's type check (tsc) needs its test-library types
 
 # Docs
 *.md

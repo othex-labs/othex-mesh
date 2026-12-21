@@ -63,6 +63,11 @@ async def run_post_connect_setup(radio_manager) -> None:
 
                 # Register event handlers against the locked, current transport.
                 register_event_handlers(mc)
+                # Othex: a listen-mode radio's adverts and overwrites keep the
+                # on-radio count right (nothing is written to the radio).
+                from app.othex import radiocontacts as othex_radiocontacts
+
+                othex_radiocontacts.register(mc)
 
                 await export_and_store_private_key(mc)
 

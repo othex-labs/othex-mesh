@@ -212,7 +212,7 @@ async def test_no_push_for_own_or_muted(alert_db):
 
     await ChannelRepository.upsert(key=CHANNEL_KEY, name="#test", is_hashtag=True)
     await ChannelRepository.set_muted(CHANNEL_KEY, True)
-    assert await run_dispatch(chan("Alice: @[Rowan] hi")) == []  # upstream channel mute
+    assert await run_dispatch(chan("Alice: @[Rowan] hi")) == []  # core channel mute
 
 
 @pytest.mark.asyncio
@@ -227,7 +227,7 @@ async def test_room_posts_follow_channel_rules(alert_db):
 
 
 @pytest.mark.asyncio
-async def test_upstream_push_list_still_works(alert_db):
+async def test_core_push_list_still_works(alert_db):
     from app.repository.settings import AppSettingsRepository
 
     await add_device("https://push.example.test/phone")
@@ -458,7 +458,7 @@ async def test_radio_queue_drain_is_marked_backfill_but_still_reaches_fanout():
         await asyncio.sleep(0.01)
 
     assert sent == [("message", {"id": 3, "othex_backfill": True}), ("message", {"id": 4})]
-    # MQTT and bots get upstream's payload unchanged; push learns it was queued
+    # MQTT and bots get the core app's payload unchanged; push learns it was queued
     assert [c.args[0] for c in fanout.await_args_list] == [{"id": 3}, {"id": 4}]
     assert [c.args[0] for c in dispatch.await_args_list] == [
         {"id": 3, "othex_backfill": True},

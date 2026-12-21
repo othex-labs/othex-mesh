@@ -49,59 +49,10 @@ export function StatusBar({
   onSettingsClick,
   onMenuClick,
 }: StatusBarProps) {
-  const [showBatteryPercent, setShowBatteryPercent] = useState(getShowBatteryPercent);
-  const [showBatteryVoltage, setShowBatteryVoltage] = useState(getShowBatteryVoltage);
+  const batteryInfo = useBatteryInfo(health);
 
-  useEffect(() => {
-    const handler = () => {
-      setShowBatteryPercent(getShowBatteryPercent());
-      setShowBatteryVoltage(getShowBatteryVoltage());
-    };
-    window.addEventListener(BATTERY_DISPLAY_CHANGE_EVENT, handler);
-    return () => window.removeEventListener(BATTERY_DISPLAY_CHANGE_EVENT, handler);
-  }, []);
-
-  const batteryMv = health?.radio_stats?.battery_mv;
-  const batteryInfo = useMemo(() => {
-    if ((!showBatteryPercent && !showBatteryVoltage) || !batteryMv || batteryMv <= 0) return null;
-    const pct = mvToPercent(batteryMv);
-    const Icon =
-      pct >= 80 ? BatteryFull : pct >= 40 ? BatteryMedium : pct >= 15 ? BatteryLow : BatteryWarning;
-    const color =
-      pct >= 40 ? 'text-status-connected' : pct >= 15 ? 'text-warning' : 'text-destructive';
-    const label =
-      showBatteryPercent && showBatteryVoltage
-        ? `${pct}% (${batteryMv}mV)`
-        : showBatteryPercent
-          ? `${pct}%`
-          : `${batteryMv}mV`;
-    return { pct, Icon, color, label, mv: batteryMv };
-  }, [batteryMv, showBatteryPercent, showBatteryVoltage]);
-
-  const radioState =
-    health?.radio_state ??
-    (health?.radio_initializing
-      ? 'initializing'
-      : health?.radio_connected
-        ? 'connected'
-        : 'disconnected');
-  const connected = health?.radio_connected ?? false;
-  const serverUp = useServerReachable(); // Othex: say "server" when the server is the problem
-  const statusLabel = !serverUp
-    ? 'Server not reachable'
-    : radioState === 'paused'
-      ? 'Radio Paused'
-      : radioState === 'connecting'
-        ? 'Radio Connecting'
-        : radioState === 'initializing'
-          ? 'Radio Initializing'
-          : connected
-            ? 'Radio OK'
-            : 'Radio Disconnected';
+  const { radioState, connected, serverUp, statusLabel } = useRadioStatus(health);
   const [reconnecting, setReconnecting] = useState(false);
-  // Track the *effective* theme (follow-os is resolved to original/light) so the
-  // toggle icon and action match what the user currently sees rendered.
-  const [currentTheme, setCurrentTheme] = useState(getEffectiveTheme);
   const [pulseEnabled, setPulseEnabled] = useState(getStatusDotPulseEnabled);
   const [pulseKind, setPulseKind] = useState<StatusDotPulseKind | null>(null);
 
@@ -137,36 +88,6 @@ export function StatusBar({
     };
   }, [pulseEnabled]);
 
-  useEffect(() => {
-    const syncEffective = () => setCurrentTheme(getEffectiveTheme());
-    window.addEventListener(THEME_CHANGE_EVENT, syncEffective);
-
-    // When saved theme is "follow-os", OS appearance changes alter the effective
-    // theme without firing a THEME_CHANGE_EVENT, so also watch matchMedia.
-    const mql =
-      typeof window.matchMedia === 'function'
-        ? window.matchMedia('(prefers-color-scheme: light)')
-        : null;
-    if (mql) {
-      if (typeof mql.addEventListener === 'function') {
-        mql.addEventListener('change', syncEffective);
-      } else if (typeof (mql as MediaQueryList).addListener === 'function') {
-        (mql as MediaQueryList).addListener(syncEffective);
-      }
-    }
-
-    return () => {
-      window.removeEventListener(THEME_CHANGE_EVENT, syncEffective);
-      if (mql) {
-        if (typeof mql.removeEventListener === 'function') {
-          mql.removeEventListener('change', syncEffective);
-        } else if (typeof (mql as MediaQueryList).removeListener === 'function') {
-          (mql as MediaQueryList).removeListener(syncEffective);
-        }
-      }
-    };
-  }, []);
-
   const handleReconnect = async () => {
     setReconnecting(true);
     try {
@@ -182,16 +103,8 @@ export function StatusBar({
     }
   };
 
-  // Othex: the toggle switches between Othex (dark) and Othex light
-  const lightNow = isLightTheme(currentTheme);
-  const themeToggleLabel = lightNow ? 'Switch to Othex dark' : 'Switch to Othex light';
-  const handleThemeToggle = () => {
-    const nextTheme = nextToggleTheme(currentTheme);
-    applyTheme(nextTheme);
-    setCurrentTheme(nextTheme);
-  };
-  const iconButton =
-    'inline-flex h-11 min-h-[44px] w-11 min-w-[44px] shrink-0 items-center justify-center rounded-[10px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
+  const theme = useThemeToggle();
+  const iconButton = ICON_BUTTON;
   const showReconnect = serverUp && (radioState === 'disconnected' || radioState === 'paused');
 
   return (
@@ -263,15 +176,15 @@ export function StatusBar({
       )}
 
       {config && (
-        <div className="hidden lg:flex items-center gap-2 text-muted-foreground">
-          <span className="text-foreground font-medium">{config.name || 'Unnamed'}</span>
+        // Othex: from md up the menu (and its status strip) is gone, so the radio's name shows here
+        <div className="hidden md:flex min-w-0 items-center gap-2 text-muted-foreground">
+          <span className="max-w-[12rem] truncate text-foreground font-medium lg:max-w-none">
+            {config.name || 'Unnamed'}
+          </span>
           <button
             type="button"
             className="min-h-[44px] rounded-[10px] px-2 font-mono text-[0.6875rem] text-muted-foreground transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            onClick={() => {
-              navigator.clipboard.writeText(config.public_key);
-              toast.success('Public key copied!');
-            }}
+            onClick={() => copyPublicKey(config.public_key)}
             title={`${config.public_key.toLowerCase()} (click to copy)`}
             aria-label="Copy public key"
           >
@@ -315,17 +228,199 @@ export function StatusBar({
       </button>
       <button
         type="button"
-        onClick={handleThemeToggle}
+        onClick={theme.toggle}
         className={cn(iconButton, 'hidden md:inline-flex')}
-        title={themeToggleLabel}
-        aria-label={themeToggleLabel}
+        title={theme.label}
+        aria-label={theme.label}
       >
-        {lightNow ? (
+        {theme.lightNow ? (
           <Moon className="h-5 w-5" aria-hidden="true" />
         ) : (
           <Sun className="h-5 w-5" aria-hidden="true" />
         )}
       </button>
     </header>
+  );
+}
+
+/** Othex: the battery reading as the status bar shows it, or null. */
+function useBatteryInfo(health: HealthStatus | null) {
+  const [showBatteryPercent, setShowBatteryPercent] = useState(getShowBatteryPercent);
+  const [showBatteryVoltage, setShowBatteryVoltage] = useState(getShowBatteryVoltage);
+
+  useEffect(() => {
+    const handler = () => {
+      setShowBatteryPercent(getShowBatteryPercent());
+      setShowBatteryVoltage(getShowBatteryVoltage());
+    };
+    window.addEventListener(BATTERY_DISPLAY_CHANGE_EVENT, handler);
+    return () => window.removeEventListener(BATTERY_DISPLAY_CHANGE_EVENT, handler);
+  }, []);
+
+  const batteryMv = health?.radio_stats?.battery_mv;
+  const batteryInfo = useMemo(() => {
+    if ((!showBatteryPercent && !showBatteryVoltage) || !batteryMv || batteryMv <= 0) return null;
+    const pct = mvToPercent(batteryMv);
+    const Icon =
+      pct >= 80 ? BatteryFull : pct >= 40 ? BatteryMedium : pct >= 15 ? BatteryLow : BatteryWarning;
+    const color =
+      pct >= 40 ? 'text-status-connected' : pct >= 15 ? 'text-warning' : 'text-destructive';
+    const label =
+      showBatteryPercent && showBatteryVoltage
+        ? `${pct}% (${batteryMv}mV)`
+        : showBatteryPercent
+          ? `${pct}%`
+          : `${batteryMv}mV`;
+    return { pct, Icon, color, label, mv: batteryMv };
+  }, [batteryMv, showBatteryPercent, showBatteryVoltage]);
+  return batteryInfo;
+}
+
+/** Othex: the radio and server state in plain words. */
+function useRadioStatus(health: HealthStatus | null) {
+  const radioState =
+    health?.radio_state ??
+    (health?.radio_initializing
+      ? 'initializing'
+      : health?.radio_connected
+        ? 'connected'
+        : 'disconnected');
+  const connected = health?.radio_connected ?? false;
+  const serverUp = useServerReachable(); // Othex: say "server" when the server is the problem
+  const statusLabel = !serverUp
+    ? 'Server not reachable'
+    : radioState === 'paused'
+      ? 'Radio Paused'
+      : radioState === 'connecting'
+        ? 'Radio Connecting'
+        : radioState === 'initializing'
+          ? 'Radio Initializing'
+          : connected
+            ? 'Radio OK'
+            : 'Radio Disconnected';
+  return { radioState, connected, serverUp, statusLabel };
+}
+
+/** Othex: the Othex dark / Othex light toggle, following the effective theme. */
+function useThemeToggle() {
+  // Track the *effective* theme (follow-os is resolved to original/light) so the
+  // toggle icon and action match what the user currently sees rendered.
+  const [currentTheme, setCurrentTheme] = useState(getEffectiveTheme);
+  useEffect(() => {
+    const syncEffective = () => setCurrentTheme(getEffectiveTheme());
+    window.addEventListener(THEME_CHANGE_EVENT, syncEffective);
+
+    // When saved theme is "follow-os", OS appearance changes alter the effective
+    // theme without firing a THEME_CHANGE_EVENT, so also watch matchMedia.
+    const mql =
+      typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-color-scheme: light)')
+        : null;
+    if (mql) {
+      if (typeof mql.addEventListener === 'function') {
+        mql.addEventListener('change', syncEffective);
+      } else if (typeof (mql as MediaQueryList).addListener === 'function') {
+        (mql as MediaQueryList).addListener(syncEffective);
+      }
+    }
+
+    return () => {
+      window.removeEventListener(THEME_CHANGE_EVENT, syncEffective);
+      if (mql) {
+        if (typeof mql.removeEventListener === 'function') {
+          mql.removeEventListener('change', syncEffective);
+        } else if (typeof (mql as MediaQueryList).removeListener === 'function') {
+          (mql as MediaQueryList).removeListener(syncEffective);
+        }
+      }
+    };
+  }, []);
+  // Othex: the toggle switches between Othex (dark) and Othex light
+  const lightNow = isLightTheme(currentTheme);
+  const themeToggleLabel = lightNow ? 'Switch to Othex dark' : 'Switch to Othex light';
+  const handleThemeToggle = () => {
+    const nextTheme = nextToggleTheme(currentTheme);
+    applyTheme(nextTheme);
+    setCurrentTheme(nextTheme);
+  };
+  return { lightNow, label: themeToggleLabel, toggle: handleThemeToggle };
+}
+
+const ICON_BUTTON =
+  'inline-flex h-11 min-h-[44px] w-11 min-w-[44px] shrink-0 items-center justify-center rounded-[10px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
+
+function copyPublicKey(key: string) {
+  navigator.clipboard.writeText(key);
+  toast.success('Public key copied!');
+}
+
+/**
+ * Othex: on top of the menu sheet (small screens), what the wide status bar
+ * shows that the small one has no room for: the radio status in words, the
+ * battery reading, the radio name and key, Settings and the theme toggle.
+ */
+export function MenuStatusStrip({
+  health,
+  config,
+  onSettingsClick,
+}: {
+  health: HealthStatus | null;
+  config: RadioConfig | null;
+  onSettingsClick: () => void;
+}) {
+  const batteryInfo = useBatteryInfo(health);
+  const { connected, statusLabel } = useRadioStatus(health);
+  const theme = useThemeToggle();
+  return (
+    <div className="px-3 pt-3 pb-1" data-testid="menu-status">
+      <p className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+        <span>{statusLabel}</span>
+        {connected && batteryInfo ? (
+          <span className={batteryInfo.color}>Battery {batteryInfo.label}</span>
+        ) : null}
+      </p>
+      {config ? (
+        // its own line: the drawer is narrow, and similar names must stay readable
+        <p className="mt-1 break-words text-sm text-foreground">{config.name || 'Unnamed'}</p>
+      ) : null}
+      <div className="flex min-w-0 items-center gap-1">
+        {config ? (
+          <>
+            <button
+              type="button"
+              className="min-h-[44px] shrink-0 rounded-[10px] px-2 font-mono text-[0.6875rem] text-muted-foreground transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              onClick={() => copyPublicKey(config.public_key)}
+              title={`${config.public_key.toLowerCase()} (tap to copy)`}
+              aria-label="Copy public key"
+            >
+              {config.public_key.toLowerCase().slice(0, 8)}…
+            </button>
+          </>
+        ) : null}
+        <span className="flex-1" />
+        <button
+          type="button"
+          onClick={onSettingsClick}
+          className={ICON_BUTTON}
+          title="Settings"
+          aria-label="Settings"
+        >
+          <SettingsIcon className="h-5 w-5" aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          onClick={theme.toggle}
+          className={ICON_BUTTON}
+          title={theme.label}
+          aria-label={theme.label}
+        >
+          {theme.lightNow ? (
+            <Moon className="h-5 w-5" aria-hidden="true" />
+          ) : (
+            <Sun className="h-5 w-5" aria-hidden="true" />
+          )}
+        </button>
+      </div>
+    </div>
   );
 }

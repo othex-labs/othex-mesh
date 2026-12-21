@@ -287,6 +287,21 @@ async def on_new_contact(event: "Event") -> None:
             )
             return
 
+    # Othex: a read-only or protected radio keeps its own list, and older
+    # firmware sends this push for a contact it has just added on its own
+    # (auto-add); a read of that one key says whether the radio holds it.
+    from app.othex import readonly as othex_readonly
+
+    if othex_readonly.listen_sync_enabled():
+        from app.othex.radiocontacts import new_contact_on_radio
+
+        held = await new_contact_on_radio(public_key.lower())
+        if held:
+            contact_upsert.on_radio = True
+        elif held is None and existing is not None:
+            # The radio could not be asked: keep what was counted before.
+            contact_upsert.on_radio = None
+
     # Intentionally do not set first_seen or last_seen here: NEW_CONTACT
     # fires from the radio's stored contact DB, not an RF observation.
     # Both first_seen and last_seen are RF-only timestamps — they track

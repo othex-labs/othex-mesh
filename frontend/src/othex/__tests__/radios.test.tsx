@@ -71,7 +71,7 @@ describe('radio choice and send routing', () => {
   beforeEach(() => resetRadioChoice());
   afterEach(() => vi.unstubAllGlobals());
 
-  it('leaves single-radio sends on the upstream route', async () => {
+  it('leaves single-radio sends on the core route', async () => {
     setRadiosState(profileState([radio({})]));
     expect(othexRadioSendTarget()).toBeNull();
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ id: 1 }));

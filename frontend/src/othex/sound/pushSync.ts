@@ -199,7 +199,7 @@ export function usePushAlertSync(): PushCover {
         if (!ep || !notificationsAllowed()) return false;
         const stateKey = messageStateKey(msg);
         if (!stateKey) return false;
-        // upstream's own push list reaches every device
+        // the core app's own push list reaches every device
         if (pushListRef.current.includes(stateKey)) return true;
         const current = getSoundPrefs();
         const synced = getRulesSyncState();

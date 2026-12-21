@@ -1465,7 +1465,7 @@ export default function BotPage() {
               <div className="grid gap-x-4 md:grid-cols-2">
                 <FieldRow
                   label="Answer length (characters)"
-                  hint="40 to 400. Up to 160 keeps an answer to one radio message; a longer one is cut at a word."
+                  hint="40 to 400. Up to 155 keeps an answer to one radio message; a longer one is cut at a word."
                   htmlFor="bot-answer-length"
                 >
                   <NumberInput

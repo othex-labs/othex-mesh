@@ -290,7 +290,7 @@ export interface OthexMapLinksProps {
 export const HIT_WEIGHT = 44;
 
 /**
- * Othex: who-hears-whom links between nodes on upstream's map, colored by SNR.
+ * Othex: who-hears-whom links between nodes on the core app's map, colored by SNR.
  * Rendered inside MapView's MapContainer. One overlay at a time: the legend
  * (sheet on small screens) or a link card.
  */
@@ -448,7 +448,7 @@ export function OthexMapLinks({
             onClick={() => setPanel({ kind: 'legend' })}
             aria-haspopup="dialog"
             data-testid="othex-map-legend-pill"
-            className="absolute bottom-6 left-2 z-[1000] min-h-[44px] rounded-full bg-card/95 px-4 text-sm text-foreground"
+            className="absolute bottom-6 left-[60px] z-[1000] min-h-[44px] rounded-full bg-card/95 px-4 text-sm text-foreground"
           >
             Legend
             {mode !== 'off' && graph.data ? ` · ${shown.length} links` : ''}

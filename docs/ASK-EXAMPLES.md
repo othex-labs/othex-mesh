@@ -1,40 +1,51 @@
 # Ask examples
 
-Things to try with `ask` on Public, #bot or #test. Every answer fits one message (135 characters or less).
+Things to try with `ask` on a channel the bot answers, or by DM. Each answer is one radio message, 135 characters by default. The operator can set the answer length from 40 to 400 characters: up to 155 an answer always fits one message, and a longer setting lets a long AI answer take up to three.
 
 Math, conversions, times, dates, the moon, jokes, dice, gold and coin prices, stocks, indexes, oil, currency rates and the keyword asks below are answered straight away and never count toward the daily ask limit.
 
+## Help on the air
+- `help`: the commands that are on, in one message, ending with `help ask for extras` when ask is on.
+- `help ask`: what ask does and every keyword below, in two messages (three when long names leave little room).
+- `help wx`, `help look`, `help radio`, `help money`, `help misc`: one message each of ask examples that need no AI call.
+- `help <cmd>`: one command's usage, e.g. `help weather`.
+
 ## Keyword asks
-A keyword first, then what it needs: one lookup, no LLM, never counted toward the daily ask limit. With no place, the bot's own radio area is used.
-- ask tide Fort Lauderdale
-- ask sun Key West
-- ask uv
-- ask air quality Tampa
-- ask quakes in california
-- ask storms
-- ask kp
-- ask solar
-- ask launches
-- ask iss
-- ask flight AA100
-- ask call W1AW
-- ask define ephemeral
-- ask wiki ada lovelace
-- ask score dolphins
-- ask meshmap
-- ask distance miami to orlando
-- ask los 30 6
-- ask fresnel 10
-- ask crypto
-- ask metals
-- ask stock tsla
-- ask market
-- ask rates
-- ask oil
-- ask time tokyo
-- ask convert 30 c
-- ask holidays
-- ask joke
+A keyword first, then what it needs: one lookup, no AI call, never counted toward the daily ask limit. They are listed here in the same order as `help ask`. With no place, the bot's own radio area is used. A keyword alone that needs more (`ask flight`, `ask grid`) answers with a one-line example. `sun` takes `in` before a place, so `ask sun tzu quotes` still goes to the AI.
+- `ask tide Fort Lauderdale`: the next high and low tides
+- `ask sun in Key West`: sunrise and sunset
+- `ask uv Tampa`: the UV index
+- `ask air quality Tampa`: the US air quality index
+- `ask quakes in california`: earthquakes of magnitude 2.5 and up in the past day
+- `ask storms`: tropical storms and hurricanes
+- `ask kp`: the Kp index
+- `ask solar`: solar conditions
+- `ask bands`: HF band conditions, day and night
+- `ask launches`: the next launches from Cape Canaveral and Kennedy (`ask launch world` for any site)
+- `ask iss`: where the space station is
+- `ask flight AA100`: a flight's live position
+- `ask call W1AW`: a US callsign
+- `ask define ephemeral`: a word's meaning
+- `ask wiki Ada Lovelace`: a Wikipedia summary
+- `ask score Dolphins`: a US team's last or next game
+- `ask meshmap`: nearby mesh contacts with a position, heard in the last 7 days
+- `ask distance Miami to Orlando`: how far apart two places are
+- `ask los 30 6`: the radio horizon for two antenna heights in feet
+- `ask fresnel 10`: the Fresnel zone for a path in miles
+- `ask wavelength 915`: the wavelength for a frequency in MHz
+- `ask grid EL96`, `ask grid 26.1 -80.1`: a grid square to and from latitude and longitude
+- `ask dbm 30`, `ask 5 w to dbm`: dBm and watts
+- `ask crypto`: Bitcoin, Ether and Solana
+- `ask metals`: gold, silver and platinum
+- `ask stock TSLA`: a stock quote
+- `ask market`: the S&P 500, Dow and Nasdaq
+- `ask rates`: Treasury yields
+- `ask oil`: US and Brent crude
+- `ask time Tokyo`: the time in a city
+- `ask convert 30 c`: a unit conversion
+- `ask holidays`: the next three US holidays
+- `ask joke`: a joke
+- `ask moon`: the moon phase and the next full and new moon
 
 ## Weather and sky
 - ask weather 33076

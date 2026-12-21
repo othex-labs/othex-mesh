@@ -1,6 +1,10 @@
 services:
   othex-mesh:
-    build: .
+    # The published image, for x86-64 and 64-bit ARM. :latest is the newest
+    # release, :edge follows main, :1.2.3 pins a version.
+    # To build from this folder instead, replace the image line with:
+    #   build: .
+    image: ghcr.io/othex-labs/othex-mesh:latest
 
     # Optional on Linux: run container as your host user to avoid root-owned files in ./data
     # This is less reliable for serial-device access than running as root and may require
@@ -45,6 +49,9 @@ services:
       # Bots stay off until you set a login (Basic Auth below or
       # MESHCORE_OTHEX_PASSWORD_FILE) and serve it over HTTPS.
       MESHCORE_DISABLE_BOTS: "true"
+      # Every page asks for a password; set it once after the first start
+      # (docs/INSTALL.md, Docker).
+      MESHCORE_OTHEX_PASSWORD_FILE: /app/data/password.hash
       # MESHCORE_BASIC_AUTH_USERNAME: changeme
       # MESHCORE_BASIC_AUTH_PASSWORD: changeme
       # MESHCORE_ENABLE_LOCAL_PRIVATE_KEY_EXPORT: "false"

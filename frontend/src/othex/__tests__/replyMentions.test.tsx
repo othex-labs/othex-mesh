@@ -310,7 +310,7 @@ describe('reply from the message list', () => {
     expect(onReply).toHaveBeenCalledWith('Dee', { messageId: 1, text: 'hello' });
   });
 
-  it('shows no Reply without the hook (upstream behavior)', () => {
+  it('shows no Reply without the hook (core behavior)', () => {
     render(<MessageList messages={[msg()]} contacts={[]} loading={false} />);
     expect(document.querySelector('[data-othex-reply]')).toBeNull();
   });
@@ -326,7 +326,7 @@ describe('replyInComposer', () => {
     expect(handle.replyTo).toHaveBeenLastCalledWith(null, undefined);
   });
 
-  it('falls back to upstream appendText / focus', () => {
+  it('falls back to core appendText / focus', () => {
     const handle = { appendText: vi.fn(), focus: vi.fn() };
     replyInComposer({ current: handle }, 'Bob');
     expect(handle.appendText).toHaveBeenCalledWith('@[Bob] ');

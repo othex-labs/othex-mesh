@@ -1,8 +1,9 @@
 """Split a reply into radio-sized parts.
 
-A MeshCore text payload is at most 160 bytes of UTF-8. On a channel the radio
-prepends ``"<node name>: "`` inside that budget, so the usable room per part is
-``160 - len(name.encode()) - 2``. Splits happen at spaces where possible and
+A MeshCore text payload is at most 155 bytes of UTF-8 if repeaters are to pass
+it on (see ``MAX_PAYLOAD_BYTES``). On a channel the radio prepends
+``"<node name>: "`` inside that budget, so the usable room per part is
+``155 - len(name.encode()) - 2``. Splits happen at spaces where possible and
 never inside a UTF-8 sequence or an emoji / combining cluster.
 """
 
@@ -11,7 +12,11 @@ from __future__ import annotations
 import re
 import unicodedata
 
-MAX_PAYLOAD_BYTES = 160
+# The radio takes up to 160 bytes, but with its 5-byte timestamp/flags header
+# anything over 155 encrypts to an 11th cipher block, and repeaters on the
+# mesh did not pass those on (0 of about 20 sends of 156-159 bytes were
+# repeated, while 155 and under were). 155 keeps every part repeatable.
+MAX_PAYLOAD_BYTES = 155
 MAX_PARTS = 3
 ELLIPSIS = "..."
 # MeshCore node names are at most 31 bytes; assume the worst when unknown.

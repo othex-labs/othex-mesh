@@ -1,3 +1,4 @@
+// Othex: kept name: browsers already store this under it (CONTRIBUTING.md, "Names that stay").
 const VISUALIZER_SETTINGS_KEY = 'remoteterm-visualizer-settings';
 
 export interface VisualizerSettings {

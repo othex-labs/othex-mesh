@@ -121,7 +121,7 @@ CACHE_SECONDS = 600
 TIMEOUT_SECONDS = 8.0
 UNAVAILABLE = "weather: not available right now"
 
-# WMO weather interpretation codes, shortened for a 160-byte radio message.
+# WMO weather interpretation codes, shortened for a 155-byte radio message.
 _WMO = {
     0: "clear",
     1: "mostly clear",

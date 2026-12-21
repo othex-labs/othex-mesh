@@ -1,12 +1,20 @@
 """Tests for MQTT publisher module."""
 
 import ssl
+import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from app.fanout.mqtt import MqttPublisher, _build_message_topic, _build_raw_packet_topic
+
+# Othex: the default Windows event loop cannot run MQTT, so the publisher stops
+# retrying there by design; Windows users run uvicorn with --loop asyncio:SelectorEventLoop.
+WINDOWS_NO_MQTT = pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="MQTT needs the selector loop (uvicorn --loop asyncio:SelectorEventLoop)",
+)
 
 
 def _make_settings(**overrides) -> SimpleNamespace:
@@ -303,6 +311,7 @@ class TestConnectionLoop:
         # Flag is consumed, not left armed for a future genuine (re)connect.
         assert pub._suppress_next_connect_toast is False
 
+    @WINDOWS_NO_MQTT
     @pytest.mark.asyncio
     async def test_reconnects_after_connection_failure(self):
         """Connection loop should retry after a connection error with backoff."""
@@ -360,6 +369,7 @@ class TestConnectionLoop:
 
             await pub.stop()
 
+    @WINDOWS_NO_MQTT
     @pytest.mark.asyncio
     async def test_backoff_increases_on_repeated_failures(self):
         """Backoff should double after each failure, capped at _backoff_max."""

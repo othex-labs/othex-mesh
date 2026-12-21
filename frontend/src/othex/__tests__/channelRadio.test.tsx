@@ -174,7 +174,7 @@ describe('channel info: on the radio or not', () => {
     pane(makeChannel(ON_KEY, '#hilltop', true));
     expect(await screen.findByText('On Main radio (Rowan), slot 3')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Put on radio' })).toBeNull();
-    expect(screen.queryByText('On Radio')).toBeNull(); // upstream badge replaced
+    expect(screen.queryByText('On Radio')).toBeNull(); // core badge replaced
   });
 
   it('stays out of the way when the radio is not protected', async () => {

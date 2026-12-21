@@ -12,8 +12,8 @@ are taken before anything slow is awaited, and given back if nothing reaches
 the radio (or the LLM fails without using tokens).
 
 Right before every transmission (each part, a send that waited for the radio
-lock, the radio's send command itself after upstream's awaited prep work,
-upstream's DM retries and channel echo-watchdog resend) the full authorization
+lock, the radio's send command itself after the core app's awaited prep work,
+the core app's DM retries and channel echo-watchdog resend) the full authorization
 is checked again with the current settings (:meth:`gate_now`), without taking
 a new rate slot. Turning the master switch off cancels queued replies and
 pending DM retries. The global, per-user and per-channel reply gaps are also
@@ -50,6 +50,7 @@ from typing import Any
 from app.othex.bot import policy, registry, store
 from app.othex.bot.builtin import fit
 from app.othex.bot.commands import (
+    HELP_TOPICS,
     MESSAGE_BREAK,
     PART_MARK_BYTES,
     Command,
@@ -62,7 +63,7 @@ from app.othex.bot.commands import (
     reply_labels,
 )
 from app.othex.bot.config import BotSettings, key_file_path, llm_base_url
-from app.othex.bot.instant import local_answer
+from app.othex.bot.instant import about_answer, local_answer
 from app.othex.bot.keywords import keyword_ask
 from app.othex.bot.llm import LlmClient, LlmResult, clean_answer, system_prompt
 from app.othex.bot.lookup import TOOLS, Lookups, clean_text, is_clock_question, is_follow_up
@@ -110,9 +111,9 @@ class SendBlocked(Exception):
 
 
 class GatedRadio:
-    """Stand-in for upstream's radio manager, used for bot sends only.
+    """Stand-in for the core app's radio manager, used for bot sends only.
 
-    Upstream's send services take the radio manager as a parameter and pass it
+    The core app's send services take the radio manager as a parameter and pass it
     on to their own DM retry task and channel echo-watchdog resend. Every radio
     operation through this wrapper re-runs the bot's authorization once the
     radio lock is held, right before anything is transmitted, so a send that
@@ -142,11 +143,11 @@ class GatedRadio:
 class _GatedMeshCore:
     """The radio handle inside a bot radio operation.
 
-    Upstream awaits contact loading, timestamp allocation, channel setup and
+    The core app awaits contact loading, timestamp allocation, channel setup and
     database writes between taking the radio and sending, so every command
     that puts something on the air (``send*``) checks the gate once more right
     before it runs. A refusal raises :class:`SendBlocked` before anything is
-    transmitted; upstream's own error path then drops the stored outgoing row
+    transmitted; the core app's own error path then drops the stored outgoing row
     and releases the timestamp, so the archive stays consistent.
     """
 
@@ -198,7 +199,7 @@ def _bots_disabled_source() -> str | None:
 
 def _protected_block(ctx: Context) -> str | None:
     """Protected radio mode: a channel reply only goes to a channel already in a
-    radio slot (upstream's send would refuse it anyway). None = allowed/unknown."""
+    radio slot (the core app's send would refuse it anyway). None = allowed/unknown."""
     if ctx.is_dm or not ctx.channel_key:
         return None
     try:
@@ -320,7 +321,7 @@ class BotEngine:
         # The whole ask (lookups, tool rounds, answer) ends within this.
         self.ask_budget = ASK_BUDGET_SECONDS
         self.radio_location: Callable[[], tuple[float, float] | None] = _radio_location
-        self.send: Callable[[Context, str], Awaitable[None]] = self._upstream_send
+        self.send: Callable[[Context, str], Awaitable[None]] = self._core_send
         self.read_only: Callable[[], bool] = _read_only
         self.bots_disabled: Callable[[], str | None] = _bots_disabled_source
         self.radio_name: Callable[[], str | None] = _radio_name
@@ -397,7 +398,7 @@ class BotEngine:
         A part that already holds the radio is not cut off mid-command (its
         send runs shielded, so the archive stays consistent); a part still
         waiting for the radio is stopped by the gate in :class:`GatedRadio`.
-        Upstream's channel echo watchdog cannot be cancelled from here; its
+        The core app's channel echo watchdog cannot be cancelled from here; its
         resend goes through :class:`GatedRadio` too, so it is refused.
         """
         count = 0
@@ -926,7 +927,9 @@ class BotEngine:
         counted toward the ask caps."""
         meta: dict[str, Any] = {"direct": cmd.direct}
         text = ""
-        if cmd.direct == "instant":
+        if cmd.direct == "about":
+            text = about_answer(cmd.arg, s.llm.operator_name or s.label) or ""
+        elif cmd.direct == "instant":
             text = local_answer(cmd.arg, policy.local_now(s, self.wall())) or ""
         else:
             look = self.lookups.session(mesh=self.mesh, here=self.radio_location(), now=self.wall())
@@ -973,7 +976,7 @@ class BotEngine:
     def _cap_answer(self, s: BotSettings, ctx: Context, text: str) -> str:
         """Cut an answer that ran long to the "Answer length" setting.
 
-        A one-message length (up to 160) also cuts to what fits in ONE radio
+        A one-message length (up to 155) also cuts to what fits in ONE radio
         message after the radio's name prefix, the "@[sender] " mention (on a
         channel) and the "bot: " mark, so the
         answer always goes out as one part. A longer setting may use more parts.
@@ -1042,11 +1045,22 @@ class BotEngine:
         cmd = parse_command(ctx.text, is_dm=ctx.is_dm, labels=reply_labels(s), names=self._names(s))
         if (
             cmd is not None
+            and cmd.name == "help"
+            and cmd.arg in HELP_TOPICS
+            and not (s is not None and registry.is_on(s.commands, "ask"))
+        ):
+            # "help wx" and the other ask topic pages exist only while ask is
+            # on; otherwise "help wx" is weather's usage, "help money" the
+            # !money game's, and "help look" no command at all.
+            target = registry.resolve(cmd.arg)
+            cmd = Command(name="help", arg=target) if target else None
+        if (
+            cmd is not None
             and not ctx.is_dm
             and not (ctx.sender_name or "").strip()
             and registry.switch(cmd.name) == "games"
         ):
-            # No sender name: upstream could not split "name [x]: text", so
+            # No sender name: the core app could not split "name [x]: text", so
             # the "command" may be part of a name and the player is unknown.
             return None
         return cmd
@@ -1262,7 +1276,7 @@ class BotEngine:
         Same rules as :meth:`decide` (switches, read-only, command on,
         conversation on, ban list, allow-lists, quiet hours) but takes no rate
         slot. Runs before each part, once the radio lock is held, and before
-        each upstream DM retry or echo resend of a bot reply.
+        each core DM retry or echo resend of a bot reply.
         """
         s = self.settings
         if self.bots_disabled():
@@ -1426,13 +1440,13 @@ class BotEngine:
         if not task.cancelled():
             task.exception()  # retrieved here; the awaiting reply logs it if still waiting
 
-    # ---- upstream send --------------------------------------------------
-    async def _upstream_send(self, ctx: Context, text: str) -> None:
-        """Send one part through upstream's send services (not its HTTP routes).
+    # ---- core send --------------------------------------------------
+    async def _core_send(self, ctx: Context, text: str) -> None:
+        """Send one part through the core app's send services (not its HTTP routes).
 
         The services take the radio manager, the DM retry scheduler and the
         retry sleep as parameters, so the bot passes a :class:`GatedRadio`, a
-        tracked scheduler and a sleep that re-checks authorization: upstream's
+        tracked scheduler and a sleep that re-checks authorization: the core app's
         own DM retries and channel echo resend obey the same gate.
         """
         from fastapi import HTTPException
@@ -1493,7 +1507,7 @@ class BotEngine:
         )
 
     def _schedule_retry(self, coro: Any) -> asyncio.Task:
-        """Upstream's DM retry scheduler for bot sends: tracked so it can be cancelled."""
+        """The core app's DM retry scheduler for bot sends: tracked so it can be cancelled."""
         task = asyncio.create_task(coro)
         self._retry_tasks.add(task)
         task.add_done_callback(self._retry_done)
@@ -1510,7 +1524,7 @@ class BotEngine:
             logger.warning("Othex bot DM retry failed: %s", type(exc).__name__)
 
     def _gated_sleep(self, ctx: Context) -> Callable[[float], Awaitable[None]]:
-        """Upstream's DM retry sleep: after each wait, stop unless still authorized."""
+        """The core app's DM retry sleep: after each wait, stop unless still authorized."""
 
         async def sleep_then_check(seconds: float) -> None:
             await self.sleep(seconds)
@@ -1658,7 +1672,7 @@ def _strip_sender(data: dict) -> str:
 def is_room_post(data: dict, contact: Any = None) -> bool:
     """Is this PRIV message a room-server post (not a private DM to us)?
 
-    Upstream stores room posts as PRIV messages in the room's conversation and
+    The core app stores room posts as PRIV messages in the room's conversation and
     marks them (app/services/dm_ingest.py, app/event_handlers.py): ``txt_type``
     2 (signed), ``signature`` holding the author's key prefix, and
     ``sender_key`` set to the author instead of the conversation key. The room

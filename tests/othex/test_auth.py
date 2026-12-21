@@ -31,6 +31,9 @@ from app.security import BasicAuthMiddleware, add_optional_basic_auth_middleware
 
 PASSWORD = "correct horse battery"
 
+# Windows has no Unix permission bits; the mode checks run everywhere else.
+UNIX_MODES = os.name != "nt"
+
 
 def _make_cert_der(name: str = "Othex Test CA") -> bytes:
     """A throwaway self-signed CA certificate (the key is never stored)."""
@@ -101,7 +104,7 @@ def _build_app(cfg) -> FastAPI:
         except WebSocketDisconnect:
             pass
 
-    # Mirror main.py: upstream basic auth first, then the Othex hooks.
+    # Mirror main.py: core basic auth first, then the Othex hooks.
     add_optional_basic_auth_middleware(
         app,
         SimpleNamespace(
@@ -113,7 +116,7 @@ def _build_app(cfg) -> FastAPI:
     pwa.install(app)
     auth.install(app, cfg)
 
-    # Like the upstream SPA fallback, registered after the hooks.
+    # Like the core SPA fallback, registered after the hooks.
     @app.get("/{path:path}")
     async def spa(path: str):
         return {"spa": path}
@@ -257,7 +260,8 @@ def test_session_key_file_is_private_and_stable(tmp_path):
     store = auth.AuthStore(cfg.othex_password_file)
     secret = store.secret()
     key_file = auth.session_key_path(store.password_file)
-    assert stat.S_IMODE(key_file.stat().st_mode) == 0o600
+    if UNIX_MODES:
+        assert stat.S_IMODE(key_file.stat().st_mode) == 0o600
     assert auth.AuthStore(cfg.othex_password_file).secret() == secret
 
 
@@ -420,10 +424,10 @@ def test_limiter_window_expires_and_success_resets():
     assert limiter.retry_after("10.0.0.3", now=2) == 0
 
 
-# ── Upstream behavior and ordering ────────────────────────────────────────
+# ── Core behavior and ordering ────────────────────────────────────────
 
 
-def test_no_password_file_keeps_upstream_basic_auth(tmp_path):
+def test_no_password_file_keeps_core_basic_auth(tmp_path):
     cfg = SimpleNamespace(
         othex_password_file="",
         othex_ca_cert_path="",
@@ -463,7 +467,7 @@ def test_main_app_installs_hooks():
     paths = [getattr(r, "path", "") for r in app.router.routes]
     for p in ("/othex/ca.crt", "/site.webmanifest"):
         assert p in paths
-    # Othex routes come before upstream's manifest and the SPA catch-all.
+    # Othex routes come before the core app's manifest and the SPA catch-all.
     first_manifest = paths.index("/site.webmanifest")
     assert app.router.routes[first_manifest].endpoint.__module__ == "app.othex.pwa"
     if "/{path:path}" in paths:
@@ -504,10 +508,12 @@ def test_cli_set_password_writes_private_file(tmp_path, monkeypatch):
     target = tmp_path / "cfg" / "password.hash"
     monkeypatch.setattr("sys.stdin", io.StringIO("a fine password\n"))
     assert auth.main(["set-password", "--file", str(target)]) == 0
-    assert stat.S_IMODE(target.stat().st_mode) == 0o600
+    if UNIX_MODES:
+        assert stat.S_IMODE(target.stat().st_mode) == 0o600
     assert auth.verify_password("a fine password", target.read_text())
     key_file = auth.session_key_path(target)
-    assert stat.S_IMODE(key_file.stat().st_mode) == 0o600
+    if UNIX_MODES:
+        assert stat.S_IMODE(key_file.stat().st_mode) == 0o600
 
 
 def test_cli_rejects_short_password(tmp_path, monkeypatch):
@@ -713,7 +719,8 @@ def test_logout_revokes_on_the_server_and_closes_sockets(tmp_path):
     store = auth.AuthStore(cfg.othex_password_file)
     assert not store.session_valid(token)
     revoked = auth.revoked_path(store.password_file)
-    assert stat.S_IMODE(revoked.stat().st_mode) == 0o600
+    if UNIX_MODES:
+        assert stat.S_IMODE(revoked.stat().st_mode) == 0o600
 
 
 def test_new_session_key_signs_everyone_out(tmp_path):
@@ -947,7 +954,7 @@ def test_password_login_turns_off_credentialed_cors(tmp_path):
 
     without = app_with_cors()
     auth.install(without, SimpleNamespace(othex_password_file="", othex_ca_cert_path=""))
-    assert cors_kwargs(without)["allow_credentials"] is True  # upstream unchanged
+    assert cors_kwargs(without)["allow_credentials"] is True  # core unchanged
 
 
 def test_session_probe_tells_the_ui_whether_login_is_on(tmp_path):

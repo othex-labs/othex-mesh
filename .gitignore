@@ -18,7 +18,7 @@ frontend/prebuilt/
 frontend/.eslintcache
 
 # Release artifacts
-remoteterm-prebuilt-frontend-v*.zip
+othex-mesh-prebuilt-frontend-v*.zip
 
 # reference libraries
 references/
@@ -31,6 +31,8 @@ references/
 docker-compose.yml
 docker-compose.yaml
 .docker-certs/
+# Othex: the Docker env file (docs/INSTALL.md)
+othex-mesh.env
 
 # HA test environment (created by scripts/setup/start_ha_test_env.sh)
 ha_test_config/

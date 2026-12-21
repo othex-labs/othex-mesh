@@ -85,7 +85,7 @@ describe('othexHandleApiError', () => {
     expect(decodeURIComponent(url.split('next=')[1])).toBe(`/#channel/${channelRef(key)}/test`);
   });
 
-  it('leaves upstream basic-auth 401s alone', () => {
+  it('leaves core basic-auth 401s alone', () => {
     othexHandleApiError(401, 'Unauthorized');
     expect(assign).not.toHaveBeenCalled();
   });

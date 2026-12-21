@@ -5,6 +5,7 @@ import aiosqlite
 logger = logging.getLogger(__name__)
 
 
+# Othex: kept name: a migration that has run everywhere; #remoteterm is a public mesh channel (CONTRIBUTING.md, "Names that stay").
 async def migrate(conn: aiosqlite.Connection) -> None:
     """Seed the #remoteterm hashtag channel so new installs have it by default.
 

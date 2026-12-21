@@ -1,3 +1,4 @@
+// Othex: kept name: browsers already store this under it (CONTRIBUTING.md, "Names that stay").
 const ENABLED_KEY = 'remoteterm-text-replace-enabled';
 const MAP_KEY = 'remoteterm-text-replace-map';
 
