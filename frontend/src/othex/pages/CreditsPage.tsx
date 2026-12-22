@@ -117,8 +117,8 @@ export default function CreditsPage() {
               Leaflet with OpenStreetMap, OpenTopoMap and Esri tiles; meshpic.org for image links;
               and public APIs for the bot: DuckDuckGo, Google News, ESPN, Yahoo Finance, CoinGecko,
               gold-api.com, Wikipedia, NOAA Tides and Currents, NOAA SWPC, the National Hurricane
-              Center, Open-Meteo, USGS, hamqsl.com, Launch Library 2, wheretheiss.at, adsb.lol,
-              callook.info and dictionaryapi.dev.
+              Center, Open-Meteo, zippopotam.us, USGS, hamqsl.com, Launch Library 2, wheretheiss.at,
+              adsb.lol, callook.info and dictionaryapi.dev.
             </p>
           </li>
         </ul>

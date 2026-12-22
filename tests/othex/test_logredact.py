@@ -125,3 +125,63 @@ def test_main_app_has_the_filter():
 
     access = logging.getLogger(logredact.ACCESS_LOGGER)
     assert any(isinstance(f, logredact.AccessLogRedactor) for f in access.filters)
+
+
+@pytest.mark.parametrize(
+    ("path", "logged"),
+    [
+        ("/api/messages?limit=50&q=blue%20boat&offset=0", "?limit=50&q=<redacted>&offset=0"),
+        ("/api/messages?q=blue+boat", "?q=<redacted>"),
+        ("/api/messages?Q=blue", "?Q=<redacted>"),
+        ("/api/messages?%71=blue", "?%71=<redacted>"),
+        ("/api/messages?q=red;blue&limit=5", "?q=<redacted>&limit=5"),
+        ("/api/messages?limit=5;q=blue", "?limit=5;q=<redacted>"),
+        ('/api/messages?q=red"blue', "?q=<redacted>"),
+        ("/api/messages?q=red?blue", "?q=<redacted>"),
+        ("/api/messages?q=?blue&limit=5", "?q=<redacted>&limit=5"),
+        ("/api/messages?limit=5?q=blue", "?limit=5?q=<redacted>"),
+        ("/api/messages??q=blue", "??q=<redacted>"),
+        ("/api/othex/analyzer/nodes?search=blue", "?search=<redacted>"),
+        ("/api/contacts/analytics?name=blue", "?name=<redacted>"),
+    ],
+)
+def test_what_somebody_searched_for_is_not_logged(path, logged):
+    assert logredact.redact(path) == path.split("?")[0] + logged
+    line = f'"GET {path} HTTP/1.1" 200'  # and in a finished line, with nothing else gone
+    assert logredact.redact(line) == f'"GET {path.split("?")[0]}{logged} HTTP/1.1" 200'
+    assert logredact.redact(f'"{path}" 200') == f'"{path.split("?")[0]}{logged}" 200'
+
+
+# Query values that are no words of a person: a kind out of a fixed list, a number list, an
+# id made by this app, or a key (long hex, which is redacted wherever it stands)
+FIXED = {"type", "kind", "ids", "device", "channel", "contact"}
+
+
+def test_every_text_a_request_line_can_carry_is_covered():
+    """A new route with a free-text query value has to be redacted, or listed above."""
+    from app.main import app
+
+    words = set()
+    for methods in app.openapi()["paths"].values():
+        for route in methods.values():
+            for p in route.get("parameters", []):
+                kinds = p["schema"].get("anyOf", [p["schema"]])
+                if p["in"] == "query" and any(k.get("type") == "string" for k in kinds):
+                    words.add(p["name"])
+    assert {"q", "search", "name"} <= words
+    kept = {w for w in words if "blue" in logredact.redact(f"/api/x?{w}=blue")}
+    assert kept - FIXED == set()
+
+
+def test_the_support_snapshot_has_no_search_words():
+    """The request line as uvicorn writes it, in both places it goes to."""
+    import app.main  # noqa: F401  (sets the logging up)
+    from app import config
+
+    logging.getLogger("uvicorn.access").info(
+        '%s - "%s %s HTTP/%s" %d',
+        *("127.0.0.1:5", "GET", "/api/messages?limit=5&q=blue%20boat", "1.1", 200),
+    )
+    lines = "\n".join(config.get_recent_log_lines())
+    assert "/api/messages?limit=5&q=<redacted>" in lines
+    assert "blue" not in lines

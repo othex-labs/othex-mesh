@@ -33,5 +33,13 @@ tests/
 
 # Other
 references/
-*.pem
+certs/
+.docker-certs/
+**/*.pem
+**/*.key
+**/*.crt
+**/*.env
+**/*.db
+**/*.db-*
+othex/
 .env*

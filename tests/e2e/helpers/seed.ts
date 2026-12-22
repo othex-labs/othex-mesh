@@ -1,10 +1,6 @@
 import { execSync } from 'child_process';
-import path from 'path';
 import crypto from 'crypto';
-
-const ROOT = path.resolve(__dirname, '..', '..', '..');
-const DEFAULT_E2E_DB = path.join(ROOT, 'tests', 'e2e', '.tmp', 'e2e-test.db');
-const DB_PATH = process.env.MESHCORE_DATABASE_PATH ?? DEFAULT_E2E_DB;
+import { runDatabase } from './database';
 
 interface SeedOptions {
   channelName: string;
@@ -26,9 +22,7 @@ const script = String.raw`python3 - <<'PY'
 import base64, json, os, sqlite3, time
 
 payload = json.loads(base64.b64decode(os.environ['PAYLOAD']).decode())
-root = payload['root']
-db_path = payload.get('db_path') or os.path.join(root, 'data', 'meshcore.db')
-os.makedirs(os.path.dirname(db_path), exist_ok=True)
+db_path = payload['db_path']
 conn = sqlite3.connect(db_path)
 conn.execute('PRAGMA journal_mode=WAL;')
 conn.row_factory = sqlite3.Row
@@ -142,8 +136,7 @@ export function seedChannelMessages(options: SeedOptions) {
   );
   runPython({
     action: 'seed_channel',
-    root: ROOT,
-    db_path: DB_PATH,
+    db_path: runDatabase(),
     name: options.channelName,
     key_hex: keyHex,
     opts: {
@@ -234,8 +227,7 @@ export function injectEncryptedGroupText(options: EncryptedGroupTextOptions) {
   const { rawHex, payloadHash } = buildEncryptedGroupTextPacket(options);
   runPython({
     action: 'inject_raw_packet',
-    root: ROOT,
-    db_path: DB_PATH,
+    db_path: runDatabase(),
     hex_data: rawHex,
     payload_hash: payloadHash,
   });
@@ -248,8 +240,7 @@ export function seedChannelUnread(options: SeedReadStateOptions) {
   );
   runPython({
     action: 'seed_unread',
-    root: ROOT,
-    db_path: DB_PATH,
+    db_path: runDatabase(),
     name: options.channelName,
     key_hex: keyHex,
     unread: options.unreadCount,

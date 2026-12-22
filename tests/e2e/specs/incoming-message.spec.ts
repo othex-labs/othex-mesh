@@ -1,5 +1,6 @@
 import { test, expect, nudgeEchoBot } from '../helpers/meshTrafficTest';
 import { createChannel, getChannels, getMessages } from '../helpers/api';
+import { E2E_ECHO_CHANNEL } from '../helpers/env';
 
 /**
  * These tests wait for real incoming messages from the mesh network.
@@ -8,30 +9,8 @@ import { createChannel, getChannels, getMessages } from '../helpers/api';
  */
 
 const CHANNELS = [
-  '#flightless', '#bot', '#snoco', '#skagit', '#edmonds', '#bachelorette',
-  '#emergency', '#furry', '#public', '#puppy', '#foobar', '#capitolhill',
-  '#hamradio', '#icewatch', '#saucefamily', '#scvsar', '#startrek', '#metalmusic',
-  '#seattle', '#vanbot', '#bot-van', '#lynden', '#bham', '#sipesbot', '#psrg',
-  '#testing', '#olybot', '#test', '#ve7rva', '#wardrive', '#kitsap', '#tacoma',
-  '#rats', '#pdx', '#olympia', '#bot2', '#transit', '#salishmesh', '#meshwar',
-  '#cats', '#jokes', '#decode', '#whatcom', '#bot-oly', '#sports', '#weather',
-  '#wasma', '#ravenna', '#northbend', '#dsa', '#oly-bot', '#grove', '#cars',
-  '#bellingham', '#baseball', '#mariners', '#eugene', '#victoria', '#vimesh',
-  '#bot-pdx', '#chinese', '#miro', '#poop', '#papa', '#uw', '#renton',
-  '#general', '#bellevue', '#eastside', '#bit', '#dev', '#farts', '#protest',
-  '#gmrs', '#pri', '#boob', '#baga', '#fun', '#w7dk', '#wedgwood', '#bots',
-  '#sounders', '#steelhead', '#uetfwf', '#ballard', '#at', '#1234567', '#funny',
-  '#abbytest', '#abird', '#afterparty', '#arborheights', '#atheist', '#auburn',
-  '#bbs', '#blog', '#bottest', '#cascadiamesh', '#chat', '#checkcheck',
-  '#civicmesh', '#columbiacity', '#dad', '#dmaspace', '#droptable', '#duvall',
-  '#dx', '#emcomm', '#finnhill', '#foxden', '#freebsd', '#greenwood', '#howlbot',
-  '#idahomesh', '#junk', '#kraken', '#kremwerk', '#maplemesh', '#meshcore',
-  '#meshmonday', '#methow', '#minecraft', '#newwestminster', '#northvan',
-  '#ominous', '#pagan', '#party', '#place', '#pokemon', '#portland', '#rave',
-  '#raving', '#rftest', '#richmond', '#rolston', '#salishtest', '#saved',
-  '#seahawks', '#sipebot', '#slumbermesh', '#snoqualmie', '#southisland',
-  '#sydney', '#tacobot', '#tdeck', '#trans', '#ubc', '#underground', '#van-bot',
-  '#vancouver', '#vashon', '#wardriving', '#wormhole', '#yelling', '#zork',
+  E2E_ECHO_CHANNEL, '#bot', '#test', '#testing', '#general', '#public', '#emergency', '#weather',
+  '#hamradio', '#emcomm', '#chat', '#meshcore', '#wardriving', '#jokes', '#sports',
 ];
 
 // 3 minute timeout for waiting on mesh traffic
@@ -55,9 +34,6 @@ test.describe('Incoming mesh messages', () => {
   });
 
   test('receive an incoming message in any channel', { tag: '@mesh-traffic' }, async ({ page }) => {
-    // Nudge echo bot on #flightless — may generate an incoming packet quickly
-    await nudgeEchoBot();
-
     await page.goto('/');
     await expect(page.getByRole('status', { name: 'Radio OK' })).toBeVisible();
 
@@ -68,6 +44,9 @@ test.describe('Incoming mesh messages', () => {
       const msgs = await getMessages({ type: 'CHAN', conversation_key: ch.key, limit: 1 });
       baselineCounts.set(ch.key, msgs.length > 0 ? msgs[0].id : 0);
     }
+
+    // Only now: the echo bot may answer within a second, and its answer has to count as new
+    await nudgeEchoBot();
 
     // Poll for a new incoming message across all channels
     let foundChannel: string | null = null;
@@ -106,9 +85,6 @@ test.describe('Incoming mesh messages', () => {
   });
 
   test('incoming message with path shows hop badge and path modal', { tag: '@mesh-traffic' }, async ({ page }) => {
-    // Nudge echo bot on #flightless — may generate an incoming packet quickly
-    await nudgeEchoBot();
-
     await page.goto('/');
     await expect(page.getByRole('status', { name: 'Radio OK' })).toBeVisible();
 
@@ -119,6 +95,9 @@ test.describe('Incoming mesh messages', () => {
       const msgs = await getMessages({ type: 'CHAN', conversation_key: ch.key, limit: 1 });
       baselineCounts.set(ch.key, msgs.length > 0 ? msgs[0].id : 0);
     }
+
+    // Only now: the echo bot may answer within a second, and its answer has to count as new
+    await nudgeEchoBot();
 
     // Wait for any incoming message that has path data
     let foundChannel: string | null = null;

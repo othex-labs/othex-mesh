@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi import HTTPException
 
+from app.radio import RadioOperationBusyError
 from app.services.radio_runtime import RadioRuntime
 
 
@@ -37,8 +38,12 @@ class _Manager:
 
 
 def test_uses_latest_manager_from_getter():
-    first = _Manager(meshcore="mc1", is_connected=True, connection_info="first")
-    second = _Manager(meshcore="mc2", is_connected=True, connection_info="second")
+    first = _Manager(
+        meshcore="mc1", is_connected=True, is_setup_complete=True, connection_info="first"
+    )
+    second = _Manager(
+        meshcore="mc2", is_connected=True, is_setup_complete=True, connection_info="second"
+    )
     current = {"manager": first}
     runtime = RadioRuntime(lambda: current["manager"])
 
@@ -55,6 +60,12 @@ def test_require_connected_preserves_http_semantics():
     runtime = RadioRuntime(
         _Manager(meshcore=None, is_connected=True, is_setup_in_progress=True),
     )
+    with pytest.raises(HTTPException, match="Radio is initializing") as exc:
+        runtime.require_connected()
+    assert exc.value.status_code == 423
+
+    # connected, but its start-up failed and is tried again
+    runtime = RadioRuntime(_Manager(meshcore="mc", is_connected=True, is_setup_complete=False))
     with pytest.raises(HTTPException, match="Radio is initializing") as exc:
         runtime.require_connected()
     assert exc.value.status_code == 423
@@ -90,7 +101,7 @@ def test_require_connected_returns_fresh_meshcore_after_connectivity_check():
 
 @pytest.mark.asyncio
 async def test_radio_operation_delegates_to_current_manager():
-    manager = _Manager(meshcore="meshcore", is_connected=True)
+    manager = _Manager(meshcore="meshcore", is_connected=True, is_setup_complete=True)
     runtime = RadioRuntime(manager)
 
     async with runtime.radio_operation("sync_contacts", pause_polling=True) as mc:
@@ -114,3 +125,20 @@ async def test_lifecycle_passthrough_methods_delegate_to_current_manager():
     manager.start_connection_monitor.assert_awaited_once()
     manager.stop_connection_monitor.assert_awaited_once()
     manager.disconnect.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_radio_that_is_starting_is_left_alone():
+    """Looked at once it is held: it may have connected anew while a request waited."""
+    manager = _Manager(meshcore="mc", is_connected=True, is_setup_complete=False)
+    runtime = RadioRuntime(manager)
+    with pytest.raises(HTTPException, match="Radio is initializing") as exc:
+        async with runtime.radio_operation("send"):
+            pytest.fail("the radio was handed out")
+    assert exc.value.status_code == 423
+    with pytest.raises(RadioOperationBusyError):  # background work comes again
+        async with runtime.radio_operation("poll", blocking=False):
+            pytest.fail("the radio was handed out")
+    async with runtime.radio_operation("support_snapshot", also_starting=True) as mc:
+        assert mc == "mc"
+    assert manager.calls[-1] == ("support_snapshot", {})

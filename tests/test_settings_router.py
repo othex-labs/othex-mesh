@@ -1,12 +1,14 @@
 """Tests for settings router endpoints and validation behavior."""
 
-from unittest.mock import AsyncMock, patch
+import asyncio
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import HTTPException
 from meshcore import EventType
 
 from app.models import CONTACT_TYPE_REPEATER, AppSettings, ContactUpsert
+from app.radio import radio_manager
 from app.repository import AppSettingsRepository, ContactRepository
 from app.routers.settings import (
     AppSettingsUpdate,
@@ -186,6 +188,122 @@ class TestUpdateSettings:
             FORCE_UNSCOPED_FRAME, [EventType.OK, EventType.ERROR]
         )
         mock_mc.commands.set_flood_scope.assert_not_awaited()
+
+
+class TestRegionOnTheConfirmedRadio:
+    """Othex: the region is written to the radio, so it follows the radio confirmed."""
+
+    @pytest.fixture
+    def radio(self, monkeypatch):
+        mc = MagicMock()
+        mc.self_info = {"public_key": "aa" * 32, "name": "Base"}
+        mc.commands.set_flood_scope = AsyncMock(return_value=MagicMock(type=EventType.OK))
+        monkeypatch.setattr(radio_manager, "_meshcore", mc)
+        monkeypatch.setattr(type(radio_manager), "is_connected", True)
+        return mc
+
+    @pytest.mark.asyncio
+    async def test_another_radio_connected_since_is_left_alone(self, test_db, radio):
+        async def save():
+            return await update_settings(AppSettingsUpdate(flood_scope="West"), "AA" * 32)
+
+        async with radio_manager.radio_operation("busy"):
+            task = asyncio.create_task(save())
+            await asyncio.sleep(0.05)
+            radio.self_info["public_key"] = "bb" * 32
+        with pytest.raises(HTTPException) as err:
+            await task
+        assert err.value.status_code == 409 and "different radio" in err.value.detail
+        radio.commands.set_flood_scope.assert_not_awaited()
+        assert (await AppSettingsRepository.get()).flood_scope == ""
+
+        radio.self_info["public_key"] = "aa" * 32
+        assert (await save()).flood_scope == "#West"
+        radio.commands.set_flood_scope.assert_awaited_once_with("#West")
+
+    @pytest.mark.asyncio
+    async def test_saved_while_no_radio_is_connected(self, test_db, radio, monkeypatch):
+        """The setting belongs to the server; every radio gets it when it connects."""
+        monkeypatch.setattr(type(radio_manager), "is_connected", False)
+        saved = await update_settings(AppSettingsUpdate(flood_scope="West"), "aa" * 32)
+        assert saved.flood_scope == "#West"
+        radio.commands.set_flood_scope.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("which", ["the one confirmed", "another"])
+    async def test_a_radio_that_connects_while_it_is_saved(
+        self, test_db, radio, monkeypatch, which
+    ):
+        """Only the radio that was confirmed gets it written; the setting is saved anyway."""
+        monkeypatch.setattr(type(radio_manager), "is_connected", False)
+        real_update = AppSettingsRepository.update
+
+        async def update(**kwargs):
+            saved = await real_update(**kwargs)
+            monkeypatch.setattr(type(radio_manager), "is_connected", True)
+            return saved
+
+        monkeypatch.setattr(AppSettingsRepository, "update", update)
+        if which == "another":
+            radio.self_info["public_key"] = "bb" * 32
+            with pytest.raises(HTTPException) as err:
+                await update_settings(AppSettingsUpdate(flood_scope="West"), "aa" * 32)
+            assert err.value.status_code == 409 and "saved on the server" in err.value.detail
+            radio.commands.set_flood_scope.assert_not_awaited()
+        else:
+            await update_settings(AppSettingsUpdate(flood_scope="West"), "aa" * 32)
+            radio.commands.set_flood_scope.assert_awaited_once_with("#West")
+        assert (await AppSettingsRepository.get()).flood_scope == "#West"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("answer", ["refused", "none", "lost"])
+    async def test_a_region_the_radio_did_not_take_is_said(self, test_db, radio, answer):
+        """Saved for the server, and everything else in the request is done too."""
+        failed = {
+            "refused": AsyncMock(return_value=MagicMock(type=EventType.ERROR, payload={})),
+            "none": AsyncMock(return_value=None),
+            "lost": AsyncMock(side_effect=ConnectionError("gone")),
+        }
+        radio.commands.set_flood_scope = failed[answer]
+        change = AppSettingsUpdate(flood_scope="West", known_regions=["West"])
+        with patch("app.routers.settings.asyncio.create_task") as task:
+            task.side_effect = lambda coro: coro.close()
+            with pytest.raises(HTTPException) as err:
+                await update_settings(change, "aa" * 32)
+            task.assert_called_once()  # stored messages get their region all the same
+            assert err.value.status_code == 502 and "saved on the server" in err.value.detail
+            saved = await update_settings(change)  # without a confirmed radio: as ever
+        assert saved.flood_scope == "#West" and saved.known_regions == ["West"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("protected", [True, False])
+    async def test_says_when_the_radio_gets_the_region_after_all(
+        self, test_db, radio, monkeypatch, protected
+    ):
+        monkeypatch.setattr("app.othex.readonly.protect_enabled", lambda: protected)
+        radio.commands.set_flood_scope = AsyncMock(return_value=None)
+        with pytest.raises(HTTPException) as err:
+            await update_settings(AppSettingsUpdate(flood_scope="West"), "aa" * 32)
+        assert ("next time it connects" in err.value.detail) is not protected
+        assert ("save another region" in err.value.detail) is protected
+
+
+class TestRegionWhileTheRadioStarts:
+    @pytest.mark.asyncio
+    async def test_the_radio_is_not_written(self, test_db, monkeypatch):
+        """Confirmed for a radio: later. Else it is saved, and the start-up applies it."""
+        mc = MagicMock(is_connected=True)
+        mc.self_info = {"public_key": "aa" * 32}
+        mc.commands.set_flood_scope = AsyncMock(return_value=MagicMock(type=EventType.OK))
+        monkeypatch.setattr(radio_manager, "_meshcore", mc)
+        monkeypatch.setattr(radio_manager, "_setup_complete", False)
+        change = AppSettingsUpdate(flood_scope="West")
+        with pytest.raises(HTTPException) as exc:
+            await update_settings(change, "aa" * 32)
+        assert exc.value.status_code == 423
+        assert (await AppSettingsRepository.get()).flood_scope == ""
+        assert (await update_settings(change)).flood_scope == "#West"
+        mc.commands.set_flood_scope.assert_not_awaited()
 
 
 class TestToggleFavorite:

@@ -48,6 +48,8 @@ export function parseOthexHash(hash: string): OthexRoute | null {
     }
   }
   if (page === 'node') return arg ? { page: 'node', arg } : { page: 'nodes' };
+  // Radio controls of one radio in the profile, by its id
+  if (page === 'radio' && arg && /^[1-9]\d*$/.test(arg)) return { page: 'radio', arg };
   return { page: page as OthexPageId };
 }
 

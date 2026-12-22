@@ -2,8 +2,10 @@ import asyncio
 import logging
 from datetime import UTC, datetime
 
+from app.othex import onair
 from app.othex import push_alerts as othex_alerts  # Othex: queued messages stay quiet
-from app.othex.queue_tap import hold_link, open_tap, queue_tap, release_link
+from app.othex.gate import hand_over
+from app.othex.queue_tap import hold_link, open_tap, queue_tap, reads_by_itself, release_link
 
 logger = logging.getLogger(__name__)
 
@@ -30,7 +32,7 @@ async def run_post_connect_setup(radio_manager) -> None:
     """Run shared radio initialization after a transport connection succeeds."""
     from app.config import settings as app_settings_config
     from app.event_handlers import register_event_handlers
-    from app.keystore import export_and_store_private_key
+    from app.keystore import export_and_store_private_key, keep_only_key_of
     from app.radio_sync import (
         drain_pending_messages,
         get_radio_channel_limit,
@@ -65,16 +67,30 @@ async def run_post_connect_setup(radio_manager) -> None:
                 if not mc:
                     return
                 hold_link(mc)  # Othex: until the slots and the queue are read (queue_tap)
+                # Othex: an earlier try that stopped half way may have left the reader on.
+                # Nothing leaves the queue before this try knows the slots.
+                if reads_by_itself(mc):
+                    await mc.stop_auto_message_fetching()
+                from app.othex.radios import manager as othex_radios
 
                 # Register event handlers against the locked, current transport.
-                register_event_handlers(mc)
+                # Othex: they hold what comes in until it is noted which radio this is, and
+                # its key is there (a route and the ack in it cannot be read without).
+                known = asyncio.Event()
+                register_event_handlers(mc, known)
                 # Othex: a listen-mode radio's adverts and overwrites keep the
                 # on-radio count right (nothing is written to the radio).
                 from app.othex import radiocontacts as othex_radiocontacts
 
                 othex_radiocontacts.register(mc)
-
-                await export_and_store_private_key(mc)
+                hand_over(mc)  # Othex: what came in before the handlers above were there
+                try:
+                    await othex_radios.note_main_radio(mc)
+                    # Othex: this radio may not give its key; the one before had another
+                    keep_only_key_of((mc.self_info or {}).get("public_key"))
+                    await export_and_store_private_key(mc)
+                finally:
+                    known.set()
 
                 from app.othex import readonly as othex_readonly
 
@@ -139,6 +155,7 @@ async def run_post_connect_setup(radio_manager) -> None:
                     if "path_hash_mode" in payload and isinstance(payload["path_hash_mode"], int):
                         radio_manager.path_hash_mode = payload["path_hash_mode"]
                         radio_manager.path_hash_mode_supported = True
+                        onair.note(mc, onair.PATH, radio_manager.path_hash_mode)
 
                     if _captured_frame:
                         # Raw-frame fallback / completion:
@@ -166,6 +183,7 @@ async def run_post_connect_setup(radio_manager) -> None:
                         ):
                             radio_manager.path_hash_mode = raw[81]
                             radio_manager.path_hash_mode_supported = True
+                            onair.note(mc, onair.PATH, radio_manager.path_hash_mode)
                             logger.warning(
                                 "path_hash_mode=%d extracted from raw frame "
                                 "(stale .pyc? try: rm %s)",
@@ -220,16 +238,24 @@ async def run_post_connect_setup(radio_manager) -> None:
                 # path can pick the correct firmware command.
                 from app.region_scope import normalize_region_scope
                 from app.repository import AppSettingsRepository
-                from app.services.flood_scope import set_radio_flood_scope
+                from app.services.flood_scope import not_taken, set_radio_flood_scope
 
                 app_settings = await AppSettingsRepository.get()
                 scope = normalize_region_scope(app_settings.flood_scope)
                 try:
                     if not listen_sync:
-                        await set_radio_flood_scope(
+                        result = await set_radio_flood_scope(
                             mc, scope, fw_ver=radio_manager.firmware_ver_code
                         )
-                        logger.info("Applied flood_scope=%r", scope or "(disabled)")
+                        if (failure := not_taken(result)) is None:
+                            logger.info("Applied flood_scope=%r", scope or "(disabled)")
+                        else:  # Othex
+                            logger.log(
+                                logging.WARNING if scope else logging.INFO,
+                                "The radio did not take flood_scope=%r: %s",
+                                scope or "(disabled)",
+                                failure,
+                            )
                 except Exception as exc:
                     logger.warning("Failed to apply configured flood scope to radio: %s", exc)
 

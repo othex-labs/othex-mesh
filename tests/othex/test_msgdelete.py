@@ -12,8 +12,13 @@ from fastapi import FastAPI, HTTPException
 from meshcore import EventType
 
 import app.services.message_send as message_send_service
-from app.othex import meshobs, msgdelete, radio_store
-from app.repository import ChannelRepository, MessageRepository, RawPacketRepository
+from app.othex import meshobs, msgdelete, onair, radio_store
+from app.repository import (
+    AppSettingsRepository,
+    ChannelRepository,
+    MessageRepository,
+    RawPacketRepository,
+)
 from app.repository.settings import StatisticsRepository
 
 CHAN = "AB" * 16
@@ -466,6 +471,7 @@ async def test_pending_dm_retry_stops_once_deleted(mdb, monkeypatch):
         await msgdelete.delete_message(mid)  # deleted while the retry waits
 
     await message_send_service._retry_direct_message_until_acked(
+        othex_sender=message_send_service._othex_sender(mc),
         contact=contact,
         text="retry me",
         message_id=mid,
@@ -480,17 +486,26 @@ async def test_pending_dm_retry_stops_once_deleted(mdb, monkeypatch):
     mc.commands.send_msg.assert_not_called()
 
 
+async def _watchdog(mid, radio, mc):
+    """The watchdog of a message of ours, with the automatic resend on."""
+    await AppSettingsRepository.update(auto_resend_channel=True)
+    channel = await ChannelRepository.get_by_key(CHAN)
+    assert channel is not None
+    await message_send_service._channel_echo_watchdog(
+        message_id=mid,
+        radio_manager=radio,
+        broadcast_fn=MagicMock(),
+        error_broadcast_fn=MagicMock(),
+        route=message_send_service._SendRoute(message_send_service.SCOPE_UNSET, onair.now(mc)),
+    )
+
+
 async def test_channel_echo_resend_skipped_once_deleted(mdb, monkeypatch):
     monkeypatch.setattr(message_send_service, "ECHO_WATCHDOG_DELAY_SECONDS", 0)
     mid = await _chan(text="MyNode: watch me")
     await msgdelete.delete_message(mid)
     mc = _mc()
-    await message_send_service._channel_echo_watchdog(
-        message_id=mid,
-        radio_manager=_radio_manager(mc),
-        broadcast_fn=MagicMock(),
-        error_broadcast_fn=MagicMock(),
-    )
+    await _watchdog(mid, _radio_manager(mc), mc)
     mc.commands.send_chan_msg.assert_not_called()
 
 
@@ -534,6 +549,7 @@ async def test_dm_retry_deleted_while_preparing_is_not_sent(mdb, monkeypatch):
         return None
 
     await message_send_service._retry_direct_message_until_acked(
+        othex_sender=message_send_service._othex_sender(mc),
         contact=contact,
         text="prep then stop",
         message_id=mid,
@@ -546,6 +562,39 @@ async def test_dm_retry_deleted_while_preparing_is_not_sent(mdb, monkeypatch):
         message_repository=repo,
     )
     mc.commands.add_contact.assert_awaited()
+    mc.commands.send_msg.assert_not_called()
+
+
+@pytest.mark.parametrize("step", ["add_contact", "reset_path"])
+async def test_dm_retry_acknowledged_while_preparing_is_not_sent(mdb, monkeypatch, step):
+    monkeypatch.setattr(message_send_service, "DM_SEND_MAX_ATTEMPTS", 2)
+    mid = await _dm(text="heard after all")
+    mc = _mc()
+    acks = []
+
+    async def then_acknowledged(_arg):
+        acks.append(step)
+        return MagicMock(type=EventType.OK, payload={})
+
+    setattr(mc.commands, step, AsyncMock(side_effect=then_acknowledged))
+    repo = MagicMock()
+    repo.get_ack_and_paths = AsyncMock(side_effect=lambda _id: (len(acks), None))
+    contact = MagicMock(public_key=PEER)
+    contact.to_radio_dict = MagicMock(return_value={"public_key": PEER})
+    await message_send_service._retry_direct_message_until_acked(
+        othex_sender=message_send_service._othex_sender(mc),
+        contact=contact,
+        text="heard after all",
+        message_id=mid,
+        sender_timestamp=int(time.time()),
+        radio_manager=_radio_manager(mc),
+        track_pending_ack_fn=MagicMock(return_value=True),
+        broadcast_fn=MagicMock(),
+        wait_timeout_ms=10,
+        sleep_fn=AsyncMock(),
+        message_repository=repo,
+    )
+    assert acks == [step]
     mc.commands.send_msg.assert_not_called()
 
 
@@ -593,12 +642,7 @@ async def test_echo_resend_deleted_while_slot_is_set_is_not_sent(mdb, monkeypatc
     rm.path_hash_mode = None
     rm.path_hash_mode_supported = False
     rm.plan_channel_send_slot = MagicMock(return_value=(0, True, None))
-    await message_send_service._channel_echo_watchdog(
-        message_id=mid,
-        radio_manager=rm,
-        broadcast_fn=MagicMock(),
-        error_broadcast_fn=MagicMock(),
-    )
+    await _watchdog(mid, rm, mc)
     mc.commands.set_channel.assert_awaited()
     mc.commands.send_chan_msg.assert_not_called()
 

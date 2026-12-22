@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { messageRow, openNewConversation } from '../helpers/sidebar';
 import { deleteChannel, getChannels, getUndecryptedCount } from '../helpers/api';
 import { injectEncryptedGroupText } from '../helpers/seed';
 
@@ -37,8 +38,7 @@ test.describe('Historical packet decryption', () => {
     await expect(page.getByRole('status', { name: 'Radio OK' })).toBeVisible();
 
     // Open new message modal → Hashtag tab
-    await page.getByRole('button', { name: /add channel or contact/i }).click();
-    const dialog = page.getByRole('dialog');
+    const dialog = await openNewConversation(page);
     await expect(dialog).toBeVisible();
     await dialog.getByRole('tab', { name: /Hashtag/i }).click();
 
@@ -56,6 +56,6 @@ test.describe('Historical packet decryption', () => {
 
     // Wait for the decrypted message to appear in the conversation
     // Background decryption runs via POST /packets/decrypt/historical
-    await expect(page.getByText(messageText)).toBeVisible({ timeout: 30_000 });
+    await expect(messageRow(page, messageText)).toBeVisible({ timeout: 30_000 });
   });
 });

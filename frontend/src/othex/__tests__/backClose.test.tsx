@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { _resetBackLayersForTests, pushBackLayer } from '../backClose';
+import { _resetBackLayersForTests, goBackOnePage, pushBackLayer } from '../backClose';
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../../components/ui/dialog';
 
 function firePop() {
@@ -48,6 +48,23 @@ describe('back closes the open layer', () => {
     const release = pushBackLayer(vi.fn());
     release();
     window.history.pushState({ page: 'nodes' }, '', '/#othex/nodes');
+    vi.advanceTimersByTime(400);
+    expect(back).not.toHaveBeenCalled();
+  });
+
+  it('one page back right after a layer closed steps over its entry', () => {
+    vi.useFakeTimers();
+    const go = vi.spyOn(window.history, 'go').mockImplementation(() => {});
+    const back = vi.spyOn(window.history, 'back').mockImplementation(() => {});
+    goBackOnePage();
+    expect(go).toHaveBeenLastCalledWith(-1);
+    const release = pushBackLayer(vi.fn());
+    goBackOnePage(); // still open: its own entry, one step closes it
+    expect(go).toHaveBeenLastCalledWith(-1);
+    release();
+    goBackOnePage();
+    expect(go).toHaveBeenLastCalledWith(-2);
+    window.history.replaceState(null, '', '/'); // the browser arrived there
     vi.advanceTimersByTime(400);
     expect(back).not.toHaveBeenCalled();
   });

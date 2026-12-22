@@ -314,7 +314,10 @@ class TestPathDiscovery:
         assert updated.direct_path_len == 2
         assert updated.direct_path_hash_mode == 1
         mc.commands.add_contact.assert_awaited()
-        mock_broadcast.assert_called_once_with("contact", updated.model_dump())
+        assert [call.args for call in mock_broadcast.call_args_list] == [
+            ("othex_routes", {"public_key": KEY_A}),  # Othex: Auto may pick another radio now
+            ("contact", updated.model_dump()),
+        ]
 
     @pytest.mark.asyncio
     async def test_returns_408_when_no_response_is_heard(self, test_db, client):
@@ -429,6 +432,30 @@ class TestMarkRead:
         response = await client.post(f"/api/contacts/{KEY_A}/mark-read")
 
         assert response.status_code == 404
+
+
+class TestDeleteWhileTheRadioStarts:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("many", [True, False])
+    async def test_nothing_is_deleted(self, test_db, client, monkeypatch, many):
+        """The radio would bring them back."""
+        from app.radio import radio_manager
+
+        for key in (KEY_A, KEY_B):
+            await _insert_contact(key, on_radio=True)
+        mc = MagicMock(is_connected=True)
+        mc.commands.remove_contact = AsyncMock()
+        monkeypatch.setattr(radio_manager, "_meshcore", mc)
+        monkeypatch.setattr(radio_manager, "_setup_complete", False)
+        if many:
+            keys = {"public_keys": [KEY_A, KEY_B]}
+            response = await client.post("/api/contacts/bulk-delete", json=keys)
+        else:
+            response = await client.delete(f"/api/contacts/{KEY_A}")
+        assert response.status_code == 423
+        mc.commands.remove_contact.assert_not_awaited()
+        for key in (KEY_A, KEY_B):
+            assert await ContactRepository.get_by_key(key) is not None
 
 
 class TestDeleteContact:

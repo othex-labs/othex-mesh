@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { sidebar } from '../helpers/sidebar';
 import { seedChannelUnread } from '../helpers/seed';
 
 const CHANNEL_NAME = '#unread-e2e';
@@ -11,13 +12,9 @@ test.describe('Unread badge/pip', () => {
     await page.goto('/');
     await expect(page.getByRole('status', { name: 'Radio OK' })).toBeVisible();
 
-    // Find the channel in the sidebar
-    const channelRow = page.getByText(CHANNEL_NAME, { exact: true }).first();
-    await expect(channelRow).toBeVisible({ timeout: 15_000 });
-
-    // Verify unread badge (rounded-full pip) is visible within the channel's sidebar row
-    const sidebarRow = channelRow.locator('xpath=ancestor::div[contains(@class,"cursor-pointer")][1]');
-    const unreadBadge = sidebarRow.locator('span.rounded-full');
-    await expect(unreadBadge).toBeVisible();
+    // The channel's row in the sidebar says how many messages are waiting
+    await expect(
+      sidebar(page).getByRole('button', { name: /^#unread-e2e .*3 unread messages/ })
+    ).toBeVisible({ timeout: 15_000 });
   });
 });

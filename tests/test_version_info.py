@@ -1,3 +1,6 @@
+import json
+import tomllib
+
 from app import version_info
 
 
@@ -39,3 +42,12 @@ class TestAppBuildInfo:
         assert info.version_source == "pyproject"
         assert info.commit_hash == "cf1a55e2"
         assert info.commit_source == "build_info"
+
+
+def test_every_part_names_the_same_version():
+    """The About page takes its version from the frontend package."""
+    root = version_info.repo_root()
+    ours = tomllib.loads((root / "pyproject.toml").read_text())["project"]["version"]
+    assert json.loads((root / "frontend/package.json").read_text())["version"] == ours
+    assert json.loads((root / "frontend/package-lock.json").read_text())["version"] == ours
+    assert f"## [{ours}]" in (root / "CHANGELOG.md").read_text()

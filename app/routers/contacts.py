@@ -387,6 +387,8 @@ async def bulk_delete_contacts(request: BulkDeleteRequest) -> dict:
                     radio_contact = mc.get_contact_by_key_prefix(contact.public_key[:12])
                     if radio_contact:
                         await mc.commands.remove_contact(radio_contact)
+        except HTTPException:  # Othex: it is starting; without it they would come back
+            raise
         except Exception as e:
             logger.warning("Radio removal during bulk delete failed: %s", e)
 
@@ -541,6 +543,10 @@ async def request_path_discovery(public_key: str) -> PathDiscoveryResponse:
             forward_len,
             forward_mode,
         )
+
+        from app.othex.radios import routes_changed  # Othex: open chats on Auto ask again
+
+        routes_changed(contact.public_key)
         refreshed_contact = await _resolve_contact_or_404(contact.public_key)
 
         try:

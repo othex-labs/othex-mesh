@@ -1225,6 +1225,61 @@ async def test_no_place_and_no_station():
     assert f.best == "No NOAA tide station within 100 mi of Paris, France."
 
 
+ZIP_LA = {
+    "post code": "90001",
+    "places": [
+        {
+            "place name": "Los Angeles",
+            "longitude": "-118.2479",
+            "latitude": "33.9731",
+            "state": "California",
+            "state abbreviation": "CA",
+        }
+    ],
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("zone", [{"timezone": "America/Los_Angeles"}, {"error": True}, "down"])
+async def test_a_zip_code_the_geocoder_lacks(zone):
+    def forecast(request):
+        assert request.url.params["timezone"] == "auto"
+        return httpx.Response(503) if zone == "down" else httpx.Response(200, json=zone)
+
+    look, _ = session(
+        {
+            ("geocoding-api.open-meteo.com", "/v1/search"): {"generationtime_ms": 0.1},
+            ("api.zippopotam.us", "/us/90001"): ZIP_LA,
+            ("api.open-meteo.com", "/v1/forecast"): forecast,
+            ("api.tidesandcurrents.noaa.gov", "/api/prod/datagetter"): TIDES,
+        }
+    )
+    if zone != {"timezone": "America/Los_Angeles"}:  # which tides are still to come?
+        with pytest.raises(kw.FetchError):
+            await kw._tide(look, "90001")
+    else:
+        assert (await kw._tide(look, "90001")).startswith("Tides, ")
+    place = await kw._place(look, "90001-1234")
+    assert place is not None and place.label == "Los Angeles, CA"
+    assert (place.lat, place.lon) == (33.9731, -118.2479)
+    assert place.tz == (zone["timezone"] if isinstance(zone, dict) and "timezone" in zone else None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", [httpx.Response(404, json={}), {}, {"places": [{}]}])
+async def test_no_such_zip_code(answer):
+    look, _ = session(
+        {
+            ("geocoding-api.open-meteo.com", "/v1/search"): {},
+            ("api.zippopotam.us", "/us/99999"): (lambda request: answer)
+            if isinstance(answer, httpx.Response)
+            else answer,
+        }
+    )
+    f = await ask(look, "tide for 99999")
+    assert f.best == "Can't find a place called 99999."
+
+
 @pytest.mark.asyncio
 async def test_unknown_word_falls_back_to_wikipedia():
     wiki_search = ["meshcore", ["MeshCore"], [""], ["https://en.wikipedia.org/wiki/MeshCore"]]
@@ -1326,6 +1381,7 @@ def test_every_keyword_host_is_allowed():
         "api.open-meteo.com",
         "air-quality-api.open-meteo.com",
         "geocoding-api.open-meteo.com",
+        "api.zippopotam.us",
         "earthquake.usgs.gov",
         "www.nhc.noaa.gov",
         "services.swpc.noaa.gov",
@@ -1790,3 +1846,53 @@ async def test_every_doc_keyword_example_is_a_lookup_on_air():
         assert "busy" not in body and body not in ASK_HINTS.values(), (example, body)
         print(f"{example!r} -> {body}")
     assert len(sent) == len(examples) and NoLlm.calls == 0
+
+
+@pytest.mark.asyncio
+async def test_the_time_zone_of_a_zip_code_is_asked_for_twice():
+    asked = []
+
+    def forecast(_request):
+        asked.append(1)
+        if len(asked) == 1:
+            return httpx.Response(503)
+        return httpx.Response(200, json={"timezone": "America/Los_Angeles"})
+
+    look, _ = session(
+        {
+            ("geocoding-api.open-meteo.com", "/v1/search"): {"generationtime_ms": 0.1},
+            ("api.zippopotam.us", "/us/90001"): ZIP_LA,
+            ("api.open-meteo.com", "/v1/forecast"): forecast,
+        }
+    )
+    place = await kw._place(look, "90001")
+    assert place is not None and place.tz == "America/Los_Angeles" and len(asked) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "first", [{}, {"timezone": "Not/AZone"}, {"timezone": "America"}, {"timezone": 5}]
+)
+@pytest.mark.parametrize("again", [True, False])
+async def test_a_first_answer_without_a_time_zone_is_not_asked_of_the_cache(first, again):
+    good = {"timezone": "America/Los_Angeles"}
+    asked = []
+
+    def forecast(_request):
+        asked.append(1)
+        return httpx.Response(200, json=good if again and len(asked) > 1 else first)
+
+    look, _ = session(
+        {
+            ("geocoding-api.open-meteo.com", "/v1/search"): {"generationtime_ms": 0.1},
+            ("api.zippopotam.us", "/us/90001"): ZIP_LA,
+            ("api.open-meteo.com", "/v1/forecast"): forecast,
+            ("api.tidesandcurrents.noaa.gov", "/api/prod/datagetter"): TIDES,
+        }
+    )
+    place = await kw._place(look, "90001")
+    assert place is not None and len(asked) == 2
+    assert place.tz == (good["timezone"] if again else None)
+    if not again:
+        with pytest.raises(kw.FetchError):
+            await kw._tide(look, "90001")

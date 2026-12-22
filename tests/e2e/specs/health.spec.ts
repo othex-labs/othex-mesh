@@ -10,6 +10,7 @@ test.describe("Health & UI basics", () => {
     // Sidebar is visible with key sections (Tools use the short names since 1.2.0)
     const sidebar = page.getByRole("navigation", { name: "Conversations" });
     await expect(sidebar).toBeVisible();
+    await sidebar.getByRole("button", { name: "Tools", exact: true }).click();
     await expect(sidebar.getByText("Packets", { exact: true })).toBeVisible();
     await expect(sidebar.getByText("Map", { exact: true })).toBeVisible();
   });

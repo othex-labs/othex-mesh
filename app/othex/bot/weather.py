@@ -1,17 +1,22 @@
-"""Weather lookups via Open-Meteo (no API key). Cached 10 minutes, fails soft."""
+"""Weather lookups via Open-Meteo (no API key; ZIP codes it lacks: zippopotam.us). Cached 10 minutes, fails soft."""
 
 from __future__ import annotations
 
 import logging
 import re
 import time
+from collections.abc import Callable
 from typing import Any
 
 import httpx
 
+from app.othex.bot.gatednet import gate
+
 logger = logging.getLogger(__name__)
 
 GEOCODE_URL = "https://geocoding-api.open-meteo.com/v1/search"
+# Open-Meteo's place list lacks many US ZIP codes; this one is asked for those.
+ZIP_URL = "https://api.zippopotam.us/us/"
 _US_ZIP = re.compile(r"^\d{5}(?:-\d{4})?$")
 US_STATES = {
     "al": "Alabama",
@@ -115,6 +120,27 @@ def pick_place(results: list[dict[str, Any]], state: str | None = None) -> Any:
     return results[0]
 
 
+def zip_place(data: Any) -> dict[str, Any] | None:
+    """A zippopotam.us answer as a geocoder result (without the time zone)."""
+    places = data.get("places") if isinstance(data, dict) else None
+    first = places[0] if isinstance(places, list) and places else None
+    if not isinstance(first, dict):
+        return None
+    try:
+        lat, lon = float(first["latitude"]), float(first["longitude"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        return None
+    return {
+        "name": str(first.get("place name") or "")[:40],
+        "admin1": str(first.get("state") or "")[:40],
+        "country_code": "US",
+        "latitude": lat,
+        "longitude": lon,
+    }
+
+
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 USER_AGENT = "OthexMesh-bot/1.0 (self-hosted MeshCore client)"
 CACHE_SECONDS = 600
@@ -154,6 +180,10 @@ _WMO = {
 }
 
 
+class SwitchedOff(Exception):
+    """The reply was switched off while its weather was being looked up."""
+
+
 class WeatherClient:
     def __init__(self, transport: httpx.AsyncBaseTransport | None = None) -> None:
         self._transport = transport
@@ -163,7 +193,10 @@ class WeatherClient:
     def clear_cache(self) -> None:
         self._cache.clear()
 
-    async def lookup(self, place: str, units: str = "imperial") -> str:
+    async def lookup(
+        self, place: str, units: str = "imperial", *, stop: Callable[[], bool] | None = None
+    ) -> str:
+        """``stop`` says that the reply was switched off: nothing more is asked."""
         place, units = place_and_units(place, units)
         place = place[:80]
         if not place:
@@ -174,7 +207,7 @@ class WeatherClient:
         if hit and now - hit[0] < CACHE_SECONDS:
             return hit[1]
         try:
-            text = await self._fetch(place, units)
+            text = await self._fetch(place, units, stop)
         except Exception as exc:  # noqa: BLE001 - fail soft, never raise into the bot
             logger.info("Othex bot weather lookup failed: %s", type(exc).__name__)
             return UNAVAILABLE
@@ -184,12 +217,17 @@ class WeatherClient:
             self._cache.pop(oldest, None)
         return text
 
-    async def _fetch(self, place: str, units: str) -> str:
+    async def _fetch(self, place: str, units: str, stop: Callable[[], bool] | None = None) -> str:
+        def still_wanted() -> None:
+            if stop is not None and stop():
+                raise SwitchedOff
+
         async with httpx.AsyncClient(
             timeout=TIMEOUT_SECONDS,
             headers={"User-Agent": USER_AGENT},
             transport=self._transport,
         ) as client:
+            gate(client, still_wanted)
             city, state = split_state(place)
             params: dict[str, Any] = {
                 "name": city,
@@ -201,15 +239,24 @@ class WeatherClient:
                 # A bare 5-digit code is a US ZIP code here, never a French
                 # or German postcode.
                 params.update(name=place[:5], countryCode="US")
+            still_wanted()
             geo = await client.get(GEOCODE_URL, params=params)
             geo.raise_for_status()
             results = (geo.json() or {}).get("results") or []
+            if not results and _US_ZIP.match(place):
+                still_wanted()
+                answer = await client.get(ZIP_URL + place[:5])
+                if answer.status_code != 404:  # 404: no such ZIP code
+                    answer.raise_for_status()
+                    found = zip_place(answer.json())
+                    results = [found] if found else []
             if not results:
                 return f"weather: no place called {place}"
             # A state no result is in (a name the geocoder spells its own
             # way): the usual pick rather than no answer.
             loc: dict[str, Any] = pick_place(results, state) or pick_place(results)
             imperial = units == "imperial"
+            still_wanted()
             fc = await client.get(
                 FORECAST_URL,
                 params={

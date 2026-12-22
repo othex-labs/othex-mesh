@@ -531,8 +531,9 @@ async def _othex_set_aside(
     from app.othex import channel_slots
 
     told = await channel_slots.stored_under(text, sent)
-    known = either and channel_slots.FREE not in either  # else it may be from any channel
-    if told is None or (known and told.upper() not in either):
+    # which channels it may be from; None: any
+    known = either if either and channel_slots.FREE not in either else None
+    if told is None or (known and told.upper() not in known):
         why = channel_slots.CHANGED if either else channel_slots.EMPTY
         await channel_slots.keep_aside(mc, idx, text, sent, why)
     channel_slots.placed(mc, idx)
@@ -758,7 +759,9 @@ async def othex_slots_before_send(manager, mc: MeshCore, channel_key: str) -> No
 
     if othex_readonly.listen_sync_enabled():
         return
-    if manager is not radio_manager and manager is not radio_manager.manager:
+    main = radio_manager.manager
+    # a bot's send goes through a wrapper around the main radio (engine.GatedRadio)
+    if main not in (manager, getattr(manager, "manager", None)):
         if (note := getattr(manager, "othex_note_filled", None)) is not None:
             await _othex_noted(note(mc, channel_key.upper()))
         return  # an extra radio does its own sync
@@ -856,15 +859,23 @@ def othex_finish_queue(manager, mc: MeshCore) -> bool:
     async def finished() -> None:
         if radio_manager.othex_closing is True:
             return  # the next connect does the rest
-        # starts the fetcher on the way out, unless the queue is held
-        async with manager.radio_operation("start_auto_fetch", suspend_auto_fetch=True) as current:
+        async with manager.radio_operation("start_auto_fetch") as current:
             logger.info("The radio's queue is read out")
-            if current is mc and not othex_readonly.listen_sync_enabled():
-                try:
-                    await sync_and_offload_channels(mc)  # put off until now
-                    manager.clear_pending_message_channel_slots()
-                finally:
-                    await othex_read_after_clear(manager, mc)
+            if current is not mc:
+                return
+            await mc.stop_auto_message_fetching()
+            try:
+                if not othex_readonly.listen_sync_enabled():
+                    try:
+                        await sync_and_offload_channels(mc)  # put off until now
+                        manager.clear_pending_message_channel_slots()
+                    finally:
+                        await othex_read_after_clear(manager, mc)
+            finally:
+                # Started here: ``radio_operation`` leaves it alone while the start-up is
+                # not through, and one that stopped half way still gets its messages.
+                if not manager.othex_auto_fetch_held() and queue_tap(mc) is None:
+                    await mc.start_auto_message_fetching()
 
     async def store(event) -> bool:
         with queued_on_radio():
@@ -1459,6 +1470,12 @@ async def sync_radio_time(mc: MeshCore, *, warn_on_failure: bool = True) -> bool
     Returns True if the radio accepted the new time, False otherwise.
     """
     global _clock_reboot_attempted  # noqa: PLW0603
+    from app.othex import readonly
+
+    if readonly.listen_sync_enabled():
+        # Othex: the clock write would be refused, and that taken for a wrong clock: the
+        # reboot below would restart a radio whose clock is to be left alone
+        return False
     log_failure = logger.warning if warn_on_failure else logger.debug
     try:
         now = int(time.time())

@@ -52,11 +52,25 @@ export function getRadioConfig(): Promise<RadioConfig> {
   return fetchJson('/radio/config');
 }
 
-export function updateRadioConfig(patch: Partial<RadioConfig>): Promise<RadioConfig> {
-  return fetchJson('/radio/config', {
+/** With `device` (a public key) nothing is written unless that radio is the one connected. */
+export function updateRadioConfig(
+  patch: Partial<RadioConfig>,
+  device?: string
+): Promise<RadioConfig> {
+  return fetchJson(`/radio/config${device ? `?device=${device}` : ''}`, {
     method: 'PATCH',
     body: JSON.stringify(patch),
   });
+}
+
+/** The radio the calls above mean when none is named. */
+export async function getMainRadio(): Promise<{ id: number; pubkey: string | null }> {
+  const { radios } = await fetchJson<{
+    radios: { id: number; pubkey: string | null; is_primary: boolean }[];
+  }>('/othex/radios');
+  const main = radios.find((radio) => radio.is_primary);
+  if (!main) throw new Error('No main radio');
+  return main;
 }
 
 export function rebootRadio(): Promise<{ status: string; message: string }> {
@@ -292,9 +306,9 @@ export async function ensureChannel(name: string): Promise<Channel> {
   return createChannel(name);
 }
 
-/** Convenience alias — ensures #flightless exists. */
-export async function ensureFlightlessChannel(): Promise<Channel> {
-  return ensureChannel('#flightless');
+/** Convenience alias — ensures #othex-e2e exists. */
+export async function ensureTestChannel(): Promise<Channel> {
+  return ensureChannel('#othex-e2e');
 }
 
 /**

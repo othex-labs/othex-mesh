@@ -287,7 +287,7 @@ describe('packetNetworkGraph', () => {
     );
   });
 
-  it('replays real advert packets through the semantic layer', () => {
+  it('replays whole advert packets through the semantic layer', () => {
     const state = createPacketNetworkState('Me');
     const context = buildPacketNetworkContext({
       contacts: [],
@@ -298,23 +298,23 @@ describe('packetNetworkGraph', () => {
     });
 
     const packet = createPacket(
-      '1106538B1CD273868576DC7F679B493F9AB5AC316173E1A56D3388BC3BA75F583F63AB0D1BA2A8ABD0BC6669DBF719E67E4C8517BA4E0D6F8C96A323E9D13A77F2630DED965A5C17C3EC6ED1601EEFE857749DA24E9F39CBEACD722C3708F433DB5FA9BAF0BAF9BC5B1241069290FEEB029A839EF843616E204F204D657368203220F09FA5AB'
+      '110611223344556615CC82AF04C9974D4A7872638E788C62DFB7648358CE75C1BDD5F64898A72A4C20BA666927B6AFE38497F67C7C26D14E42AA284E8280427C481362C4277B9DF47869CF92481652D3E14F67F68C6DA2507150768D79AA9142B218059D5291B4F88A1B8A0A9290920F00DAD3D4FF42697263682048696C6C203220F09FA5AB'
     );
     packet.payload_type = 'ADVERT';
 
     const ingested = ingestPacketIntoPacketNetwork(state, context, packet);
 
     expect(ingested?.canonicalPath).toEqual([
-      '8576dc7f679b',
-      '?53',
-      '?8b',
-      '?1c',
-      '?d2',
-      '?73',
-      '?86',
+      '15cc82af04c9',
+      '?11',
+      '?22',
+      '?33',
+      '?44',
+      '?55',
+      '?66',
       'self',
     ]);
-    expect(snapshotNeighborIds(state).get('?73')).toEqual(['?86', '?d2']);
+    expect(snapshotNeighborIds(state).get('?55')).toEqual(['?44', '?66']);
   });
 
   it('collapses a likely ambiguous repeater into its known sibling when both share the same next hop', () => {

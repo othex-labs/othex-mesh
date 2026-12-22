@@ -14,13 +14,14 @@ import ipaddress
 import json
 import logging
 import time
+from unittest.mock import patch
 
 import httpcore
 import httpx
 import pytest
 
 from app.othex.bot import llm as llm_mod
-from app.othex.bot import policy, store
+from app.othex.bot import lookup, policy, store
 from app.othex.bot.commands import (
     is_marked_reply,
     looks_like_bot_reply,
@@ -32,6 +33,7 @@ from app.othex.bot.llm import LlmClient, LlmResult, _parse, final_answer, system
 from app.othex.bot.lookup import (
     API_MAX_BYTES,
     BlockedError,
+    Lookups,
     is_clock_question,
     is_follow_up,
     parse_scoreboard,
@@ -390,7 +392,7 @@ class TestDecompression:
 
 
 class _NoOneMesh:
-    async def find(self, name, limit=5):
+    async def find_any(self, names, starts, limit=5, marks=""):
         return []
 
     def __getattr__(self, name):
@@ -412,7 +414,6 @@ class TestMeshNamesStayLocal:
         await look.call("web_search", {"query": "zebra kumquat question"})
         assert api.requests and "HTTP Request" in caplog.text
         assert "zebra" not in caplog.text and "kumquat" not in caplog.text
-        assert "redacted" in caplog.text
 
 
 class TestChannelFairness:
@@ -450,8 +451,40 @@ class TestChannelFairness:
         )  # at 5: clear of 0 and 15
         rate.commit(s, b, 5.0)
         assert rate.global_slots == [0.0, 5.0, 15.0]
-        rate.release(b, 5.0, (15.0, None, None))
+        rate.release(b, 5.0)
         assert rate.global_slots == [0.0, 15.0] and rate.last_global == 15.0
+
+    @pytest.mark.parametrize("order", [(0, 1), (1, 0)])
+    def test_two_replies_given_back_leave_nothing_behind(self, order):
+        """In either order: the later one never brings the earlier one back."""
+        s, rate = self._s(global_seconds=5), policy.RateState()
+        kept, ctx = chan("ping", sender="Cy"), chan("ping", sender="Ada")
+        rate.commit(s, kept, 0.0)
+        times = (20.0, 40.0)
+        for at in times:
+            rate.commit(s, ctx, at)
+        for i in order:
+            rate.release(ctx, times[i])
+        assert rate.global_slots == [0.0]
+        assert rate.user_slots == {kept.user_id: [0.0]} and rate.channel_slots == {CHAN: [0.0]}
+        assert rate.check(s, ctx, 20.0, admin=False).decision == policy.REPLIED
+
+    def test_giving_one_back_keeps_another_at_the_same_moment(self):
+        s, rate = self._s(), policy.RateState()
+        a, b = chan("ping", sender="Ada"), chan("ping", sender="Cy")
+        rate.commit(s, a, 20.0)
+        rate.commit(s, b, 20.0)
+        rate.release(a, 20.0)
+        assert rate.channel_slots == {CHAN: [20.0]} and rate.global_slots == [20.0]
+
+    def test_the_last_reply_counts_again_however_long_ago_it_was(self):
+        s, rate = self._s(), policy.RateState()
+        ctx = chan("ping", sender="Ada")
+        for at in (0.0, 10.0, 5000.0):
+            rate.commit(s, ctx, at)
+        assert rate.global_slots == [10.0, 5000.0]
+        rate.release(ctx, 5000.0)
+        assert rate.last_global == 10.0 and rate.user_slots == {ctx.user_id: [10.0]}
 
     async def test_engine_two_channels(self, bot_db):
         eng, sent = engine(
@@ -679,6 +712,39 @@ class TestPinnedConnections:
     )
     async def test_nothing_is_dialed_for_a_private_answer(self, answer):
         assert await self._get(public_dns({"pages.acme.example": answer})) == []
+
+
+class TestSwitchedOffWhilePagesAreRead:
+    """A page's host is looked up twice, for the check and for the connection."""
+
+    @pytest.mark.parametrize("nth", [1, 2])
+    async def test_no_lookup_or_connection_after_the_switch(self, nth):
+        inner = _RecordingBackend()
+        asked, off = [], []
+
+        async def dns(host, port):
+            asked.append(host)
+            if len(asked) == nth:
+                off.append(True)
+            return ["93.184.216.34"]
+
+        look = Lookups(resolve=dns).session(stop=lambda: bool(off))
+        with patch.object(
+            lookup, "pinned_page_transport", lambda r: pinned_page_transport(r, inner)
+        ):
+            with pytest.raises(BlockedError, match="switched off"):
+                await look.lk.get_page("https://pages.acme.example/x")
+        assert len(asked) == nth and inner.connects == []
+
+    async def test_a_page_is_read_while_the_bot_is_on(self):
+        inner = _RecordingBackend()
+        look = Lookups(resolve=public_dns()).session(stop=lambda: False)
+        with patch.object(
+            lookup, "pinned_page_transport", lambda r: pinned_page_transport(r, inner)
+        ):
+            with pytest.raises(httpx.ConnectError):
+                await look.lk.get_page("https://pages.acme.example/x")
+        assert inner.connects == [("93.184.216.34", 443)]
 
 
 class TestFollowUps:

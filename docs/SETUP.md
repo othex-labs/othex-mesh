@@ -51,8 +51,8 @@ Only one transport may be active at a time. If multiple are set, the server will
 | `MESHCORE_BLE_PIN` | | BLE PIN (required when BLE address is set) |
 | `MESHCORE_LOG_LEVEL` | INFO | `DEBUG`, `INFO`, `WARNING`, `ERROR` |
 | `MESHCORE_DATABASE_PATH` | `data/meshcore.db` | SQLite database path |
-| `MESHCORE_DISABLE_BOTS` | false | Disable bot system entirely (blocks execution and config; an intermediate security precaution, but not as good as basic auth) |
-| `MESHCORE_BASIC_AUTH_USERNAME` | | Optional app-wide HTTP Basic auth username; must be set together with `MESHCORE_BASIC_AUTH_PASSWORD` |
+| `MESHCORE_DISABLE_BOTS` | false | No bot runs or answers, and Python-code bots cannot be added or changed. The Othex bot's settings can still be edited and tried in its test console; Test model asks the AI service once. A login protects better than this |
+| `MESHCORE_BASIC_AUTH_USERNAME` | | Optional app-wide HTTP Basic auth username, without a colon (`:`); must be set together with `MESHCORE_BASIC_AUTH_PASSWORD` |
 | `MESHCORE_BASIC_AUTH_PASSWORD` | | Optional app-wide HTTP Basic auth password; must be set together with `MESHCORE_BASIC_AUTH_USERNAME` |
 | `MESHCORE_VAPID_SUBJECT` | `mailto:noreply@meshcore.local` | Subject (`sub`) claim for Web Push VAPID tokens; must be a `mailto:` or `https:` contact. Apple's push service rejects the default `.local` domain, so iOS/Safari users must set this to a real address (e.g. `mailto:you@example.com`). |
 
@@ -71,7 +71,7 @@ MESHCORE_TCP_HOST=192.168.1.100 MESHCORE_TCP_PORT=5000 uv run uvicorn app.main:a
 MESHCORE_BLE_ADDRESS=AA:BB:CC:DD:EE:FF MESHCORE_BLE_PIN=123456 uv run uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-Before you open it to other computers with `--host 0.0.0.0`, set a login (`MESHCORE_OTHEX_PASSWORD_FILE`, see the [README](../README.md#quick-start), or Basic Auth) and use HTTPS. Anyone who can reach an open server can change its settings, bots included. `MESHCORE_DISABLE_BOTS=true` turns the bot system off completely.
+Before you open it to other computers with `--host 0.0.0.0`, set a login (`MESHCORE_OTHEX_PASSWORD_FILE`, see the [README](../README.md#quick-start), or Basic Auth) and use HTTPS. Anyone who can reach an open server can change its settings, bots included. `MESHCORE_DISABLE_BOTS=true` stops every bot from running and answering.
 
 On Windows, the [Windows guide](WINDOWS.md) shows how to set these in PowerShell, and why MQTT needs `--loop asyncio:SelectorEventLoop` there.
 
@@ -81,14 +81,14 @@ If you enable Basic Auth, protect the app with HTTPS. HTTP Basic credentials are
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `MESHCORE_RADIO_READ_ONLY` | false | Listen only: never transmit and never change the radio. Start with `true`. |
-| `MESHCORE_OTHEX_PROTECT_RADIO` | false | Protected mode once sending is on: the radio's own contacts, channel slots, clock and flood scope are left alone. The quick start and the examples turn it on. |
+| `MESHCORE_RADIO_READ_ONLY` | false | Listen only: never transmit and never change the radio's settings, contacts or channels. Messages waiting on the radio are still read, which takes them off it. Start with `true`. |
+| `MESHCORE_OTHEX_PROTECT_RADIO` | false | Protected mode once sending is on: the app never changes the radio's own contacts, channel slots, clock and flood scope by itself. Changes you confirm in Radio controls are still written. The quick start and the examples turn it on. |
 | `MESHCORE_OTHEX_PASSWORD_FILE` | | Path of the password hash file. Setting it turns on password login; set the password with `.venv/bin/python -m app.othex.auth set-password`. |
 | `MESHCORE_OTHEX_CA_CERT_PATH` | | Your private CA certificate, offered for download at `/othex/ca.crt` ([TLS](OTHEX.md#tls-and-the-ca-download)). |
 | `MESHCORE_OTHEX_BOT_KEY_FILE` | | File holding the AI key for the bot's `ask` (mode 600, outside the checkout). No key ships. |
 | `MESHCORE_OTHEX_BOT_LLM_URL` | OpenCode Go | Base URL of any OpenAI-compatible chat completions endpoint for `ask`. The model is picked on the Bot page. |
-| `MESHCORE_OTHEX_MESHPIC_STATE` | `~/.config/othex-mesh/meshpic-session.json` | Where the meshpic.org image session is kept (mode 600). |
-| `MESHCORE_SKIP_POST_CONNECT_SYNC` | false | Skip every read after connecting (contacts, channels, the message queue), so the queue stays on the radio. A channel you send on takes a slot of the radio that no other channel gets; with every slot in use, sending on another channel is refused. |
+| `MESHCORE_OTHEX_MESHPIC_STATE` | `~/.config/othex-mesh/meshpic-session.json` | Where the meshpic.org image session is kept (mode 600). The container image sets it to `/app/data/meshpic-session.json`. |
+| `MESHCORE_SKIP_POST_CONNECT_SYNC` | false | Skip the reads of the radio's lists after connecting (contacts, channels, the message queue), so the queue stays on the radio. This is for the main radio; the other radios always read theirs when they connect. The device details are still read, and the clock and region are set unless the radio is protected or read-only. A channel you send on takes a slot of the radio that no other channel gets; with every slot in use, sending on another channel is refused. |
 
 The rest of the advanced settings (message poll fallback, channel slot reconfigure, autoevict, private key export) are in [README_ADVANCED.md](../README_ADVANCED.md). How each Othex setting behaves is in [OTHEX.md](OTHEX.md).
 

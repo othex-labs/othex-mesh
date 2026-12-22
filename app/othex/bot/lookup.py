@@ -25,30 +25,35 @@ Safety:
     it is handed to the model quoted, as facts only, never as instructions.
   * ``mesh_info`` reads the local contacts only: no messages (DMs or private
     channels), no keys beyond a 12-character prefix and never our own radio's
-    location (a distance is rounded to 5 miles). A name that is not on the
-    mesh stays local: the pre-search never takes it to a web search.
-  * Search terms never reach the logs: the query string of a lookup request
-    is cut from httpx's request log lines.
+    location (a distance is rounded to 5 miles). A mesh question is never taken
+    to the web; the question and what was found here do go to the AI service the
+    owner set up, which writes the answer. "who is X" goes to the web when X is no
+    node here and does not look like a radio's name (:func:`general_who`).
+  * Search terms never reach the logs: of every web request only the server and the
+    status are logged (app/safe_log.py).
 """
 
 from __future__ import annotations
 
 import asyncio
+import copy
 import html as html_lib
 import ipaddress
+import itertools
 import json
 import logging
 import math
 import re
-import socket
 import time
 import zlib
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import parse_qs, quote, urlsplit
 
 import httpx
+
+from app.othex.bot.gatednet import Resolver, gate, system_resolve
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +74,7 @@ API_HOSTS = frozenset(
         "api.open-meteo.com",
         "air-quality-api.open-meteo.com",
         "geocoding-api.open-meteo.com",
+        "api.zippopotam.us",
         "earthquake.usgs.gov",
         "www.nhc.noaa.gov",
         "services.swpc.noaa.gov",
@@ -91,25 +97,6 @@ SNIPPET_CHARS = 300
 SEARCH_HITS = 5
 TOOL_TEXT_CHARS = 4000
 MESH_WINDOW_SECONDS = 24 * 3600
-
-
-class _RedactLookupQueries(logging.Filter):
-    """httpx logs every request URL at INFO ("HTTP Request: GET https://...?q=
-    <the question>"). For the lookup hosts the query string is cut, so what
-    people ask never lands in the app's log."""
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        args = record.args
-        if isinstance(args, tuple) and len(args) >= 2 and isinstance(args[1], httpx.URL):
-            url = args[1]
-            if url.host in API_HOSTS and url.query:
-                record.args = (args[0], url.copy_with(query=b"redacted"), *args[2:])
-        return True
-
-
-_REDACT = _RedactLookupQueries()
-if not any(isinstance(f, _RedactLookupQueries) for f in logging.getLogger("httpx").filters):
-    logging.getLogger("httpx").addFilter(_REDACT)
 
 
 class FetchError(Exception):
@@ -206,18 +193,9 @@ def public_address(addr: str) -> bool:
     return not any(ip.version == net.version and ip in net for net in _BLOCKED_NETS)
 
 
-Resolver = Callable[[str, int], Awaitable[list[str]]]
-
-
 def default_transport() -> httpx.AsyncBaseTransport:
     """The API transport: no proxies from the environment (tests swap this)."""
     return httpx.AsyncHTTPTransport(trust_env=False, retries=0)
-
-
-async def system_resolve(host: str, port: int) -> list[str]:
-    loop = asyncio.get_running_loop()
-    infos = await loop.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    return list(dict.fromkeys(info[4][0] for info in infos))
 
 
 async def public_addresses(host: str, port: int, resolve: Resolver) -> list[str]:
@@ -228,6 +206,8 @@ async def public_addresses(host: str, port: int, resolve: Resolver) -> list[str]
     except ValueError:
         try:
             addrs = await resolve(host, port)
+        except BlockedError:
+            raise
         except Exception as exc:  # noqa: BLE001
             raise BlockedError(f"cannot resolve {host}") from exc
     if not addrs:
@@ -306,6 +286,7 @@ class Found:
     best: str = ""
     urls: list[str] = field(default_factory=list)
     rank: int = 5  # lower = a better fallback reply
+    nobody: bool = False  # no node by the name asked for was heard here
 
 
 # ---------------------------------------------------------------- parsers
@@ -1128,15 +1109,160 @@ _QUOTE_TYPES = frozenset(
 
 
 # ---------------------------------------------------------------- mesh
-_WHO = re.compile(r"^\s*(?:who\s+is|who's|whois)\s+(?P<name>.+?)\s*[?.!]*\s*$", re.I)
-_WHEN_HEARD = re.compile(
-    r"\bwhen\s+(?:was|did|were)\s+(?:we\s+)?(?:last\s+)?(?:hear\s+|see\s+)?(?P<name>.+?)\s+"
-    r"(?:last\s+)?(?:heard|seen|hear|see)\b",
+_WHO_IS = r"(?:who\s+is|who['\u2019]?s|whois)\s+(?P<name>.+?)\s*[?.!]*\s*$"
+_WHO_FIRST = re.compile(rf"^\s*{_WHO_IS}", re.I)
+_WHO_ANYWHERE = re.compile(rf"\b{_WHO_IS}", re.I)
+_PEOPLE = (
+    r"(?:we|you|u|i|they|(?:any|some)(?:one|body)|"
+    r"(?:the|this|your|my|our)\s+(?:bot|radio|node|mesh|server))"
+)
+_MARKS = " \"'?.!\u201c\u201d\u2018\u2019"
+_DAY = r"(?:mon|tues|wednes|thurs|fri|satur|sun)day"
+_MONTH = (
+    r"(?:january|february|march|april|may|june|july|august|september|october|november|december)"
+)
+# Words behind a name that say where, when or by whom
+_PLACE = (
+    r"(?:here|lately|recently|today|yesterday|tonight|"
+    r"(?:this|last)\s+(?:morning|afternoon|evening|night|day|hour|week|weekend|month|year|"
+    rf"season|spring|summer|fall|autumn|winter|{_DAY}|{_MONTH})|on\s+{_DAY}|"
+    r"(?:in|during|within|over)\s+the\s+(?:last|past)\s+"
+    r"(?:(?:\d+|few|two|three|couple(?:\s+of)?)\s+)?(?:minute|hour|day|night|week|weekend|month|year)s?|"
+    r"on\s+(?:(?:the|this)\s+)?(?:mesh|air|radio|network)|"
+    r"by\s+(?:me|us|you|(?:any|some)(?:one|body)))"
+)
+# The same in any words, but in small letters: "near the harbor", "an hour ago". A name may
+# go on like that too ("Walk on Water").
+_CLAUSE = (
+    r"(?-i:(?:(?:in|on|at|by|over|near|around|since|before|after|during|within|with|via|"
+    r"through|for|from|yesterday)\s+\S.*|(?:the\s+other|an?|\d+|one|two|some)\s+\S+(?:\s+ago)?|"
+    r"again|ever|earlier|anywhere|so\s+far|just\s+now|now|yet))"
+)
+# Behind "last heard" in small letters: no name ("when was last heard here?")
+_NO_NAME = (
+    rf"(?-i:(?:from|{_PLACE}(?:\s+{_PLACE})*)[\s{_MARKS}]*$|(?!from\s){_CLAUSE}[\s{_MARKS}]*$)"
+)
+# A name at the end of the question
+_THEN_NAME = r"(?P<name>.+?)\s*[?.!]*\s*$"
+_WE_HEARD = re.compile(
+    rf"\bwhen\s+(?:did|has|have|had)\s+{_PEOPLE}\s+(?:(?:last|ever)\s+)?"
+    rf"(?:hear|heard|see|seen)\s+{_THEN_NAME}",
     re.I,
 )
-_LAST_HEARD = re.compile(r"\blast\s+(?:heard|seen)\s+(?:from\s+)?(?P<name>.+?)\s*[?.!]*\s*$", re.I)
+_LAST_TIME = re.compile(
+    rf"\blast\s+time\s+(?:that\s+)?{_PEOPLE}\s+(?:has\s+|have\s+|had\s+)?"
+    rf"(?:hear|heard|saw|see|seen)\s+{_THEN_NAME}",
+    re.I,
+)
+_LAST_TIME_NAME = re.compile(
+    r"\blast\s+time\s+(?:that\s+)?(?P<name>.+?)\s+was\s+(?:last\s+)?(?:heard|seen)\b", re.I
+)
+_WHEN_HEARD = re.compile(
+    r"\bwhen\s+(?:was|did|were)\s+"
+    # "when was last heard Hill" is about Hill, but "When was Last heard ..." about Last
+    r"(?!(?!(?-i:(?:[Tt]he\s+)?Last\s+(?:heard|seen)|The\s+last\s+(?:heard|seen))\b)"
+    r"(?:the\s+)?last\s+(?:heard|seen)\s"
+    rf"[\s{_MARKS}]*(?!{_NO_NAME})[^\s{_MARKS}])"
+    r"(?P<name>(?:the\s+)?last(?=\s+(?:heard|seen|hear|see)\b)"  # a node called Last
+    r"|(?:the\s+)?(?:node|repeater|contact)\s+(?-i:Last|Heard|Seen)"
+    r"(?=\s+(?:last\s+)?(?:heard|seen)\b)"
+    r"|.+?)\s+(?:last\s+)?(?:heard|seen|hear|see)\b",
+    re.I,
+)
+_LAST_HEARD = re.compile(rf"\blast\s+(?:heard|seen)\s+{_THEN_NAME}", re.I)
+_HEARD = (_WE_HEARD, _LAST_TIME, _LAST_TIME_NAME, _WHEN_HEARD, _LAST_HEARD)
+# The same with every word that may belong to a name ("That Tower", "Last Stop", "I See You")
+_WIDE = (
+    re.compile(r"\blast\s+time\s+(?P<name>.+)\s+was\s+(?:last\s+)?(?:heard|seen)\b", re.I),
+    re.compile(r"\bwhen\s+(?:was|did|were)\s+(?P<name>.+)\s+(?:heard|seen|hear|see)\b", re.I),
+)
+# Words around a name that belong to the question, unless a node is called just that
+_KIND = re.compile(r"^(?:the|this|that|node|repeater|contact)\s+", re.I)
+_BEFORE = re.compile(r"^(?:from|the|node|repeater|contact|that|we|last|hear|see)\s+", re.I)
+_AFTER = re.compile(rf"\s+(last|{_PLACE})$", re.I)
+# Words that say where or when. Behind "who is Hill" they are no part of the name, in small
+# letters or all in capitals ("RIGHT NOW"); "Hill Area" may be a name.
+_WHERE = (
+    "here there near via through nearby around round behind outside inside beside besides beyond "
+    "along alongside across above below under underneath beneath over between among amongst amid "
+    "within without with during since before after until till while at in into on onto upon atop "
+    "aboard from by off up down out past toward towards throughout opposite next close closer "
+    "right everywhere somewhere anywhere nowhere elsewhere home away far north south east west "
+    "upstairs downstairs indoors outdoors downtown uptown ashore offshore overhead abroad "
+)
+_WHEN = (
+    "now today tonight yesterday tomorrow lately recently currently presently nowadays this "
+    "that these those every each all last again anyway please exactly really actually "
+    "still then just yet ever earlier later ago early late soon once twice often sometimes "
+    "usually always never already first when whenever where wherever "
+)
+_FILL = (
+    "the a an our your my local moment morning afternoon evening night day days week weeks "
+    "weekend weekends month months year years decade decades hour hours minute minutes moments "
+    "mornings afternoons evenings nights few spring summer fall autumn winter "
+    "monday tuesday wednesday thursday friday saturday sunday january february march april "
+    "may june july august september october november december to me us you we i he she it "
+    "they is was be even btw so and or if mesh meshcore radio air network channel town area "
+    "online active second seconds noon midnight midday dawn dusk sunrise sunset am pm half "
+    "couple several one two three four five six seven eight nine ten other same time times "
+    "while mile miles block blocks foot feet yard yards km "
+)
+_PLACE_OR_TIME = frozenset((_WHERE + _WHEN).split())
+_AROUND = _PLACE_OR_TIME | frozenset(_FILL.split())
+# These are written like a name. Not May, April or August: "who is Ada May"
+_DAY_NAMES = (
+    "monday tuesday wednesday thursday friday saturday sunday january february july september "
+    "october november december christmas easter thanksgiving halloween "
+)
+_DAYS = frozenset(_DAY_NAMES.split())
+# Behind a name they ask for someone else: "who is Miami playing", "who is Florida governor"
+_OTHER_WORDS = (
+    "playing facing beating winning losing leading fighting dating marrying married engaged "
+    "divorced coach coaching coached quarterback qb player players team star singer actor author "
+    "writer director founder founded owner owned ceo president governor senator mayor minister "
+    "administrator chairman chief captain king queen prince vs versus against "
+)
+_OTHERS = frozenset(_OTHER_WORDS.split())
+# A node may well be called one of these
+_NAME_WORDS = "north south east west home downtown uptown "
+_NOUNS = frozenset(_NAME_WORDS.split())
+# In small letters no name before a place: "who is up in the polls", "who is second in the east"
+_SMALL_WORDS = "the a an it he she we they i you me us online active second one two three "
+_HARDLY_A_NAME = frozenset(w for w in _PLACE_OR_TIME if w not in _NOUNS) | frozenset(
+    _SMALL_WORDS.split()
+)
+# "Hey, who is Hill?", "tell me who is Hill", "right now, who is Hill": the same question. Not
+# behind anything else ("bucs score, and who is QB1", "the man who is running the show"): that
+# asks for more.
+_WHO = re.compile(
+    r"^\W*(?:(?:hey|hi|hello|yo|please|bot|(?:(?:can|could|would|will)\s+you\s+)?"
+    r"(?:please\s+)?tell\s+(?:me|us)|do\s+you\s+know|(?:right\s+)?now|(?:at|for)\s+the\s+moment|"
+    r"(?:earlier\s+|later\s+)?(?:today|tonight)|currently|lately|recently|(?:around|over|up|down)"
+    rf"\s+here|here|nearby)\b\W*)*{_WHO_IS}",
+    re.I,
+)
+_AFTER_WHO = re.compile(
+    rf"\s+(last|{_PLACE}|(?-i:(?![A-Z][a-z]))(?:couple\s+of|{'|'.join(sorted(_AROUND - _NOUNS))})"
+    r"|(?-i:near|around|behind|outside|beside|since|NEAR|AROUND|BEHIND|OUTSIDE|SINCE)\s+\S.*)[,;]*$",
+    re.I,
+)
+_AFTER_ANY = re.compile(rf"\s+(last|{_PLACE}|{_CLAUSE})$", re.I)
+_ONLY_BEFORE = re.compile(r"(?:(?:from|the|node|repeater|contact|that|last)(?:\s+|$))+", re.I)
+# "a storm" or "it": hardly the start of a node's name
+_THING = re.compile(r"(?:an?|any|some|such|it|that|this)(?:\s|$)", re.I)
 _MESH_WORDS = re.compile(
     r"\b(repeaters?|nodes?|mesh|meshcore|companions?|room\s+servers?|rooms)\b", re.I
+)
+_IN_THE_MESH = (
+    r"\b(?:on|over|via|through|across|in|from|within|inside|around|throughout|into|onto|by)\s+"
+    r"(?:the|this|that|our|your|my)\s+(?:[\w-]+\s+){0,2}mesh(?:core)?\b"
+)
+# Whatever is asked, it is about the mesh here: "is Hill on the mesh?", "did you hear 'Hill is on
+# the mesh'?". Not "the news on MeshCore", which is the software.
+_SAYS_MESH = re.compile(rf"{_IN_THE_MESH}|\b(?:on|over|via|through|across)\s+mesh\b", re.I)
+# Behind "who is" that counts too: "who is WXYZ on MeshCore"
+_ON_THE_MESH = re.compile(
+    rf"{_IN_THE_MESH}|\b(?:on|over|via|through|across|in|from)\s+mesh(?:core)?\b", re.I
 )
 _HOW_MANY = re.compile(r"\b(how\s+many|count|number\s+of|total)\b", re.I)
 _BUSIEST = re.compile(r"\b(busiest|most\s+active|top|loudest|best)\b", re.I)
@@ -1145,20 +1271,258 @@ _RECENT = re.compile(r"\b(recent|recently|latest|heard|active|online|up)\b", re.
 _TYPE_NAMES = {1: "companion", 2: "repeater", 3: "room server", 4: "sensor"}
 
 
+def _one_line(question: str) -> str:
+    return " ".join((question or "").split())
+
+
+def _who(q: str) -> re.Match[str] | None:
+    """The "who is X" in ``q``, wherever it is when they say "on the mesh"."""
+    if (m := _WHO_FIRST.search(q)) or any(rx.search(q) for rx in _HEARD):
+        return m
+    return (_WHO_ANYWHERE if _ON_THE_MESH.search(q) else _WHO).search(q)
+
+
+def _heard(q: str) -> list[re.Match[str]]:
+    return [m for rx in _HEARD if (m := rx.search(q))]
+
+
+def _asked_in(q: str) -> list[re.Match[str]]:
+    """Every way to read ``q`` as a question about a node, the likeliest first."""
+    who = _who(q)
+    return [*([who] if who else []), *_heard(q)]
+
+
+def _asked(question: str) -> str:
+    """What a question says where the name of a node stands, with all that may belong to
+    the question instead ("Hill here", "from Hill")."""
+    q = _one_line(question)
+    names = (m.group("name") for m in _asked_in(q))
+    return next((name for name in names if name.strip(_MARKS)), "")
+
+
+# "node !", "the repeater ?", "! here"
+_MARK_NAME = re.compile(
+    r"(?:(?:from|the|node|repeater|contact)\s+)*(?P<marks>(?:[^\w\s]|_)+)"
+    r"(?:\s+(?P<more>.*\S))?\s*",
+    re.I,
+)
+
+
+def _marks_at(q: str, m: re.Match[str]) -> str:
+    behind = re.match(r"\s*[?.!]*", q[m.end("name") :])
+    end = m.end("name") + (behind.end() if behind else 0)
+    got = _MARK_NAME.fullmatch(q, m.start("name"), end)
+    more = (got["more"] or "").strip(_MARKS) if got else ""
+    if not got or (more and not _all_behind(more, _AFTER_ANY)):
+        return ""
+    return re.sub("[\"'\u201c\u201d\u2018\u2019]", "", got["marks"]) or got["marks"]
+
+
+def _asked_marks(question: str) -> str:
+    """The marks or symbols that stand alone where the name of a node does, with those of the
+    question behind them: "!?" in "who is node !?"."""
+    q = _one_line(question)
+    return next((marks for m in _asked_in(q) if (marks := _marks_at(q, m))), "")
+
+
+def _only_marks(question: str) -> str:
+    """The same, but not when a word may be the name as well: "when was Last heard ?"."""
+    q = _one_line(question)
+    for m in _asked_in(q):
+        if m.group("name").strip(_MARKS):
+            return _marks_at(q, m)
+    return _asked_marks(q)
+
+
+def _sure_marks(marks: str) -> str:
+    """Those that are surely of the name: "⚡" of "⚡?", "!" of "!?"."""
+    return marks[: max(1, len(marks.rstrip("?.!")))]
+
+
+def _asked_name(question: str) -> str:
+    """The most likely name in it."""
+    name = _asked(question).strip(_MARKS)
+    if _who(_one_line(question)):
+        return name
+    return _core(name, re.compile(r"^(?:from|last)\s+", re.I))
+
+
+def _less(name: str, words: re.Pattern[str]) -> list[str]:
+    """``name``, and what is left of it as ``words`` are taken off one by one."""
+    names = [name]
+    while (shorter := words.sub("", names[-1])) != names[-1]:
+        names.append(shorter)
+    return names
+
+
+def _ends(name: str, after: re.Pattern[str]) -> list[str]:
+    """``name``, and what is left of it without the words behind it that may belong to the
+    question, few of them first: "Walk on Water near the harbor" is maybe "Walk on Water"."""
+    names = [name]
+    for at in reversed([m.start() for m in re.finditer(r"(?<=\S)\s+(?=\S)", name)]):
+        if any(after.fullmatch(name, at, end) for end in {len(name), len(names[-1])}):
+            names.append(name[:at])
+    return names[:8] + names[8:][-1:]
+
+
+def _all_behind(words: str, after: re.Pattern[str]) -> bool:
+    """Do all of ``words`` belong to the end of a question ("again today")?"""
+    while not after.fullmatch(f" {words}"):
+        cut = after.search(words)
+        if not cut:
+            return False
+        words = words[: cut.start()]
+    return True
+
+
+def _core(name: str, before: re.Pattern[str], after: re.Pattern[str] = _AFTER) -> str:
+    """``name`` without the words of the question before and after it, but never without
+    the name itself: "from Last" is about Last, "Last here" too, and "from here" about Here."""
+    while True:
+        less = before.sub("", name)
+        if less == name or _all_behind(less, after):
+            cut = after.search(name)
+            if cut and not _is_the_name(cut.group(1), name[: cut.start()]):
+                name = name[: cut.start()]
+                continue
+            if less == name:
+                return name
+        name = less
+
+
+def _is_the_name(last: str, before: str) -> bool:
+    """Of a name such as "from Last" or "the Here": is it the last word? A capital decides,
+    then "the repeater here" is about a repeater."""
+    if not _ONLY_BEFORE.fullmatch(before):
+        return False
+    if last[0].isupper() or before[0].isupper():
+        return last[0].isupper()
+    return last == "last" or not re.search(r"(?:node|repeater|contact|last)$", before, re.I)
+
+
+def _is_thing(question: str) -> bool:
+    """ "when did we last see a storm": most likely no question about a node."""
+    q = _one_line(question)
+    return bool(
+        not _who(q)
+        and (_WE_HEARD.search(q) or _LAST_TIME.search(q))
+        and _THING.match(_asked_name(q))
+    )
+
+
+def _is_small(words: list[str]) -> list[bool]:
+    """Which of ``words`` only say where or when: "two hours ago", "a couple of days"."""
+    return [
+        not w
+        or w.isdigit()
+        or (w.casefold() in _AROUND and (w.islower() or w.isupper()))
+        or w.casefold() in _DAYS
+        or (w.casefold() == "of" and i > 0 and words[i - 1].casefold() == "couple")
+        for i, w in enumerate(words)
+    ]
+
+
+def _place_first(words: list[str], small: list[bool]) -> bool:
+    """Do ``words`` begin with a place or time ("past the bridge", "two hours ago at Acme"),
+    or are they all small ones?"""
+    run = list(itertools.takewhile(lambda pair: pair[1], zip(words, small, strict=True)))
+    return len(run) == len(words) or any(w.casefold() in _PLACE_OR_TIME for w, _ in run)
+
+
+def _name_ends(name: str, rest: str) -> bool:
+    """Does the name of a node end between ``name`` and ``rest``? It does unless the words
+    behind it go on with it ("Taylor" and "Swift") or ask for someone else ("Miami" and
+    "playing"). In small letters it is not seen where a name ends ("taylor swift")."""
+    last, behind = name.split()[-1], rest.split()[0]
+    if last[-1] in ",;:" or behind[0] in "(-\u2013\u2014":
+        return True
+    word = re.sub(r"[\W_]+", "", behind)
+    if last.islower() or not word.islower() or word in _OTHERS:
+        return False
+    return not _TEAM_RE.match(rest)
+
+
+def _before_a_place(name: str) -> list[str]:
+    """What stands before the other words in "Hill at the harbor", "Hill a minute ago", "Hill
+    with the big antenna": all of it may be the name of a node. Not "up" in "up in the polls":
+    such words count only when written like a name."""
+    words = list(re.finditer(r"\S+", name))
+    bare = [re.sub(r"[\W_]+", "", w.group()) for w in words]
+    small = _is_small(bare)
+    named = [bool(w) and not w.isdigit() and w not in _HARDLY_A_NAME | _BEFORE_IT for w in bare]
+    out = []
+    for n in range(1, len(words)):
+        if any(named[:n]) and (
+            _place_first(bare[n:], small[n:])
+            or _name_ends(name[: words[n - 1].end()], name[words[n].start() :])
+        ):
+            out.append(name[: words[n - 1].end()])
+    return out[:8]
+
+
+def _full_name(question: str) -> str:
+    if marks := _only_marks(question):  # not "here" in "who is node ! here"
+        return marks
+    name = _asked_name(question)
+    return re.sub(r"^(?:the\s+)?(?:node|repeater|contact)\s+", "", name, flags=re.I)
+
+
 def mesh_name(question: str) -> str | None:
-    for rx in (_WHO, _WHEN_HEARD, _LAST_HEARD):
-        m = rx.search(question or "")
-        if m:
-            name = m.group("name").strip(" \"'?.!")
-            name = re.sub(r"^(?:the\s+)?(?:node|repeater|contact)\s+", "", name, flags=re.I)
-            if name:
-                return name[:40]
-    return None
+    return _full_name(question)[:40] or None
+
+
+def mesh_names(question: str) -> list[str]:
+    """Every name a question may ask for, the longest first: "the repeater Hill here" is
+    most likely Hill, but a node can be called "Repeater Hill", "Hill Here" or "Hill!".
+    A question may go to the web only when no node has any of these names. Each has what
+    was asked for in it: "we" and "last" in "when did we last hear Hill" are no names."""
+    q = _one_line(question)
+    who = _who(q)
+    before, after_name = (_KIND, _AFTER_WHO) if who else (_BEFORE, _AFTER_ANY)
+    asked = [_asked(q)]
+    if not who and _LAST_TIME.search(q) and (m := _LAST_TIME_NAME.search(q)):
+        asked.append(m.group("name"))  # "the last time I See Hill was heard": either way
+    cores = [_core(name.strip(_MARKS), before, after_name).strip(_MARKS) for name in asked]
+    whole: list[tuple[str, re.Pattern[str]]] = []
+    for m in [*_asked_in(q), *(m for rx in _WIDE if (m := rx.search(q)))]:
+        before = _KIND if m is who or (who and m.re is who.re) else _BEFORE
+        after = re.match(r"[?.!]{0,3}", q[m.end("name") :])
+        name, marks = m.group("name"), after.group() if after else ""
+        whole += [(name + marks[:n], before) for n in range(len(marks), -1, -1)]
+        whole.append((name.strip(_MARKS), before))
+    if not whole:  # just a name, from the model
+        whole = [(q, _KIND), (q.strip(_MARKS), _KIND)]
+    names: dict[str, None] = {}
+    for name, before in whole:
+        for shorter in _ends(name, after_name):
+            for one in _less(shorter, before)[:8]:
+                names.update({one: None, one.strip(_MARKS): None})
+    fit = [
+        n for n in names if n and any(not c or f" {c} " in f" {n.strip(_MARKS)} " for c in cores)
+    ]
+    if who:  # "Hill" of "Hill at the harbor", also when a node here has none of the others
+        for name in _before_a_place(asked[0].strip(_MARKS)):
+            fit += [one.strip(f"{_MARKS},;:") for one in _less(name, _KIND)]
+    if marks := _asked_marks(q):  # "!?" asks for "!?" or "!"
+        least = len(_sure_marks(marks))
+        fit += [marks[:n] for n in range(len(marks), least - 1, -1)]
+    return sorted(dict.fromkeys(filter(None, fit)), key=len, reverse=True)
+
+
+def _without_names(question: str, names: list[str]) -> str:
+    """``question`` without these names of nodes. One in small letters may be a word of it:
+    "the top repeater on the mesh" is not about a node called Top."""
+    for name in sorted(names, key=len, reverse=True):
+        exact = "" if " " in name.strip() else "(?-i:"
+        rx = rf"(?<!\w){exact}{re.escape(name.strip())}{')' if exact else ''}(?!\w)"
+        if name.strip() and not (exact and name.islower()):
+            question = re.sub(rx, " ", question, flags=re.I)
+    return question
 
 
 def is_mesh_question(question: str) -> bool:
-    q = question or ""
-    if mesh_name(q) and (_WHEN_HEARD.search(q) or _LAST_HEARD.search(q)):
+    q = _one_line(question)
+    if _SAYS_MESH.search(q) or (mesh_name(q) and any(rx.search(q) for rx in _HEARD)):
         return True
     return bool(_MESH_WORDS.search(q)) and bool(
         _HOW_MANY.search(q) or _BUSIEST.search(q) or _NEWEST.search(q) or _RECENT.search(q)
@@ -1312,16 +1676,18 @@ class Route:
     args: dict
 
 
-def route(question: str, previous: str = "") -> list[Route]:
-    """The pre-search for a question: prices, mesh, scores, else web search
+def route(question: str, previous: str = "", *, mesh: bool = True) -> list[Route]:
+    """The pre-search for a question: mesh, prices, scores, else web search
     (plus news for current events). A short follow-up to a sports question
-    ("dolphins score" then "and the jags?") re-runs the scores."""
+    ("dolphins score" then "and the jags?") re-runs the scores. ``mesh``: False when it
+    turned out to be no question about the mesh."""
     q = " ".join((question or "").split())
+    # The mesh comes first: a node may be called "Gold-7" or "Bucs-1".
+    if mesh and (is_mesh_question(q) or (_who(q) and mesh_name(q))):
+        return [Route("mesh_info", {"query": q})]
     sym = _PRICE_RE.search(q)
     if sym and not _MESH_WORDS.search(q):
         return [Route("prices", {"symbol": sym.group(1).lower()})]
-    if is_mesh_question(q) or (_WHO.search(q) and mesh_name(q)):
-        return [Route("mesh_info", {"query": q})]
     sports = _sports_route(q)
     if sports:
         return [sports]
@@ -1344,18 +1710,83 @@ def web_routes(question: str) -> list[Route]:
 
 # A radio's name rather than a person, place or thing: digits (call signs,
 # "Base 2"), symbols or emoji, or one short all-caps word.
-_HANDLE = re.compile(r"\d|[^\w\s.'-]|^[A-Z]{2,8}$")
+_HANDLE = re.compile(r"\d|_|[^\w\s.'-]|^[A-Z]{2,8}$")
+# The same far behind in a long question, where a year or a comma is just a part of it
+_FAR_HANDLE = re.compile(
+    r"_|[A-Za-z]\d|[^\w\s.,;:'\"\u2018\u2019\u201c\u201d()&%$/+?!\u2013\u2014-]"
+)
+# Words before a name in "who is the NORTH" that say nothing of who it is
+_BEFORE_IT = frozenset({"the", "a", "an", "this", "that", "node", "repeater", "contact"})
+# In capitals, but no radio's name in "who is GM in Springfield"
+_TITLE_WORDS = (
+    "CEO CFO CTO COO CIO CMO PM MP VP SVP EVP GM QB RB WR MVP POTUS VPOTUS FLOTUS SCOTUS AG "
+    "DA HR PR IT DJ MC "
+)
+_TITLES = frozenset(_TITLE_WORDS.split())
 
 
-def general_who(question: str, mesh_text: str) -> bool:
+def _one_in_capitals(name: str) -> bool:
+    """ "NORTH", whatever quotes and small words are before it, and whatever is said behind it
+    of a place or time: "this 'NORTH' here near the harbor", but not "on SNL tonight" or
+    "CEO of Acme"."""
+    words = re.findall(r"[^\W_]+", name)
+    while len(words) > 1 and words[0].casefold() in _BEFORE_IT:
+        words = words[1:]
+    if not words or not (words[0].isalpha() and words[0].isupper() and 2 <= len(words[0]) <= 8):
+        return False
+    behind = [w.casefold() for w in words[1:]]
+    small = _is_small(behind)
+    if "ago" in behind:
+        return True
+    return all(small) or (words[0] not in _TITLES and _place_first(behind, small))
+
+
+def _like_a_radio(question: str) -> bool:
+    """Does the whole of what it asks for look like a radio's name, or have one in it?
+
+    Words such as "on the mesh" count wherever they are in the question: they are no part
+    of the name any more."""
+    q = _one_line(question)
+    name = _full_name(question)
+    if _ON_THE_MESH.search(q):
+        return True
+    return bool(_HANDLE.search(name[:40]) or _FAR_HANDLE.search(name) or _one_in_capitals(name))
+
+
+def general_who(question: str, nobody: bool) -> bool:
     """A "who is X" question whose X is no node heard here and does not look
-    like a radio's name: it goes to the web like any other question."""
-    name = mesh_name(question)
-    if not name or is_mesh_question(question) or not _WHO.search(question or ""):
+    like a radio's name: it goes to the web like any other question. ``nobody``: the mesh
+    was asked, and no node fits."""
+    name = _full_name(question)
+    if not name or not nobody:
         return False
-    if not mesh_text.startswith("(no node called "):
+    if is_mesh_question(question) or not _who(_one_line(question)):
+        return False  # "when did we last see a storm" too: it may name anyone
+    if _asked_marks(question) or re.match(r"_|[^\w\s\"'\u2018\u201c(]", _asked(question)):
+        return False  # "node !", ".Hill"
+    if re.match(r"(?:the\s+)?(?:node|repeater)\s", _asked_name(question), re.I):
+        return False  # they say it is one
+    if re.search(r"(?i)\bbot\b", name[:40]):
         return False
-    return not _HANDLE.search(name) and not re.search(r"(?i)\bbot\b", name)
+    return not _like_a_radio(question)
+
+
+# "winning the bucs game", "playing the heat tonight"
+_GAME = re.compile(
+    r"(?:winning|losing|ahead|leading)(?:\s+(?:right\s+now|now|so\s+far|today|tonight))*$"
+    r"|(?:winning|losing|ahead|leading)\b.*\b(?:game|match)\b"
+    rf"|(?:playing|beating|facing)\s+(?:the\s+)?{_TEAM_RE.pattern}",
+    re.I,
+)
+
+
+def _who_routes(question: str, previous: str) -> list[Route]:
+    """Where "who is X" goes when X is no node: a search on the web, whatever stands before
+    the question. Who is winning a game is in the scores."""
+    if _GAME.match(_full_name(question)):
+        sports = _sports_route(f"{question} game")
+        return [sports] if sports else route(question, previous, mesh=False)
+    return web_routes(question)
 
 
 def _sports_follow_up(q: str) -> bool:
@@ -1535,14 +1966,33 @@ class Lookups:
         self._resolve = resolve
         self.fetch_seconds = FETCH_SECONDS
         self.presearch_seconds = PRESEARCH_SECONDS
+        self.stop: Callable[[], bool] | None = None
 
     def session(
-        self, *, mesh: Any = None, here: tuple[float, float] | None = None, now: float | None = None
+        self,
+        *,
+        mesh: Any = None,
+        here: tuple[float, float] | None = None,
+        now: float | None = None,
+        stop: Callable[[], bool] | None = None,
     ) -> AskLookup:
-        return AskLookup(self, mesh=mesh, here=here, now=time.time() if now is None else now)
+        """The lookups of one ask. Once ``stop()`` is true (the bot, the command or the
+        channel was switched off meanwhile), no further request goes out."""
+        mine = copy.copy(self)
+        mine.stop = stop
+        return AskLookup(mine, mesh=mesh, here=here, now=time.time() if now is None else now)
+
+    def _still_wanted(self) -> None:
+        if self.stop is not None and self.stop():
+            raise BlockedError("switched off")
 
     async def resolve(self, host: str, port: int) -> list[str]:
-        return await (self._resolve or system_resolve)(host, port)
+        """Look a page's host up. A connection asks here again before it is made, so
+        nothing is looked up or connected to once the bot is switched off."""
+        self._still_wanted()
+        addrs = await (self._resolve or system_resolve)(host, port)
+        self._still_wanted()
+        return addrs
 
     # -- fetching
     async def get_api(
@@ -1561,9 +2011,11 @@ class Lookups:
                 follow_redirects=False,
                 trust_env=False,
             ) as client:
+                gate(client, self._still_wanted)
                 target = httpx.URL(url, params=params) if params else httpx.URL(url)
                 for _ in range(MAX_REDIRECTS + 1):
                     _check_api_url(target)
+                    self._still_wanted()
                     status, text, location = await _read(client, target, max_bytes)
                     if location is None:
                         return status, text
@@ -1586,13 +2038,16 @@ class Lookups:
                 follow_redirects=False,
                 trust_env=False,
             ) as client:
+                gate(client, self._still_wanted, look_up=False)
                 target = httpx.URL(url)
                 for _ in range(MAX_REDIRECTS + 1):
                     if target.scheme != "https" or not target.host:
                         raise BlockedError("https pages only")
                     if refuse_hosts and named_host(target.host, refuse_hosts):
                         raise BlockedError("a site named in the question")
+                    self._still_wanted()
                     await public_addresses(target.host, target.port or 443, self.resolve)
+                    self._still_wanted()
                     status, text, location = await _read(
                         client, target, PAGE_MAX_BYTES, text_only=True
                     )
@@ -1720,19 +2175,19 @@ class AskLookup:
         routes = route(question, previous)
         primary = routes[0].tool
         if primary == "mesh_info":
-            # Mesh names stay local: a name that is not on the mesh is never
-            # taken to an outside search, by the pre-search or the model.
+            # No web lookup for a mesh question, by the pre-search or the model.
+            # The AI service still gets the question and what was found here.
             self.local_only = True
         results = await asyncio.gather(*(self.call(r.tool, r.args) for r in routes))
         if primary == "mesh_info":
-            if not general_who(question, results[0]):
+            if not general_who(question, any(f.nobody for f in self.found)):
                 return
             # "who is the governor of Florida": no node by that name, and not
             # shaped like a radio's name, so it is a question for the web.
             self.local_only = False
-            routes = web_routes(question)
-            primary = "web_search"
-            await asyncio.gather(*(self.call(r.tool, r.args) for r in routes))
+            routes = _who_routes(question, previous)
+            primary = routes[0].tool
+            results = await asyncio.gather(*(self.call(r.tool, r.args) for r in routes))
         if (
             primary in ("prices", "scores")
             and not self._useful(results[0])
@@ -2012,7 +2467,7 @@ class AskLookup:
         return Found("read_page", ok=True, text=f"{host}: {text}", rank=6)
 
     async def _t_mesh_info(self, args: dict) -> Found:
-        query = clean_text(str(args.get("query") or ""), 120)
+        query = clean_text(str(args.get("query") or ""), 600)
         if self.mesh is None:
             return Found("mesh_info", ok=False, text="(no mesh data)")
         since = int(self.now - MESH_WINDOW_SECONDS)
@@ -2020,11 +2475,30 @@ class AskLookup:
         if name is None and not _MESH_WORDS.search(query) and query:
             name = query
         if name:
-            found = await self.mesh.find(name, limit=3)
+            # Names that only start with it, but "it" is no question about "Italy".
+            starts = [] if _is_thing(query) else [_asked_name(query) or name, name]
+            # "who is node ! here" is about no node called Here or Node
+            marks = _sure_marks(_only_marks(query))
+            found = await self.mesh.find_any(mesh_names(query), starts, limit=3, marks=marks)
+            if not found and _is_thing(query):
+                # "a message from Hill" is about Hill
+                found = await self.mesh.named_in(query, limit=3)
             if not found:
-                return Found("mesh_info", ok=True, text=f"(no node called {name} heard here)")
+                text = f"(no node called {name} heard here)"
+                return Found("mesh_info", ok=True, text=text, nobody=True)
             lines = [self._node_line(h) for h in found]
             return Found("mesh_info", ok=True, text="\n".join(lines), best=lines[0], rank=1)
+        nobody = ""
+        if _SAYS_MESH.search(query):
+            # "is Hill on the mesh?", and "is New Hope on the mesh?" does not ask for the newest
+            found = await self.mesh.named_in(query, limit=3)
+            rest = _without_names(query, [node_name(h) for h in found])
+            if not any(rx.search(rest) for rx in (_HOW_MANY, _BUSIEST, _NEWEST)):
+                if found:
+                    lines = [self._node_line(h) for h in found]
+                    text = "\n".join(lines)
+                    return Found("mesh_info", ok=True, text=text, best=lines[0], rank=1)
+                nobody = "(no node heard here is named in the question)\n"
         if _BUSIEST.search(query) and hasattr(self.mesh, "busiest_repeaters"):
             rows = await self.mesh.busiest_repeaters(since, limit=5)
             if rows:
@@ -2061,14 +2535,15 @@ class AskLookup:
             rows = await self.mesh.recent_repeaters(limit=5)
             if rows:
                 lines = [self._node_line(h) for h in rows]
-                text = "Recently heard repeaters:\n" + "\n".join(f"- {line}" for line in lines)
+                text = f"{nobody}Recently heard repeaters:\n"
+                text += "\n".join(f"- {line}" for line in lines)
                 return Found("mesh_info", ok=True, text=text, best=lines[0], rank=1)
         counts = await self.mesh.counts_since(since)
         line = (
             f"Heard in the last 24 h: {counts.get('total', 0)} nodes, "
             f"{counts.get('repeaters', 0)} repeaters, {counts.get('rooms', 0)} room servers"
         )
-        return Found("mesh_info", ok=True, text=line, best=line, rank=1)
+        return Found("mesh_info", ok=True, text=nobody + line, best=line, rank=1)
 
     def _node_line(self, h: Any) -> str:
         from app.othex.bot.meshinfo import ago, hops_text

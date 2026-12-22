@@ -37,7 +37,7 @@ class TestMigration042:
                     key, name, is_hashtag, on_radio, flood_scope_override
                 ) VALUES (?, ?, ?, ?, ?)
                 """,
-                ("AA" * 16, "#flightless", 1, 0, "#Esperance"),
+                ("AA" * 16, "#lantern", 1, 0, "#Esperance"),
             )
             await conn.commit()
 

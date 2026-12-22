@@ -50,17 +50,25 @@ _taps: weakref.WeakSet[QueueTap] = weakref.WeakSet()  # the open ones
 def hold_link(mc) -> None:
     """From here to ``release_link`` a link that drops stays down.
 
-    The library restores a dropped link by itself on the same instance, and nobody would
-    notice that the radio was away: another app may have given a slot to another channel
-    meanwhile. While slots are read or a queue is placed by them, the app connects anew
-    instead, and asks for every slot again."""
-    link = getattr(mc, "connection_manager", None)
+    The app opens its links without the library's own reconnect. Where a link has it, it
+    comes back by itself on the same instance, and nobody would notice that the radio was
+    away: another app may have given a slot to another channel meanwhile. So it is off
+    while slots are read or a queue is placed by them; the app connects anew instead, and
+    asks for every slot again."""
+    link: Any = getattr(mc, "connection_manager", None)
     if not isinstance(getattr(link, "auto_reconnect", None), bool):
         return
     holds = getattr(link, "othex_holds", 0)
     if not holds:
         link.othex_auto_reconnect, link.auto_reconnect = link.auto_reconnect, False
     link.othex_holds = holds + 1
+
+
+def reads_by_itself(mc) -> bool:
+    """The library's own fetcher is on: it takes messages off the radio as they come in."""
+    from meshcore.events import Subscription
+
+    return isinstance(getattr(mc, "_auto_fetch_subscription", None), Subscription)
 
 
 def release_link(mc) -> None:

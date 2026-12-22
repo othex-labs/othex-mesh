@@ -1,11 +1,12 @@
 """Tests for radio router endpoint logic."""
 
 import asyncio
+import contextlib
 from contextlib import asynccontextmanager
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Response
 from meshcore import EventType
 from pydantic import ValidationError
 
@@ -16,6 +17,7 @@ from app.models import (
     RadioTraceHopRequest,
     RadioTraceRequest,
 )
+from app.othex import onair
 from app.radio import RadioManager, radio_manager
 from app.routers.radio import (
     PrivateKeyUpdate,
@@ -167,9 +169,7 @@ class TestUpdateRadioConfig:
             patch("app.routers.radio.radio_manager.require_connected", return_value=mc),
             patch.object(radio_manager, "_meshcore", mc),
             patch("app.routers.radio.sync_radio_time", new_callable=AsyncMock) as mock_sync_time,
-            patch(
-                "app.routers.radio.get_radio_config", new_callable=AsyncMock, return_value=expected
-            ),
+            patch("app.routers.radio._config_of", return_value=expected),
         ):
             result = await update_radio_config(RadioConfigUpdate(name="NodeUpdated", lat=1.23))
 
@@ -180,6 +180,71 @@ class TestUpdateRadioConfig:
         mc.commands.send_appstart.assert_awaited_once()
         mock_sync_time.assert_awaited_once()
         assert result == expected
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "asked,key,said",
+        [
+            ({"name": ""}, "name", "name"),
+            ({"lat": 0.0}, "adv_lat", "location"),
+            ({"lon": 0.0}, "adv_lon", "location"),
+            ({"tx_power": 0}, "tx_power", "transmit power"),
+            ({"advert_location_source": "current"}, "adv_loc_policy", "location in announcements"),
+            ({"multi_acks_enabled": False}, "multi_acks", "extra acknowledgements"),
+            ({"telemetry_mode_base": 0}, "telemetry_mode_base", "telemetry"),
+            ({"telemetry_mode_loc": 0}, "telemetry_mode_loc", "location telemetry"),
+            ({"telemetry_mode_env": 0}, "telemetry_mode_env", "sensor telemetry"),
+        ],
+    )
+    async def test_a_setting_the_radio_says_nothing_about_is_not_confirmed(self, asked, key, said):
+        """What is shown for it is a default, not what the radio holds."""
+        mc = _mock_meshcore_with_info()
+        mc.self_info |= {f"telemetry_mode_{m}": 0 for m in ("base", "loc", "env")}
+        mc.self_info |= {"name": "", "adv_lat": 0.0, "adv_lon": 0.0, "tx_power": 0}
+        update = RadioConfigUpdate(**asked)
+        with (
+            patch("app.routers.radio.radio_manager.require_connected", return_value=mc),
+            patch.object(radio_manager, "_meshcore", mc),
+            patch("app.routers.radio.apply_radio_config_update", new=AsyncMock(return_value=True)),
+        ):
+            await update_radio_config(update)  # it says so: confirmed
+            del mc.self_info[key]
+            with pytest.raises(HTTPException) as no:
+                await update_radio_config(update)
+        assert no.value.status_code == 502 and f"({said})" in no.value.detail
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("answer", ["ok", "not confirmed"])
+    async def test_a_new_name_is_told_to_every_open_page(self, monkeypatch, answer):
+        from app.othex import radios
+
+        mc = _mock_meshcore_with_info()
+
+        async def set_name(name):
+            mc.self_info["name"] = name
+            return _radio_result()
+
+        mc.commands.set_name = AsyncMock(side_effect=set_name)
+        if answer != "ok":
+            monkeypatch.setattr("app.othex.radio_controls.not_taken", lambda *_a: ["latitude"])
+        told = []
+        monkeypatch.setattr(radios, "_broadcast", told.append)
+        monkeypatch.setattr(radios.manager, "primary_id", 5)
+        monkeypatch.setattr(radios.manager, "_refresh_primary_identity", AsyncMock())
+        monkeypatch.setattr(
+            radios.manager,
+            "status_of",
+            AsyncMock(side_effect=lambda rid: {"id": rid, "name": mc.self_info["name"]}),
+        )
+        with (
+            patch("app.routers.radio.radio_manager.require_connected", return_value=mc),
+            patch.object(radio_manager, "_meshcore", mc),
+            patch("app.routers.radio.sync_radio_time", new_callable=AsyncMock),
+        ):
+            for _ in range(2):  # the same name again is no news
+                with contextlib.suppress(HTTPException):
+                    await update_radio_config(RadioConfigUpdate(name="Backpack"))
+        assert told == [{"id": 5, "name": "Backpack"}]
 
     @pytest.mark.asyncio
     async def test_updates_advert_location_source(self):
@@ -202,9 +267,7 @@ class TestUpdateRadioConfig:
             patch("app.routers.radio.radio_manager.require_connected", return_value=mc),
             patch.object(radio_manager, "_meshcore", mc),
             patch("app.routers.radio.sync_radio_time", new_callable=AsyncMock),
-            patch(
-                "app.routers.radio.get_radio_config", new_callable=AsyncMock, return_value=expected
-            ),
+            patch("app.routers.radio._config_of", return_value=expected),
         ):
             result = await update_radio_config(RadioConfigUpdate(advert_location_source="current"))
 
@@ -232,9 +295,7 @@ class TestUpdateRadioConfig:
             patch("app.routers.radio.radio_manager.require_connected", return_value=mc),
             patch.object(radio_manager, "_meshcore", mc),
             patch("app.routers.radio.sync_radio_time", new_callable=AsyncMock),
-            patch(
-                "app.routers.radio.get_radio_config", new_callable=AsyncMock, return_value=expected
-            ),
+            patch("app.routers.radio._config_of", return_value=expected),
         ):
             result = await update_radio_config(RadioConfigUpdate(multi_acks_enabled=True))
 
@@ -292,13 +353,185 @@ class TestUpdateRadioConfig:
         mc.commands.send_appstart.assert_not_awaited()
 
 
+class TestConfirmedRadio:
+    """Othex: a write reaches only the radio it was confirmed for."""
+
+    @pytest.mark.asyncio
+    async def test_another_radio_connected_since_is_left_alone(self, client):
+        mc = _mock_meshcore_with_info()
+        mc.commands.reboot = AsyncMock()
+
+        async def write(send):
+            """Confirmed for the radio connected now; another one is there when its turn comes."""
+            mc.self_info["public_key"] = "aa" * 32
+            async with radio_manager.radio_operation("busy"):
+                task = asyncio.create_task(send())
+                await asyncio.sleep(0.05)
+                mc.self_info["public_key"] = "bb" * 32
+            return await task
+
+        ours = {"device": "AA" * 32}
+        url = "/api/radio"
+        with (
+            patch.object(radio_manager, "_meshcore", mc),
+            patch("app.routers.radio.radio_manager.require_connected", return_value=mc),
+            patch.object(type(radio_manager), "is_connected", True),
+        ):
+            for send in (
+                lambda: client.patch(f"{url}/config", params=ours, json={"name": "New"}),
+                lambda: client.post(f"{url}/reboot", params=ours),
+                lambda: client.put(
+                    f"{url}/private-key", params=ours, json={"private_key": "aa" * 64}
+                ),
+            ):
+                r = await write(send)
+                assert r.status_code == 409 and "different radio" in r.json()["detail"], r.text
+            mc.commands.set_name.assert_not_awaited()
+            mc.commands.reboot.assert_not_awaited()
+            mc.commands.import_private_key.assert_not_awaited()
+            mc.self_info["public_key"] = "aa" * 32
+            r = await client.post(f"{url}/reboot", params=ours)
+            assert r.status_code == 200, r.text
+        mc.commands.reboot.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_setting_the_radio_did_not_take_is_no_success(self):
+        """As on the other radios: what it reports back afterwards counts."""
+        mc = _mock_meshcore_with_info()
+        with (
+            patch("app.routers.radio.radio_manager.require_connected", return_value=mc),
+            patch.object(radio_manager, "_meshcore", mc),
+            patch("app.routers.radio.sync_radio_time", new_callable=AsyncMock),
+        ):
+            with pytest.raises(HTTPException) as exc:
+                await update_radio_config(RadioConfigUpdate(name="Other", tx_power=5))
+            assert exc.value.status_code == 502
+            assert "name, transmit power" in exc.value.detail
+            mc.self_info.update(name="Other", tx_power=5)
+            await update_radio_config(RadioConfigUpdate(name="Other", tx_power=5))
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("answer", [None, "timeout"])
+    async def test_no_answer_when_read_back_is_no_success(self, answer):
+        """What the app knew before may match by chance; it says nothing about the radio."""
+        mc = _mock_meshcore_with_info()
+        mc.commands.send_appstart.return_value = answer and _radio_result(
+            EventType.ERROR, {"reason": answer}
+        )
+        with (
+            patch("app.routers.radio.radio_manager.require_connected", return_value=mc),
+            patch.object(radio_manager, "_meshcore", mc),
+            patch("app.routers.radio.sync_radio_time", new_callable=AsyncMock),
+        ):
+            with pytest.raises(HTTPException) as exc:
+                await update_radio_config(RadioConfigUpdate(name=mc.self_info["name"]))
+        assert exc.value.status_code == 502 and "did not answer" in exc.value.detail
+
+    @pytest.mark.asyncio
+    async def test_after_a_save_without_an_answer_the_radio_is_asked_what_it_holds(self):
+        """Never the values from before the save: the radio may have the new ones."""
+        mc = _mock_meshcore_with_info()
+        mc.commands.send_appstart.return_value = None
+        with (
+            patch("app.routers.radio.radio_manager.require_connected", return_value=mc),
+            patch.object(radio_manager, "_meshcore", mc),
+            patch("app.routers.radio.sync_radio_time", new_callable=AsyncMock),
+        ):
+            await get_radio_config()
+            mc.commands.send_appstart.assert_not_awaited()  # known: nothing is asked
+            with pytest.raises(HTTPException):
+                await update_radio_config(RadioConfigUpdate(name="Other"))
+            with pytest.raises(HTTPException) as exc:
+                await get_radio_config()
+            assert exc.value.status_code == 502 and "not certain" in exc.value.detail
+
+            async def answer():
+                mc.self_info = {**mc.self_info, "name": "Other"}
+                return _radio_result()
+
+            mc.commands.send_appstart = AsyncMock(side_effect=answer)
+            assert (await get_radio_config()).name == "Other"
+            await get_radio_config()
+            assert mc.commands.send_appstart.await_count == 1
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("reported", [0, None])
+    async def test_path_hash_mode_counts_only_when_the_radio_reports_it(self, reported):
+        mc = _mock_meshcore_with_info()
+        mc.commands.set_path_hash_mode = AsyncMock(return_value=_radio_result())
+        answer = {"path_hash_mode": reported} if reported is not None else {}
+        mc.commands.send_device_query = AsyncMock(return_value=_radio_result(payload=answer))
+        with (
+            patch("app.routers.radio.radio_manager.require_connected", return_value=mc),
+            patch.object(radio_manager, "_meshcore", mc),
+            patch("app.routers.radio.sync_radio_time", new_callable=AsyncMock),
+            patch.object(radio_manager, "path_hash_mode_supported", True),
+            patch.object(radio_manager, "path_hash_mode", 0),
+        ):
+            with pytest.raises(HTTPException) as exc:
+                await update_radio_config(RadioConfigUpdate(path_hash_mode=1))
+            assert exc.value.status_code == 502 and "path hash size" in exc.value.detail
+            assert radio_manager.path_hash_mode == 0
+            mc.commands.send_device_query.return_value = _radio_result(
+                payload={"path_hash_mode": 1}
+            )
+            result = await update_radio_config(RadioConfigUpdate(path_hash_mode=1))
+            assert result.path_hash_mode == radio_manager.path_hash_mode == 1
+            # left open again: another save asks, and never answers with a guess
+            onair.writing(mc, onair.PATH)
+            mc.commands.send_device_query.return_value = None
+            with pytest.raises(HTTPException) as exc:
+                await update_radio_config(RadioConfigUpdate(name=mc.self_info["name"]))
+            assert exc.value.status_code == 502 and "path hash size" in exc.value.detail
+
+    @pytest.mark.asyncio
+    async def test_another_radio_found_while_asking_again_is_left_alone(self):
+        mc = _mock_meshcore_with_info()
+        ours = mc.self_info["public_key"]
+        mc.commands.send_appstart.return_value = None
+        with (
+            patch("app.routers.radio.radio_manager.require_connected", return_value=mc),
+            patch.object(radio_manager, "_meshcore", mc),
+            patch("app.routers.radio.sync_radio_time", new_callable=AsyncMock),
+        ):
+            with pytest.raises(HTTPException):
+                await update_radio_config(RadioConfigUpdate(name="Other"), device=ours)
+
+            async def another():
+                mc.self_info = {**mc.self_info, "public_key": "bb" * 32}
+                return _radio_result()
+
+            mc.commands.send_appstart = AsyncMock(side_effect=another)
+            mc.commands.set_name.reset_mock()
+            with pytest.raises(HTTPException) as exc:
+                await update_radio_config(RadioConfigUpdate(name="Third"), device=ours)
+        assert exc.value.status_code == 409 and "different radio" in exc.value.detail
+        mc.commands.set_name.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_save_never_restarts_a_protected_radio_for_its_clock(self, monkeypatch):
+        mc = _mock_meshcore_with_info()
+        mc.commands.set_time = AsyncMock(return_value=_radio_result(EventType.ERROR, {}))
+        mc.commands.get_time = AsyncMock(return_value=_radio_result(payload={"time": 1}))
+        mc.commands.reboot = AsyncMock()
+        monkeypatch.setattr("app.radio_sync._clock_reboot_attempted", False)
+        monkeypatch.setattr("app.config.settings.othex_protect_radio", True)
+        with (
+            patch("app.routers.radio.radio_manager.require_connected", return_value=mc),
+            patch.object(radio_manager, "_meshcore", mc),
+        ):
+            await update_radio_config(RadioConfigUpdate(name=mc.self_info["name"]))
+            mc.commands.set_time.assert_not_awaited()
+            mc.commands.reboot.assert_not_awaited()
+
+
 class TestPrivateKeyExport:
     @pytest.mark.asyncio
     async def test_returns_403_when_export_disabled(self):
         with patch("app.config.settings") as mock_settings:
             mock_settings.enable_local_private_key_export = False
             with pytest.raises(HTTPException) as exc:
-                await get_private_key()
+                await get_private_key(Response())
         assert exc.value.status_code == 403
 
     @pytest.mark.asyncio
@@ -309,7 +542,7 @@ class TestPrivateKeyExport:
         ):
             mock_settings.enable_local_private_key_export = True
             with pytest.raises(HTTPException) as exc:
-                await get_private_key()
+                await get_private_key(Response())
         assert exc.value.status_code == 404
 
     @pytest.mark.asyncio
@@ -320,8 +553,41 @@ class TestPrivateKeyExport:
             patch("app.keystore.get_private_key", return_value=key_bytes),
         ):
             mock_settings.enable_local_private_key_export = True
-            result = await get_private_key()
+            result = await get_private_key(Response())
         assert result == {"private_key": "ab" * 64}
+
+    @pytest.mark.asyncio
+    async def test_no_key_while_the_radio_starts(self, client, monkeypatch):
+        """It may still be the one of the radio that was connected before."""
+        from app.config import settings
+
+        monkeypatch.setattr(settings, "enable_local_private_key_export", True)
+        monkeypatch.setattr(radio_manager, "_meshcore", MagicMock(is_connected=True))
+        with patch("app.keystore.get_private_key", return_value=b"\xab" * 64):
+            monkeypatch.setattr(radio_manager, "_setup_complete", False)
+            for between_tries in (False, True):
+                monkeypatch.setattr(radio_manager, "_setup_in_progress", not between_tries)
+                response = await client.get("/api/radio/private-key")
+                assert response.status_code == 423 and "ab" * 8 not in response.text
+            monkeypatch.setattr(radio_manager, "_setup_complete", True)
+            monkeypatch.setattr(radio_manager, "_setup_in_progress", False)
+            response = await client.get("/api/radio/private-key")
+        assert response.json() == {"private_key": "ab" * 64}
+        assert response.headers["cache-control"] == "no-store"
+
+
+def _takes_the_key(key: bytes):
+    """A radio that says who it is with the key it was given."""
+    from app.decoder import derive_public_key
+
+    mc = _mock_meshcore_with_info()
+
+    async def appstart():
+        mc.self_info["public_key"] = derive_public_key(key).hex()
+        return _radio_result(EventType.SELF_INFO, dict(mc.self_info))
+
+    mc.commands.send_appstart = AsyncMock(side_effect=appstart)
+    return mc
 
 
 class TestPrivateKeyImport:
@@ -335,10 +601,35 @@ class TestPrivateKeyImport:
         assert exc.value.status_code == 400
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("size", [0, 32, 63, 65])
+    async def test_a_key_of_another_length_never_reaches_the_radio(self, size):
+        mc = _mock_meshcore_with_info()
+        with (
+            patch("app.routers.radio.radio_manager.require_connected", return_value=mc),
+            patch.object(radio_manager, "_meshcore", mc),
+            pytest.raises(HTTPException) as exc,
+        ):
+            await set_private_key(PrivateKeyUpdate(private_key="aa" * size))
+        assert exc.value.status_code == 400
+        mc.commands.import_private_key.assert_not_called()
+        assert mc.self_info["public_key"] == "aa" * 32
+
+    @pytest.mark.asyncio
+    async def test_a_key_that_is_none_never_reaches_the_radio(self):
+        """The right length, but no identity comes out of it."""
+        mc = _mock_meshcore_with_info()
+        with patch.object(radio_manager, "_meshcore", mc), pytest.raises(HTTPException) as exc:
+            await set_private_key(PrivateKeyUpdate(private_key="00" * 64))
+        assert exc.value.status_code == 400 and "not a usable" in exc.value.detail
+        mc.commands.import_private_key.assert_not_called()
+        mc.commands.send_appstart.assert_not_called()
+        assert mc.self_info["public_key"] == "aa" * 32
+
+    @pytest.mark.asyncio
     async def test_returns_500_on_radio_error(self):
         mc = _mock_meshcore_with_info()
         mc.commands.import_private_key = AsyncMock(
-            return_value=_radio_result(EventType.ERROR, {"error": "failed"})
+            return_value=_radio_result(EventType.ERROR, {"error_code": 5})
         )
         with (
             patch("app.routers.radio.radio_manager.require_connected", return_value=mc),
@@ -863,7 +1154,7 @@ class TestTracePath:
 
     @pytest.mark.asyncio
     async def test_successful_import_refreshes_keystore(self):
-        mc = _mock_meshcore_with_info()
+        mc = _takes_the_key(b"\xaa" * 64)
         mc.commands.import_private_key = AsyncMock(return_value=_radio_result())
         with (
             patch("app.routers.radio.radio_manager.require_connected", return_value=mc),
@@ -881,7 +1172,7 @@ class TestTracePath:
 
     @pytest.mark.asyncio
     async def test_import_ok_but_keystore_refresh_fails_returns_500(self):
-        mc = _mock_meshcore_with_info()
+        mc = _takes_the_key(b"\xaa" * 64)
         mc.commands.import_private_key = AsyncMock(return_value=_radio_result())
         with (
             patch("app.routers.radio.radio_manager.require_connected", return_value=mc),
@@ -902,7 +1193,7 @@ class TestTracePath:
 
     @pytest.mark.asyncio
     async def test_keystore_refresh_succeeds_on_retry(self):
-        mc = _mock_meshcore_with_info()
+        mc = _takes_the_key(b"\xaa" * 64)
         mc.commands.import_private_key = AsyncMock(return_value=_radio_result())
         with (
             patch("app.routers.radio.radio_manager.require_connected", return_value=mc),
@@ -989,6 +1280,7 @@ class TestAdvertise:
 
         isolated_manager = RadioManager()
         isolated_manager._meshcore = MagicMock()
+        isolated_manager._setup_complete = True
         with (
             patch("app.routers.radio.radio_manager.require_connected"),
             patch("app.routers.radio.radio_manager", _runtime(isolated_manager)),
@@ -1009,7 +1301,7 @@ class TestRebootAndReconnect:
         mock_mc = MagicMock()
         mock_mc.commands.reboot = AsyncMock()
 
-        mock_rm = MagicMock()
+        mock_rm = MagicMock(is_setup_in_progress=False, is_setup_complete=True)
         mock_rm.is_connected = True
         mock_rm.meshcore = mock_mc
         mock_rm.radio_operation = _noop_radio_operation(mock_mc)
@@ -1019,6 +1311,39 @@ class TestRebootAndReconnect:
 
         assert result["status"] == "ok"
         mock_mc.commands.reboot.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("when", ["before", "while it waited for the radio"])
+    @pytest.mark.parametrize("what", ["reboot", "advert", "key"])
+    async def test_nothing_reaches_a_radio_that_is_still_starting(self, what, when):
+        """Othex: between two tries of its start-up too (/health calls it initializing)."""
+        mc = _mock_meshcore_with_info()
+        mc.commands.reboot = AsyncMock()
+        rm = MagicMock(is_setup_in_progress=False, is_setup_complete=when != "before")
+        rm.is_connected, rm.meshcore = True, mc
+
+        @asynccontextmanager
+        async def its_turn(*_args, **_kwargs):
+            rm.is_setup_complete = False  # it connected anew meanwhile
+            yield mc
+
+        rm.radio_operation = its_turn
+        advert = AsyncMock(return_value=True)
+        with (
+            patch("app.routers.radio.radio_manager", _runtime(rm)),
+            patch("app.routers.radio.do_send_advertisement", advert),
+            pytest.raises(HTTPException) as exc,
+        ):
+            if what == "reboot":
+                await reboot_radio()
+            elif what == "advert":
+                await send_advertisement()
+            else:
+                await set_private_key(PrivateKeyUpdate(private_key="aa" * 64))
+        assert exc.value.status_code == 423
+        mc.commands.reboot.assert_not_called()
+        mc.commands.import_private_key.assert_not_called()
+        advert.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_reboot_returns_pending_when_reconnect_in_progress(self):
@@ -1052,6 +1377,26 @@ class TestRebootAndReconnect:
         assert result["connected"] is True
         mock_rm.reconnect.assert_awaited_once()
         mock_rm.post_connect_setup.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("reconnecting", [True, False])
+    async def test_a_confirmed_reboot_never_connects_a_paused_radio(self, reconnecting):
+        """Confirmed for one radio, whose connection was paused before the reboot came."""
+        mock_rm = MagicMock()
+        mock_rm.is_connected = False
+        mock_rm.meshcore = None
+        mock_rm.is_reconnecting = reconnecting
+        mock_rm.reconnect = AsyncMock(return_value=True)
+        mock_rm.radio_operation = _noop_radio_operation()
+
+        with (
+            patch("app.routers.radio.radio_manager", _runtime(mock_rm)),
+            pytest.raises(HTTPException) as refused,
+        ):
+            await reboot_radio("aa" * 32)
+
+        assert refused.value.status_code == 409
+        mock_rm.reconnect.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_reconnect_returns_already_connected(self):

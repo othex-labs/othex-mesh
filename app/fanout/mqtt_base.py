@@ -19,17 +19,11 @@ from typing import Any
 
 import aiomqtt
 
+from app.safe_log import describe, where  # Othex
+
 logger = logging.getLogger(__name__)
 
 _BACKOFF_MIN = 5
-
-
-def _format_error_detail(exc: Exception) -> str:
-    """Return a short operator-facing error string."""
-    message = str(exc).strip()
-    if message:
-        return message
-    return type(exc).__name__
 
 
 def _broadcast_health() -> None:
@@ -130,11 +124,10 @@ class BaseMqttPublisher(ABC):
                 "if it self-resolves and reconnects, it is generally not a concern. Persistent errors may indicate a problem with your network connection or MQTT broker. Original error: %s",
                 self._integration_label(),
                 topic,
-                e,
-                exc_info=True,
+                f"{describe(e)} ({where(e)})",  # Othex: never the exception's own text
             )
             self.connected = False
-            self._last_error = _format_error_detail(e)
+            self._last_error = describe(e)
             # Wake the connection loop so it exits the wait and reconnects
             self._settings_version += 1
             self._version_event.set()
@@ -269,7 +262,7 @@ class BaseMqttPublisher(ABC):
             except Exception as e:
                 self.connected = False
                 self._client = None
-                self._last_error = _format_error_detail(e)
+                self._last_error = describe(e)
 
                 # Windows ProactorEventLoop does not implement add_reader /
                 # add_writer, which paho-mqtt requires.  The failure can
@@ -309,9 +302,8 @@ class BaseMqttPublisher(ABC):
                     "if it self-resolves, it is generally not a concern: %s "
                     "(reconnecting in %ds). If this error persists, check your network connection and MQTT broker status.",
                     self._integration_label(),
-                    e,
+                    f"{describe(e)} ({where(e)})",  # Othex: never the exception's own text
                     backoff,
-                    exc_info=True,
                 )
 
                 try:

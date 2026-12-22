@@ -29,6 +29,8 @@ COPY pyproject.toml uv.lock ./
 
 # Install dependencies (no dev/test deps)
 RUN uv sync --frozen --no-dev
+# "uv run" starts what is installed here: no second sync (dev packages, network, root)
+ENV UV_NO_SYNC=1
 
 # Copy application code
 COPY app/ ./app/
@@ -41,6 +43,8 @@ COPY --from=frontend-builder /build/dist ./frontend/dist
 
 # Create data directory for SQLite database
 RUN mkdir -p /app/data
+# What the app keeps besides the database goes to the mounted folder too
+ENV MESHCORE_OTHEX_MESHPIC_STATE=/app/data/meshpic-session.json
 
 EXPOSE 8000
 

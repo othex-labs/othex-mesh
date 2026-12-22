@@ -3,13 +3,15 @@
 import asyncio
 import logging
 import time as _time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 from typing import Any
 
 from fastapi import HTTPException
 from meshcore import EventType
 
 from app.models import ResendChannelMessageResponse
+from app.othex import onair
 from app.radio import RadioOperationBusyError
 from app.radio_sync import othex_slots_before_send
 from app.region_scope import is_unscoped, normalize_region_scope
@@ -20,7 +22,7 @@ from app.repository import (
     MessageRepository,
 )
 from app.services import dm_ack_tracker
-from app.services.flood_scope import set_radio_flood_scope
+from app.services.flood_scope import not_taken, set_radio_flood_scope
 from app.services.messages import (
     BroadcastFn,
     broadcast_message,
@@ -29,6 +31,7 @@ from app.services.messages import (
     create_outgoing_direct_message,
     increment_ack_and_broadcast,
 )
+from app.services.radio_commands import path_hash_read_again, settings_read_again
 
 logger = logging.getLogger(__name__)
 
@@ -57,6 +60,12 @@ RetryTaskScheduler = Callable[[Any], Any]
 
 # Channel echo watchdog: delay before checking for echoes
 ECHO_WATCHDOG_DELAY_SECONDS = 2.0
+# Othex 1.2.1: up to three copies, 4 s and then 8 s apart, all inside the resend
+# window below. A busy radio is asked again every second, up to 10 times in all.
+ECHO_WATCHDOG_MAX_RESENDS = 3
+ECHO_WATCHDOG_GAP_SECONDS = 4.0
+ECHO_WATCHDOG_BUSY_SECONDS = 1.0
+ECHO_WATCHDOG_BUSY_WAITS = 10
 
 # Byte-perfect resend window (must match router's RESEND_WINDOW_SECONDS)
 RESEND_WINDOW_SECONDS = 30
@@ -70,6 +79,7 @@ _outgoing_timestamp_reservations_lock = asyncio.Lock()
 DM_SEND_MAX_ATTEMPTS = 3
 DEFAULT_DM_ACK_TIMEOUT_MS = 10000
 DM_RETRY_WAIT_MARGIN = 1.2
+DM_RETRY_STARTING_WAITS = 20  # Othex: more waits while the radio is starting up again
 
 
 def _othex_is_deleted(message_id: int | None) -> bool:
@@ -124,6 +134,13 @@ def _othex_body(message, radio_name: str) -> str:
     return text
 
 
+def _othex_as_sent(message, radio_name: str) -> str:
+    """Othex: what the radio put on air for a stored message."""
+    from app.othex.meshheard import stored_firmware_text
+
+    return stored_firmware_text(message.text or "", _othex_sender_name(message, radio_name))
+
+
 def _othex_same_radio(message, radio_name: str, public_key: str | None) -> bool:
     """Othex: the connected radio sent this message, under the same name, so a
     resend with the stored timestamp puts the very same packet on air."""
@@ -149,6 +166,38 @@ async def _othex_mesh_schedule(message, on_air_text: str) -> None:
         )
     except Exception:
         logger.debug("Othex: mesh heard lookups not planned", exc_info=True)
+
+
+def _othex_bytes_over(on_air: str) -> int:
+    from app.othex.meshheard import MAX_TEXT_LEN
+
+    return len(on_air.encode("utf-8")) - MAX_TEXT_LEN
+
+
+# Othex: bytes of a direct message (MessageInput.tsx counts with the same number). More
+# does not reach the other side in one piece.
+DM_MAX_BYTES = 156
+
+
+def _othex_refuse_long_dm(text: str) -> None:
+    over = len(text.encode("utf-8")) - DM_MAX_BYTES
+    if over > 0:
+        raise HTTPException(
+            status_code=422,
+            detail=f"The message is {over} byte{'' if over == 1 else 's'} too long for a direct "
+            "message, so nothing was sent.",
+        )
+
+
+def _othex_refuse_if_cut(radio_name: str, text: str) -> None:
+    """Othex: the radio puts its name in front and cuts what is too long without a word."""
+    over = _othex_bytes_over(_othex_firmware_text(radio_name, text))
+    if over > 0:
+        raise HTTPException(
+            status_code=422,
+            detail=f"The message is {over} byte{'' if over == 1 else 's'} too long for a channel "
+            "message from this radio (its name counts too), so nothing was sent.",
+        )
 
 
 def _othex_firmware_text(radio_name: str, text: str) -> str:
@@ -276,13 +325,16 @@ async def send_channel_message_with_effective_scope(
     app_settings_repository=AppSettingsRepository,
     othex_message_id: int | None = None,
     othex_exact_copy: bool = False,
+    othex_final_check: Callable[[], Awaitable[str | None]] | None = None,
+    othex_on_air: Callable[[tuple[Any, ...]], str | None] | None = None,
 ) -> Any:
     """Send a channel message, temporarily overriding flood scope and/or path hash mode.
 
     Othex: ``othex_message_id`` is the stored message being resent; if it was
     deleted from the archive meanwhile, nothing is transmitted (404). With
     ``othex_exact_copy``, nothing is transmitted either once the mesh analyzer
-    saw it (409), checked again after the radio was prepared.
+    saw it (409), checked again after the radio was prepared. ``othex_final_check``
+    runs at that point too: a reason not to send any more stops the send (409).
 
     ``flood_scope_override`` lets a single send override the channel's persisted
     ``flood_scope_override``: pass a region name to scope this send, an empty
@@ -325,18 +377,38 @@ async def send_channel_message_with_effective_scope(
     # Apply only when the desired scope differs from the radio's baseline. A blank
     # desired scope forces unscoped only when explicitly requested; the implicit
     # (channel-default) path leaves the radio untouched when no override is set.
-    apply_scope = desired_scope != baseline_scope and (bool(desired_scope) or scope_explicit)
+    # Othex: also when the radio itself holds another region than the settings say, and a
+    # region always when the radio did not confirm it (it may have refused it at the connect)
+    apply_scope = scope_explicit and (
+        desired_scope != baseline_scope
+        or (
+            not onair.holds(mc, onair.REGION, desired_scope)
+            if desired_scope
+            else onair.differs(mc, onair.REGION, desired_scope)
+        )
+    )
     if protected and apply_scope:  # Othex: channel's saved override is not applied
         logger.info("Protected radio: sending to %s with the radio's own flood scope", channel.name)
         apply_scope = False
 
+    if not apply_scope and not protected and onair.unsure(mc, onair.REGION):
+        await _othex_saved_region_again(mc, radio_manager, app_settings_repository)
+
     # Path hash mode per-channel override
     override_phm = channel.path_hash_mode_override
+    # Othex: an earlier change was not confirmed; ask the radio what it uses. Without that
+    # there is nothing to put back after a message with a size of its own.
+    if (
+        not protected
+        and not await path_hash_read_again(mc, radio_manager)
+        and override_phm is not None
+    ):
+        raise HTTPException(status_code=502, detail=UNREAD_BEFORE_SEND_DETAIL)
     baseline_phm = radio_manager.path_hash_mode
     apply_phm = (
         override_phm is not None
         and radio_manager.path_hash_mode_supported
-        and override_phm != baseline_phm
+        and (override_phm != baseline_phm or onair.differs(mc, onair.PATH, override_phm))
     )
     if protected and apply_phm:  # Othex: the radio keeps its own path hash mode
         logger.info(
@@ -361,18 +433,18 @@ async def send_channel_message_with_effective_scope(
             override_result = await set_radio_flood_scope(
                 mc, desired_scope, fw_ver=radio_manager.firmware_ver_code
             )
-            if override_result is not None and override_result.type == EventType.ERROR:
+            if (failure := not_taken(override_result)) is not None:
                 logger.warning(
                     "Failed to apply flood_scope %r for %s: %s",
                     desired_scope,
                     channel.name,
-                    override_result.payload,
+                    failure,
                 )
                 raise HTTPException(
                     status_code=422,
                     detail=(
                         f"Failed to apply regional override {desired_scope!r} before {action_label}: "
-                        f"{override_result.payload}"
+                        f"{failure}"
                     ),
                 )
 
@@ -382,20 +454,21 @@ async def send_channel_message_with_effective_scope(
                 channel.name,
                 override_phm,
             )
+            onair.writing(mc, onair.PATH)
             phm_result = await mc.commands.set_path_hash_mode(override_phm)
-            if phm_result is not None and phm_result.type == EventType.ERROR:
+            if (failure := not_taken(phm_result)) is not None:
                 logger.warning(
                     "Failed to apply channel path_hash_mode override for %s: %s",
                     channel.name,
-                    phm_result.payload,
+                    failure,
                 )
                 raise HTTPException(
                     status_code=422,
                     detail=(
-                        f"Failed to apply path hash mode override before {action_label}: "
-                        f"{phm_result.payload}"
+                        f"Failed to apply path hash mode override before {action_label}: {failure}"
                     ),
                 )
+            onair.note(mc, onair.PATH, override_phm)
 
         await othex_slots_before_send(radio_manager, mc, channel_key)
         channel_slot, needs_configure, evicted_channel_key = radio_manager.plan_channel_send_slot(
@@ -452,10 +525,14 @@ async def send_channel_message_with_effective_scope(
 
         if othex_exact_copy and othex_message_id is not None:
             await _othex_refuse_if_heard(othex_message_id)  # heard while preparing
+        if othex_final_check is not None and (refusal := await othex_final_check()):
+            raise HTTPException(status_code=409, detail=refusal)
         if othex_message_id is not None and _othex_is_deleted(othex_message_id):
             # Othex: deleted from the archive while the radio was being prepared
             # (checked last, with no wait before the send)
             raise HTTPException(status_code=404, detail="Message not found")
+        if othex_on_air is not None and (refusal := othex_on_air(onair.now(mc))):
+            raise HTTPException(status_code=409, detail=refusal)
         send_result = await mc.commands.send_chan_msg(
             chan=channel_slot,
             msg=text,
@@ -486,19 +563,20 @@ async def send_channel_message_with_effective_scope(
             radio_manager.note_channel_slot_used(channel_key)
         return send_result
     finally:
-        if apply_scope:
+        if apply_scope and desired_scope != baseline_scope:  # Othex: else nothing to put back
             restored = False
             for attempt in range(3):
                 try:
-                    restore_result = await set_radio_flood_scope(
-                        mc, baseline_scope, fw_ver=radio_manager.firmware_ver_code
-                    )
-                    if restore_result is not None and restore_result.type == EventType.ERROR:
+                    with onair.putting_back(mc):
+                        restore_result = await set_radio_flood_scope(
+                            mc, baseline_scope, fw_ver=radio_manager.firmware_ver_code
+                        )
+                    if (failure := not_taken(restore_result)) is not None:
                         logger.warning(
                             "Attempt %d/3: failed to restore flood_scope after sending to %s: %s",
                             attempt + 1,
                             channel.name,
-                            restore_result.payload,
+                            failure,
                         )
                     else:
                         logger.debug(
@@ -521,8 +599,8 @@ async def send_channel_message_with_effective_scope(
                 error_broadcast_fn(
                     "Regional override restore failed",
                     (
-                        f"Sent to {channel.name}, but restoring flood scope failed "
-                        f"after 3 attempts. The radio may still be region-scoped. "
+                        f"After a send to {channel.name} was tried, restoring flood scope "
+                        f"failed 3 times. The radio may still be region-scoped. "
                         f"Consider rebooting the radio."
                     ),
                 )
@@ -531,16 +609,19 @@ async def send_channel_message_with_effective_scope(
             restored = False
             for attempt in range(3):
                 try:
-                    restore_phm = await mc.commands.set_path_hash_mode(baseline_phm)
-                    if restore_phm is not None and restore_phm.type == EventType.ERROR:
+                    onair.writing(mc, onair.PATH)
+                    with onair.putting_back(mc):
+                        restore_phm = await mc.commands.set_path_hash_mode(baseline_phm)
+                    if (failure := not_taken(restore_phm)) is not None:
                         logger.warning(
                             "Attempt %d/3: failed to restore path_hash_mode after sending to %s: %s",
                             attempt + 1,
                             channel.name,
-                            restore_phm.payload,
+                            failure,
                         )
                     else:
                         radio_manager.path_hash_mode = baseline_phm
+                        onair.note(mc, onair.PATH, baseline_phm)
                         logger.debug(
                             "Restored baseline path_hash_mode after channel send: %d",
                             baseline_phm,
@@ -561,12 +642,29 @@ async def send_channel_message_with_effective_scope(
                 error_broadcast_fn(
                     "Path hash mode restore failed",
                     (
-                        f"Sent to {channel.name}, but restoring path hash mode failed "
-                        f"after 3 attempts. The radio is still using a non-default hop "
+                        f"After a send to {channel.name} was tried, restoring path hash "
+                        f"mode failed 3 times. The radio may still use a non-default hop "
                         f"width. Set it back manually in Radio settings."
                     ),
                 )
 
+
+async def _othex_saved_region_again(mc: Any, radio_manager: Any, app_settings_repository) -> None:
+    """The radio did not confirm its region (at the connect, or when a send put it back).
+    Write the saved one again, or no message on this connection could ever be copied. The
+    send goes on either way: it does not need a region of its own."""
+    try:
+        saved = normalize_region_scope((await app_settings_repository.get()).flood_scope)
+        await set_radio_flood_scope(mc, saved, fw_ver=radio_manager.firmware_ver_code)
+    except Exception as exc:
+        logger.warning("Failed to write the saved flood scope again: %s", exc)
+
+
+# Othex: shown when the radio's name or path hash size is not certain and it stays silent.
+UNREAD_BEFORE_SEND_DETAIL = (
+    "The radio did not confirm its last settings change and does not answer now. "
+    "The message was not sent. Try again."
+)
 
 # Othex: protected radio (MESHCORE_OTHEX_PROTECT_RADIO) channel sends.
 PROTECTED_SCOPE_DETAIL = (
@@ -671,8 +769,15 @@ async def _is_message_acked(*, message_id: int, message_repository) -> bool:
     return acked_count > 0
 
 
+def _othex_sender(mc: Any) -> Any:
+    """Whose direct message it is: the radio's key, or the connection when it is unknown."""
+    info = mc.self_info or {}
+    return info.get("public_key") or onair.now(mc)[2]
+
+
 async def _retry_direct_message_until_acked(
     *,
+    othex_sender: Any,
     contact,
     text: str,
     message_id: int,
@@ -686,6 +791,7 @@ async def _retry_direct_message_until_acked(
 ) -> None:
     next_wait_timeout_ms = wait_timeout_ms
     attempt = 1
+    starting = 0
     sent_to: dict | None = None
     while attempt < DM_SEND_MAX_ATTEMPTS:
         await sleep_fn((next_wait_timeout_ms / 1000) * DM_RETRY_WAIT_MARGIN)
@@ -697,6 +803,10 @@ async def _retry_direct_message_until_acked(
                 # Othex: deleted from the archive while waiting: stop retrying.
                 if _othex_is_deleted(message_id):
                     logger.info("DM retry for message %d stopped: message deleted", message_id)
+                    return
+                # Othex: another radio would send it under its own identity.
+                if _othex_sender(mc) != othex_sender:
+                    logger.info("DM retry for message %d stopped: another radio", message_id)
                     return
                 contact_data = contact.to_radio_dict()
                 add_result = await mc.commands.add_contact(contact_data)
@@ -727,7 +837,12 @@ async def _retry_direct_message_until_acked(
                     if refreshed_contact:
                         cached_contact = refreshed_contact
 
-                if _othex_is_deleted(message_id):  # Othex: deleted while preparing the retry
+                # Othex: both may have come in while the retry was prepared
+                if await _is_message_acked(
+                    message_id=message_id, message_repository=message_repository
+                ):
+                    return
+                if _othex_is_deleted(message_id):
                     logger.info("DM retry for message %d stopped: message deleted", message_id)
                     return
                 result = await mc.commands.send_msg(
@@ -743,6 +858,14 @@ async def _retry_direct_message_until_acked(
                 DM_SEND_MAX_ATTEMPTS,
                 contact.public_key[:12],
             )
+            continue
+        except HTTPException as exc:
+            # Othex: the radio connected anew and its start-up is not through: this try is
+            # not lost, but it does not wait forever either.
+            starting += 1
+            if exc.status_code != 423 or starting > DM_RETRY_STARTING_WAITS:
+                logger.info("DM retry for message %d stopped: %s", message_id, exc.detail)
+                return
             continue
         except Exception:
             logger.exception(
@@ -817,21 +940,36 @@ async def send_direct_message_to_contact(
     retry_sleep_fn=None,
     message_repository=MessageRepository,
     contact_repository=ContactRepository,
+    othex_sent: dict | None = None,
+    othex_whole: bool = False,
+    othex_contact: Callable[[], Awaitable[Any]] | None = None,
 ) -> Any:
-    """Send a direct message and persist/broadcast the outgoing row."""
+    """Send a direct message and persist/broadcast the outgoing row.
+
+    Othex: ``othex_sent`` gets the public key of the radio that sent it. ``othex_whole``:
+    refuse a text that is too long for one message. ``othex_contact`` gives the contact with
+    the routes of the radio there now; it is asked while this send has the radio."""
+    if othex_whole:
+        _othex_refuse_long_dm(text)
     if retry_task_scheduler is None:
         retry_task_scheduler = asyncio.create_task
     if retry_sleep_fn is None:
         retry_sleep_fn = asyncio.sleep
 
-    contact_data = contact.to_radio_dict()
     sent_at: int | None = None
     sender_timestamp: int | None = None
     message = None
     result = None
     sent_to: dict | None = None
+    othex_sender: Any = None
     try:
         async with radio_manager.radio_operation("send_direct_message") as mc:
+            othex_sender = _othex_sender(mc)
+            if othex_sent is not None:
+                othex_sent["public_key"] = (mc.self_info or {}).get("public_key")
+            if othex_contact is not None:
+                contact = await othex_contact()
+            contact_data = contact.to_radio_dict()
             logger.debug("Ensuring contact %s is on radio before sending", contact.public_key[:12])
             add_result = await mc.commands.add_contact(contact_data)
             if add_result.type == EventType.ERROR:
@@ -915,6 +1053,7 @@ async def send_direct_message_to_contact(
     if DM_SEND_MAX_ATTEMPTS > 1 and ack_code:
         retry_task_scheduler(
             _retry_direct_message_until_acked(
+                othex_sender=othex_sender,
                 contact=contact,
                 text=text,
                 message_id=message.id,
@@ -931,99 +1070,190 @@ async def send_direct_message_to_contact(
     return message
 
 
+@dataclass(frozen=True)
+class _SendRoute:
+    """Othex: how a channel message went on air, so a copy goes the same way or not at all."""
+
+    scope_override: str | _ScopeUnset  # picked for this one message
+    on_air: tuple[Any, ...]  # region, path size and connection used (app.othex.onair.now)
+    switch_offs: int = field(  # of the automatic resend, before this message
+        default_factory=lambda: AppSettingsRepository.auto_resend_switch_offs
+    )
+    # When it went out, by both clocks: one may be set meanwhile, the other stops while the
+    # computer sleeps. (The message's own time may be seconds ahead, see
+    # ``allocate_outgoing_sender_timestamp``.)
+    sent_at: tuple[float, float] = field(default_factory=lambda: (_time.time(), _time.monotonic()))
+
+    def age(self) -> float:
+        """Seconds since it went out."""
+        return max(_time.time() - self.sent_at[0], _time.monotonic() - self.sent_at[1])
+
+    def refusal(self, on_air: tuple[Any, ...]) -> str | None:
+        """Why a copy may not go out like this; None when it is the same packet."""
+        return onair.difference(self.on_air, on_air)
+
+
+async def _othex_auto_resend_on() -> bool:
+    """Is the automatic resend switched on? A message goes out also when that is not known."""
+    try:
+        return (await AppSettingsRepository.get()).auto_resend_channel
+    except Exception:
+        logger.error("The automatic resend setting was not read", exc_info=True)
+        return False
+
+
+async def _echo_resend_refusal(msg, route: _SendRoute) -> str | None:
+    """Why the watchdog may not send this message again now; None when it may.
+
+    Asked before every try and once more when the radio is ready to transmit, since
+    preparing it takes time. All facts are read at the same moment, the time after them.
+    """
+    from app.othex import meshheard
+
+    lookups = await meshheard.lookups_enabled()
+    facts = await MessageRepository.echo_resend_facts(msg.id, analyzer=lookups)
+    if facts is None:
+        return "the message was deleted"
+    if (
+        not facts["enabled"] or route.switch_offs != AppSettingsRepository.auto_resend_switch_offs
+    ):  # also when it is on again by now
+        return "the automatic resend was switched off"
+    if not facts["has_channel"]:
+        return "the channel is gone"
+    if facts["acked"] > 0 or facts["analyzer"] > 0:
+        return "the message was heard"
+    if route.age() > RESEND_WINDOW_SECONDS:
+        return "the resend window is over"
+    return None
+
+
+async def _channel_echo_resend(
+    message_id: int,
+    radio_manager,
+    error_broadcast_fn: BroadcastFn,
+    attempt: int,
+    route: _SendRoute,
+) -> bool:
+    """One watchdog try: check everything again, then send a byte-perfect copy.
+
+    True when a copy was handed to the radio, False when there is nothing left to do.
+    Uses a non-blocking radio lock (``RadioOperationBusyError``) so it never stalls
+    user actions.
+    """
+    # Othex: with analyzer lookups on, wait for the first check and skip the
+    # resend when the wider mesh heard it (echoes that came meanwhile count too).
+    if await _othex_mesh_heard_first(message_id):
+        logger.info("Echo watchdog: message %d heard on the mesh, resend skipped", message_id)
+        return False
+
+    msg = await MessageRepository.get_by_id(message_id)
+    if not msg or msg.sender_timestamp is None:
+        return False
+    if refusal := await _echo_resend_refusal(msg, route):
+        logger.debug("Echo watchdog: message %d not resent: %s", message_id, refusal)
+        return False
+
+    channel = await ChannelRepository.get_by_key(msg.conversation_key)
+    if not channel:
+        return False
+
+    try:
+        key_bytes = bytes.fromhex(msg.conversation_key)
+    except ValueError:
+        return False
+
+    timestamp_bytes = msg.sender_timestamp.to_bytes(4, "little")
+
+    # Strip sender name prefix to get the raw text for the radio
+    async with radio_manager.radio_operation("echo_watchdog_resend", blocking=False) as mc:
+        # Othex: deleted from the archive before the resend: do not send it again.
+        if _othex_is_deleted(message_id):
+            logger.info("Echo watchdog: message %d deleted, resend skipped", message_id)
+            return False
+        # Asked before anything is written: preparing a copy sets the region and the channel.
+        hopeless = onair.hopeless(route.on_air, mc)
+        if hopeless is None and not await settings_read_again(mc):
+            hopeless = "the radio did not confirm its settings"
+        if hopeless:
+            logger.info("Echo watchdog: message %d not resent: %s", message_id, hopeless)
+            return False
+        radio_name = mc.self_info.get("name", "") if mc.self_info else ""
+        # Othex: only the radio that sent it, under the same name, can put the
+        # same packet on air again; another radio would send a different one.
+        public_key = (mc.self_info.get("public_key") or None) if mc.self_info else None
+        if not _othex_same_radio(msg, radio_name, public_key):
+            logger.info("Echo watchdog: message %d radio changed, resend skipped", message_id)
+            return False
+        text_to_send = _othex_body(msg, radio_name)
+
+        logger.info(
+            "Echo watchdog: no echo for message %d after %ds, byte-perfect resend %d of %d",
+            message_id,
+            int(route.age()),
+            attempt,
+            ECHO_WATCHDOG_MAX_RESENDS,
+        )
+        result = await send_channel_message_with_effective_scope(
+            mc=mc,
+            channel=channel,
+            channel_key=msg.conversation_key,
+            key_bytes=key_bytes,
+            text=text_to_send,
+            timestamp_bytes=timestamp_bytes,
+            action_label="echo watchdog resend",
+            radio_manager=radio_manager,
+            temp_radio_slot=WATCHDOG_TEMP_RADIO_SLOT,
+            error_broadcast_fn=error_broadcast_fn,
+            flood_scope_override=route.scope_override,
+            othex_message_id=message_id,
+            othex_exact_copy=True,
+            othex_final_check=lambda: _echo_resend_refusal(msg, route),
+            othex_on_air=route.refusal,
+        )
+    if result is not None and result.type != EventType.ERROR:
+        logger.info("Echo watchdog: resent message %d successfully", message_id)
+    else:
+        logger.debug("Echo watchdog: resend got no/error result for message %d", message_id)
+    return True
+
+
 async def _channel_echo_watchdog(
     message_id: int,
     radio_manager,
     broadcast_fn: BroadcastFn,
     error_broadcast_fn: BroadcastFn,
+    route: _SendRoute,
 ) -> None:
-    """One-shot watchdog: if no echo heard after delay, attempt one byte-perfect resend.
+    """If no echo is heard after a delay, resend a byte-perfect copy, up to three times.
 
     Spawned as a fire-and-forget task after a channel send when auto_resend_channel is enabled.
-    Uses non-blocking radio lock so it never stalls user actions.
+    Othex 1.2.1: every try repeats all checks and stops for good once the message was
+    heard, deleted or is older than the resend window, the setting was switched off, or the
+    region or path settings it was sent with (``route``) changed. The gaps between tries
+    grow, and a busy radio is waited for a little instead of losing the try.
     """
     try:
         await asyncio.sleep(ECHO_WATCHDOG_DELAY_SECONDS)
-
-        # Othex: with analyzer lookups on, wait for the first check and skip the
-        # resend when the wider mesh heard it (echoes that came meanwhile count too).
-        if await _othex_mesh_heard_first(message_id):
-            logger.info("Echo watchdog: message %d heard on the mesh, resend skipped", message_id)
-            return
-
-        msg = await MessageRepository.get_by_id(message_id)
-        if not msg:
-            return
-        if msg.acked > 0:
-            logger.debug(
-                "Echo watchdog: message %d already has %d echo(s), skipping", message_id, msg.acked
-            )
-            return
-        if msg.sender_timestamp is None:
-            return
-
-        elapsed = int(_time.time()) - msg.sender_timestamp
-        if elapsed > RESEND_WINDOW_SECONDS:
-            logger.debug(
-                "Echo watchdog: message %d outside resend window (%ds)", message_id, elapsed
-            )
-            return
-
-        channel = await ChannelRepository.get_by_key(msg.conversation_key)
-        if not channel:
-            return
-
-        logger.info(
-            "Echo watchdog: no echo for message %d after %.0fs, attempting byte-perfect resend",
-            message_id,
-            ECHO_WATCHDOG_DELAY_SECONDS,
-        )
-
-        try:
-            key_bytes = bytes.fromhex(msg.conversation_key)
-        except ValueError:
-            return
-
-        timestamp_bytes = msg.sender_timestamp.to_bytes(4, "little")
-
-        # Strip sender name prefix to get the raw text for the radio
-        async with radio_manager.radio_operation("echo_watchdog_resend", blocking=False) as mc:
-            # Othex: deleted from the archive before the resend: do not send it again.
-            if _othex_is_deleted(message_id):
-                logger.info("Echo watchdog: message %d deleted, resend skipped", message_id)
-                return
-            radio_name = mc.self_info.get("name", "") if mc.self_info else ""
-            # Othex: only the radio that sent it, under the same name, can put the
-            # same packet on air again; another radio would send a different one.
-            public_key = (mc.self_info.get("public_key") or None) if mc.self_info else None
-            if not _othex_same_radio(msg, radio_name, public_key):
-                logger.info("Echo watchdog: message %d radio changed, resend skipped", message_id)
-                return
-            text_to_send = _othex_body(msg, radio_name)
-
-            result = await send_channel_message_with_effective_scope(
-                mc=mc,
-                channel=channel,
-                channel_key=msg.conversation_key,
-                key_bytes=key_bytes,
-                text=text_to_send,
-                timestamp_bytes=timestamp_bytes,
-                action_label="echo watchdog resend",
-                radio_manager=radio_manager,
-                temp_radio_slot=WATCHDOG_TEMP_RADIO_SLOT,
-                error_broadcast_fn=error_broadcast_fn,
-                othex_message_id=message_id,
-                othex_exact_copy=True,
-            )
-            if result is not None and result.type != EventType.ERROR:
-                logger.info("Echo watchdog: resent message %d successfully", message_id)
+        attempt = 1
+        busy = 0
+        while attempt <= ECHO_WATCHDOG_MAX_RESENDS:
+            try:
+                if not await _channel_echo_resend(
+                    message_id, radio_manager, error_broadcast_fn, attempt, route
+                ):
+                    return
+            except RadioOperationBusyError:
+                busy += 1
+                if busy > ECHO_WATCHDOG_BUSY_WAITS:
+                    logger.debug("Echo watchdog: radio busy, giving up on message %d", message_id)
+                    return
+                await asyncio.sleep(ECHO_WATCHDOG_BUSY_SECONDS)
             else:
-                logger.debug("Echo watchdog: resend got no/error result for message %d", message_id)
-
-    except RadioOperationBusyError:
-        logger.debug("Echo watchdog: radio busy, skipping resend for message %d", message_id)
+                if attempt < ECHO_WATCHDOG_MAX_RESENDS:
+                    await asyncio.sleep(ECHO_WATCHDOG_GAP_SECONDS * attempt)
+                attempt += 1
     except HTTPException as exc:
-        # Othex: deleted or heard by the mesh while the radio was being prepared
+        # Othex: a check said no while the radio was being prepared
         logger.info(
             "Echo watchdog: resend of message %d ended without a confirmed send (%s)",
             message_id,
@@ -1046,12 +1276,15 @@ async def send_channel_message_to_channel(
     temp_radio_slot: int,
     flood_scope_override: str | _ScopeUnset = SCOPE_UNSET,
     message_repository=MessageRepository,
+    othex_whole: bool = False,
 ) -> Any:
     """Send a channel message and persist/broadcast the outgoing row.
 
     ``flood_scope_override`` is forwarded to the scoped send: a region name
     scopes this send, an empty string forces unscoped flood, and ``SCOPE_UNSET``
     falls back to the channel's persisted override.
+
+    ``othex_whole``: refuse a text the radio would cut instead of sending a part of it.
     """
     sent_at: int | None = None
     sender_timestamp: int | None = None
@@ -1059,13 +1292,31 @@ async def send_channel_message_to_channel(
     our_public_key: str | None = None
     text_with_sender = text
     outgoing_message = None
+    route: _SendRoute | None = None
+    # Othex: the automatic resend as it was set before this message went out. Switched on
+    # after that, it is for the next one.
+    switch_offs = AppSettingsRepository.auto_resend_switch_offs
+    resend_on = False
+
+    async def read_auto_resend() -> None:  # Othex: right before it goes out
+        nonlocal switch_offs, resend_on
+        switch_offs = AppSettingsRepository.auto_resend_switch_offs
+        resend_on = await _othex_auto_resend_on()
+
+    def keep_route(on_air: tuple[Any, ...]) -> None:  # Othex: for the automatic resend
+        nonlocal route
+        route = _SendRoute(flood_scope_override, on_air, switch_offs)
 
     try:
         async with radio_manager.radio_operation("send_channel_message") as mc:
+            if not await settings_read_again(mc):  # Othex: the name goes out with the message
+                raise HTTPException(status_code=502, detail=UNREAD_BEFORE_SEND_DETAIL)
             radio_name = mc.self_info.get("name", "") if mc.self_info else ""
             our_public_key = (mc.self_info.get("public_key") or None) if mc.self_info else None
             text_with_sender = f"{radio_name}: {text}" if radio_name else text
-            logger.info("Sending channel message to %s: %s", channel.name, text[:50])
+            if othex_whole:  # Othex: only now it is certain which name goes in front
+                _othex_refuse_if_cut(radio_name, text)
+            logger.info("Sending channel message to %s", channel.name)
 
             sent_at = int(now_fn())
             sender_timestamp = await allocate_outgoing_sender_timestamp(
@@ -1106,6 +1357,8 @@ async def send_channel_message_to_channel(
                 temp_radio_slot=temp_radio_slot,
                 error_broadcast_fn=error_broadcast_fn,
                 flood_scope_override=flood_scope_override,
+                othex_final_check=read_auto_resend,
+                othex_on_air=keep_route,
             )
 
             if result is None:
@@ -1152,16 +1405,16 @@ async def send_channel_message_to_channel(
     )
     broadcast_message(message=outgoing_message, broadcast_fn=broadcast_fn)
 
-    # Spawn echo watchdog if auto-resend is enabled
+    # Spawn echo watchdog if auto-resend was enabled when the message went out
     try:
-        settings = await AppSettingsRepository.get()
-        if settings.auto_resend_channel:
+        if resend_on and route is not None:
             asyncio.create_task(
                 _channel_echo_watchdog(
                     message_id=outgoing_message.id,
                     radio_manager=radio_manager,
                     broadcast_fn=broadcast_fn,
                     error_broadcast_fn=error_broadcast_fn,
+                    route=route,
                 )
             )
     except Exception:
@@ -1181,8 +1434,12 @@ async def resend_channel_message_record(
     now_fn: NowFn,
     temp_radio_slot: int,
     message_repository=MessageRepository,
+    othex_sender: str | None = None,
 ) -> ResendChannelMessageResponse:
-    """Resend a stored outgoing channel message."""
+    """Resend a stored outgoing channel message.
+
+    Othex: ``othex_sender`` is the public key that sent it; no other radio may resend it,
+    also not one that took its place while this waited for the radio."""
     if _othex_is_deleted(message.id):  # Othex: a deleted message is not resent
         raise HTTPException(status_code=404, detail="Message not found")
     try:
@@ -1205,13 +1462,21 @@ async def resend_channel_message_record(
 
     try:
         async with radio_manager.radio_operation("resend_channel_message") as mc:
+            if not await settings_read_again(mc):  # Othex: the name goes out with the message
+                raise HTTPException(status_code=502, detail=UNREAD_BEFORE_SEND_DETAIL)
             if _othex_is_deleted(message.id):  # Othex: deleted while waiting for the radio
                 raise HTTPException(status_code=404, detail="Message not found")
             radio_name = mc.self_info.get("name", "") if mc.self_info else ""
             resend_public_key = (mc.self_info.get("public_key") or None) if mc.self_info else None
+            if othex_sender and (resend_public_key or "").lower() != othex_sender.lower():
+                from app.othex.radios_api import IDENTITY_CHANGED
+
+                raise HTTPException(status_code=409, detail=IDENTITY_CHANGED)
             # Othex: the radio always puts its own "name: " in front, so send the
             # bare text, and store and hash what actually goes on air.
             text_to_send = _othex_body(message, radio_name)
+            if new_timestamp and _othex_bytes_over(_othex_as_sent(message, radio_name)) <= 0:
+                _othex_refuse_if_cut(radio_name, text_to_send)  # it was sent whole
             if not new_timestamp and not _othex_same_radio(message, radio_name, resend_public_key):
                 raise HTTPException(
                     status_code=409,

@@ -26,5 +26,5 @@ bundled third-party packages are listed in `LICENSES.md`.
 - Bot lookups (public APIs, no keys): DuckDuckGo, Google News, ESPN,
   Yahoo Finance, CoinGecko, gold-api.com, Wikipedia; for the ask keywords NOAA
   Tides and Currents, NOAA SWPC, the National Hurricane Center, Open-Meteo,
-  USGS, hamqsl.com, Launch Library 2 (The Space Devs), wheretheiss.at,
-  adsb.lol, callook.info and dictionaryapi.dev.
+  zippopotam.us, USGS, hamqsl.com, Launch Library 2 (The Space Devs),
+  wheretheiss.at, adsb.lol, callook.info and dictionaryapi.dev.

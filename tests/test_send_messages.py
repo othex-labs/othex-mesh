@@ -13,7 +13,9 @@ from app.models import (
     SendChannelMessageRequest,
     SendDirectMessageRequest,
 )
+from app.othex import onair
 from app.radio import radio_manager
+from app.region_scope import normalize_region_scope
 from app.repository import (
     AppSettingsRepository,
     ChannelRepository,
@@ -26,8 +28,9 @@ from app.routers.messages import (
     send_direct_message,
 )
 from app.services import dm_ack_tracker
-from app.services.flood_scope import FORCE_UNSCOPED_FRAME
+from app.services.flood_scope import FORCE_UNSCOPED_FRAME, set_radio_flood_scope
 from app.services.message_send import NO_RADIO_RESPONSE_AFTER_SEND_DETAIL
+from app.services.radio_runtime import radio_runtime
 
 
 @pytest.fixture(autouse=True)
@@ -591,7 +594,7 @@ class TestOutgoingChannelBroadcast:
     async def test_send_channel_msg_uses_channel_flood_scope_override(self, test_db):
         mc = _make_mc(name="MyNode")
         chan_key = "de" * 16
-        await ChannelRepository.upsert(key=chan_key, name="#flightless")
+        await ChannelRepository.upsert(key=chan_key, name="#lantern")
         await ChannelRepository.update_flood_scope_override(chan_key, "Esperance")
         await AppSettingsRepository.update(flood_scope="Baseline")
 
@@ -617,6 +620,7 @@ class TestOutgoingChannelBroadcast:
         await ChannelRepository.upsert(key=chan_key, name="#matching")
         await ChannelRepository.update_flood_scope_override(chan_key, "Esperance")
         await AppSettingsRepository.update(flood_scope="Esperance")
+        await set_radio_flood_scope(mc, "Esperance")  # at the connect
 
         with (
             patch("app.routers.messages.radio_manager.require_connected", return_value=mc),
@@ -626,14 +630,54 @@ class TestOutgoingChannelBroadcast:
             request = SendChannelMessageRequest(channel_key=chan_key, text="hello")
             await send_channel_message(request)
 
-        mc.commands.set_flood_scope.assert_not_awaited()
+        mc.commands.set_flood_scope.assert_awaited_once()
+
+    @pytest.mark.parametrize("picked", ["for the message", "for the channel"])
+    @pytest.mark.parametrize("again", ["taken", "refused", "no answer"])
+    @pytest.mark.asyncio
+    async def test_a_region_refused_at_the_connect_is_not_taken_for_set(
+        self, test_db, again, picked
+    ):
+        """Othex: the setting says the same region, but the radio did not take it."""
+        refused = MagicMock(type=EventType.ERROR, payload={"error_code": 2})
+        mc = _make_mc(name="MyNode")
+        mc.commands.set_flood_scope = AsyncMock(return_value=refused)
+        chan_key = "e1" * 16
+        await ChannelRepository.upsert(key=chan_key, name="#west")
+        await AppSettingsRepository.update(flood_scope="West")
+        await set_radio_flood_scope(mc, "West")
+        extra = {}
+        if picked == "for the channel":
+            await ChannelRepository.update_flood_scope_override(chan_key, "West")
+        else:
+            extra = {"flood_scope_override": "West"}
+        answers = {"taken": _make_radio_result(), "refused": refused, "no answer": None}
+        mc.commands.set_flood_scope = AsyncMock(return_value=answers[again])
+
+        with (
+            patch("app.routers.messages.radio_manager.require_connected", return_value=mc),
+            patch.object(radio_manager, "_meshcore", mc),
+            patch("app.routers.messages.broadcast_event"),
+            patch("app.routers.messages.broadcast_error") as problem,
+        ):
+            request = SendChannelMessageRequest(channel_key=chan_key, text="hello", **extra)
+            if again == "taken":
+                await send_channel_message(request)
+                await send_channel_message(request)  # and it is not written again
+            else:
+                with pytest.raises(HTTPException) as failed:
+                    await send_channel_message(request)
+                assert failed.value.status_code == 422
+        assert mc.commands.set_flood_scope.await_args_list == [call("#West")]
+        assert mc.commands.send_chan_msg.await_count == (2 if again == "taken" else 0)
+        problem.assert_not_called()  # nothing to put back
 
     @pytest.mark.asyncio
     async def test_send_channel_msg_request_override_beats_channel_override(self, test_db):
         """A per-send flood_scope_override wins over the channel's persisted override."""
         mc = _make_mc(name="MyNode")
         chan_key = "d0" * 16
-        await ChannelRepository.upsert(key=chan_key, name="#flightless")
+        await ChannelRepository.upsert(key=chan_key, name="#lantern")
         await ChannelRepository.update_flood_scope_override(chan_key, "Esperance")
         await AppSettingsRepository.update(flood_scope="Baseline")
 
@@ -683,7 +727,7 @@ class TestOutgoingChannelBroadcast:
         """An explicit empty override forces unscoped flood even over a scoped baseline."""
         mc = _make_mc(name="MyNode")
         chan_key = "d2" * 16
-        await ChannelRepository.upsert(key=chan_key, name="#flightless")
+        await ChannelRepository.upsert(key=chan_key, name="#lantern")
         await ChannelRepository.update_flood_scope_override(chan_key, "Esperance")
         await AppSettingsRepository.update(flood_scope="Baseline")
 
@@ -735,7 +779,7 @@ class TestOutgoingChannelBroadcast:
     async def test_send_channel_msg_aborts_when_override_apply_fails(self, test_db):
         mc = _make_mc(name="MyNode")
         chan_key = "a1" * 16
-        await ChannelRepository.upsert(key=chan_key, name="#flightless")
+        await ChannelRepository.upsert(key=chan_key, name="#lantern")
         await ChannelRepository.update_flood_scope_override(chan_key, "#Esperance")
         await AppSettingsRepository.update(flood_scope="#Baseline")
         mc.commands.set_flood_scope = AsyncMock(
@@ -966,7 +1010,7 @@ class TestResendChannelMessage:
     async def test_resend_uses_current_channel_flood_scope_override(self, test_db):
         mc = _make_mc(name="MyNode")
         chan_key = "be" * 16
-        await ChannelRepository.upsert(key=chan_key, name="#flightless")
+        await ChannelRepository.upsert(key=chan_key, name="#lantern")
         await ChannelRepository.update_flood_scope_override(chan_key, "#CurrentRegion")
         await AppSettingsRepository.update(flood_scope="#Baseline")
 
@@ -996,7 +1040,7 @@ class TestResendChannelMessage:
     async def test_resend_restore_failure_broadcasts_warning(self, test_db):
         mc = _make_mc(name="MyNode")
         chan_key = "b1" * 16
-        await ChannelRepository.upsert(key=chan_key, name="#flightless")
+        await ChannelRepository.upsert(key=chan_key, name="#lantern")
         await ChannelRepository.update_flood_scope_override(chan_key, "#CurrentRegion")
         await AppSettingsRepository.update(flood_scope="#Baseline")
 
@@ -1229,6 +1273,38 @@ class TestResendChannelMessage:
         assert result.status == "ok"
         # Should return a NEW message id, not the original
         assert result.message_id != msg_id
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("same", [True, False])
+    async def test_resend_as_new_only_from_the_radio_that_sent_it(self, test_db, same):
+        """Othex: with one radio too. Its successor would say it under its own name."""
+        mc = _make_mc(name="MyNode")
+        mc.self_info["public_key"] = ("aa" if same else "bb") * 32
+        chan_key = "dd" * 16
+        await ChannelRepository.upsert(key=chan_key, name="#old")
+        old_ts = int(time.time()) - 60
+        msg_id = await MessageRepository.create(
+            msg_type="CHAN",
+            text="MyNode: old message",
+            conversation_key=chan_key.upper(),
+            sender_timestamp=old_ts,
+            received_at=old_ts,
+            outgoing=True,
+            sender_key="aa" * 32,
+        )
+        with (
+            patch("app.routers.messages.radio_manager.require_connected", return_value=mc),
+            patch.object(radio_manager, "_meshcore", mc),
+            patch("app.routers.messages.broadcast_event"),
+        ):
+            if same:
+                result = await resend_channel_message(msg_id, new_timestamp=True)
+                assert result.message_id != msg_id
+                return
+            with pytest.raises(HTTPException) as exc:
+                await resend_channel_message(msg_id, new_timestamp=True)
+        assert exc.value.status_code == 409
+        mc.commands.send_chan_msg.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_resend_new_timestamp_creates_new_message(self, test_db):
@@ -1545,11 +1621,927 @@ class TestChannelEchoWatchdog:
     @pytest.fixture(autouse=True)
     def _skip_watchdog_delay(self, monkeypatch):
         monkeypatch.setattr(message_send_service, "ECHO_WATCHDOG_DELAY_SECONDS", 0)
+        monkeypatch.setattr(message_send_service, "ECHO_WATCHDOG_GAP_SECONDS", 0)
+        monkeypatch.setattr(message_send_service, "ECHO_WATCHDOG_BUSY_SECONDS", 0)
+
+    async def _own_send(self, key_byte: str, age: int = 0) -> int:
+        """A channel message we sent, with the auto-resend setting on."""
+        await AppSettingsRepository.update(auto_resend_channel=True)
+        chan_key = (key_byte * 16).upper()
+        await ChannelRepository.upsert(key=chan_key, name="#retry")
+        sent = int(time.time()) - age
+        return await MessageRepository.create(
+            msg_type="CHAN",
+            text="MyNode: payload",
+            conversation_key=chan_key,
+            sender_timestamp=sent,
+            received_at=sent,
+            outgoing=True,
+        )
+
+    def _route(self, mc, scope=message_send_service.SCOPE_UNSET, region=None, ago=0):
+        """Sent as the radio is now, or with ``region`` set for that one message."""
+        now = onair.now(mc)
+        on_air = now if region is None else (region, *now[1:])
+        sent_at = (time.time() - ago, time.monotonic() - ago)
+        return message_send_service._SendRoute(scope, on_air, sent_at=sent_at)
+
+    async def _watch(self, msg_id: int, mc, route=None) -> None:
+        with patch.object(radio_manager, "_meshcore", mc):
+            await message_send_service._channel_echo_watchdog(
+                message_id=msg_id,
+                radio_manager=radio_manager,
+                broadcast_fn=MagicMock(),
+                error_broadcast_fn=MagicMock(),
+                route=route or self._route(mc),
+            )
+
+    @pytest.mark.asyncio
+    async def test_watchdog_sends_nothing_when_switched_off_before_the_first_try(self, test_db):
+        msg_id = await self._own_send("c1")
+        mc = _make_mc(name="MyNode")
+        await AppSettingsRepository.update(auto_resend_channel=False)
+        await self._watch(msg_id, mc)
+        mc.commands.send_chan_msg.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("what", ["heard", "late", "switched off", "deleted", "off at the end"])
+    async def test_watchdog_checks_again_after_the_radio_was_prepared(
+        self, test_db, monkeypatch, what
+    ):
+        """Loading the channel takes time; what happens meanwhile still counts."""
+        msg_id = await self._own_send("c2", age=27)
+        mc = _make_mc(name="MyNode")
+        real_time, loaded = time.time, mc.commands.set_channel.return_value
+
+        async def set_channel(**_kw):
+            if what == "heard":
+                await MessageRepository.increment_ack_count(msg_id)
+            elif what == "late":
+                monkeypatch.setattr(message_send_service._time, "time", lambda: real_time() + 5)
+            elif what == "switched off":
+                await AppSettingsRepository.update(auto_resend_channel=False)
+            elif what == "deleted":
+                await MessageRepository.delete_by_id(msg_id)
+            return loaded
+
+        async def heard_nothing(message_id):
+            """The last wait before the send; what is read there is read at one moment."""
+            if what == "off at the end":
+                await AppSettingsRepository.update(auto_resend_channel=False)
+
+        mc.commands.set_channel = AsyncMock(side_effect=set_channel)
+        monkeypatch.setattr(message_send_service, "_othex_refuse_if_heard", heard_nothing)
+        route = self._route(mc, ago=27)
+        await self._watch(msg_id, mc, route)
+        mc.commands.set_channel.assert_awaited_once()
+        mc.commands.send_chan_msg.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_watchdog_stays_off_when_the_setting_was_off_in_between(self, test_db):
+        """Switching it off stops the copies that wait, also when it is on again by then."""
+        msg_id = await self._own_send("c4")
+        mc = _make_mc(name="MyNode")
+        before = self._route(mc)
+        await AppSettingsRepository.update(auto_resend_channel=False)
+        await AppSettingsRepository.update(auto_resend_channel=True)
+        await self._watch(msg_id, mc, before)
+        mc.commands.send_chan_msg.assert_not_called()
+        await self._watch(msg_id, mc)  # a message sent after that has its copies
+        assert mc.commands.send_chan_msg.await_count == 3
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("picked", ["Region", ""])
+    async def test_watchdog_keeps_the_region_picked_for_the_message(self, test_db, picked):
+        """A region (or none) picked for one send is used for its copies, and undone after."""
+        msg_id = await self._own_send("c3")
+        await AppSettingsRepository.update(flood_scope="Baseline")
+        mc = _make_mc(name="MyNode")
+        region = f"#{picked}" if picked else ""
+        await self._watch(msg_id, mc, self._route(mc, picked, region))
+        assert mc.commands.send_chan_msg.await_count == 3
+        scopes = [c.args[0] for c in mc.commands.set_flood_scope.await_args_list]
+        if picked:
+            assert scopes == ["#Region", "#Baseline"] * 3
+        else:
+            assert scopes == ["", "#Baseline"] * 3
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "change",
+        [
+            "channel region",
+            "channel path size",
+            "region",
+            "region, no answer",
+            "path size",
+            "path size, no answer",
+            "another connection",
+            "reconnected, the same values",
+        ],
+    )
+    async def test_watchdog_stops_when_the_radio_would_send_it_differently(
+        self, test_db, monkeypatch, change
+    ):
+        msg_id = await self._own_send("c4")
+        key = ("c4" * 16).upper()
+        mc = _make_mc(name="MyNode")
+        mc.commands.set_path_hash_mode = AsyncMock(return_value=_make_radio_result())
+        monkeypatch.setattr(radio_manager, "path_hash_mode", 0)
+        monkeypatch.setattr(radio_manager, "path_hash_mode_supported", True)
+        onair.note(mc, onair.PATH, 0)
+        onair.note(mc, onair.REGION, "")
+        route = self._route(mc)
+        if change == "channel region":
+            await ChannelRepository.update_flood_scope_override(key, "Elsewhere")
+        elif change == "channel path size":
+            await ChannelRepository.update_path_hash_mode_override(key, 2)
+        elif change == "region":
+            await set_radio_flood_scope(mc, "Elsewhere")
+        elif change == "region, no answer":
+            mc.commands.set_flood_scope = AsyncMock(return_value=None)
+            await set_radio_flood_scope(mc, "")
+        elif change == "path size":
+            onair.note(mc, onair.PATH, 1)
+        elif change == "path size, no answer":
+            onair.writing(mc, onair.PATH)
+        else:
+            mc = _make_mc(name="MyNode")
+            if change == "reconnected, the same values":
+                onair.note(mc, onair.PATH, 0)
+                onair.note(mc, onair.REGION, "")
+        await self._watch(msg_id, mc, route)
+        mc.commands.send_chan_msg.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_no_copy_when_the_first_send_was_not_certain_either(self, test_db):
+        """The region was written without an answer before the first send. It may still
+        arrive late, so nothing tells whether a copy goes out the same way."""
+        msg_id = await self._own_send("c9")
+        mc = _make_mc(name="MyNode")
+        mc.commands.set_flood_scope = AsyncMock(
+            return_value=MagicMock(type=EventType.ERROR, payload={"reason": "timeout"})
+        )
+        await set_radio_flood_scope(mc, "Region")
+        await self._watch(msg_id, mc, self._route(mc))
+        mc.commands.send_chan_msg.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("saved", ["", "Region"])
+    @pytest.mark.parametrize("answer", ["none", "timeout", "lost", "refused"])
+    async def test_a_region_not_confirmed_at_the_connect_does_not_stop_copies_for_good(
+        self, test_db, monkeypatch, saved, answer
+    ):
+        """The next send on a plain channel writes the saved region again. A radio that
+        refuses the command holds what it held before: nothing is uncertain then."""
+        await AppSettingsRepository.update(auto_resend_channel=True, flood_scope=saved)
+        error = MagicMock(type=EventType.ERROR)
+        error.payload = {"error_code": 1} if answer == "refused" else {"reason": "timeout"}
+        failure = {"none": None, "lost": ConnectionError("gone")}.get(answer, error)
+        mc = _make_mc(name="MyNode")
+        write = mc.commands.set_flood_scope = AsyncMock(side_effect=[failure])
+        monkeypatch.setattr(radio_manager, "firmware_ver_code", None)
+        try:
+            await set_radio_flood_scope(mc, saved)
+        except ConnectionError:
+            pass
+        assert onair.unsure(mc, onair.REGION) is (answer != "refused")
+
+        write.side_effect = None
+        write.return_value = _make_radio_result()
+        await self._send_and_wait(mc, "dd")
+        assert mc.commands.send_chan_msg.await_count == 4
+        again = [c.args[0] for c in write.await_args_list][1:]
+        assert again == ([] if answer == "refused" else [normalize_region_scope(saved)])
+
+    @pytest.mark.asyncio
+    async def test_a_plain_send_goes_out_when_the_region_is_still_not_confirmed(self, test_db):
+        await AppSettingsRepository.update(auto_resend_channel=True, flood_scope="Region")
+        mc = _make_mc(name="MyNode")
+        mc.commands.set_flood_scope = AsyncMock(side_effect=ConnectionError("gone"))
+        onair.writing(mc, onair.REGION)
+        await self._send_and_wait(mc, "de")
+        mc.commands.send_chan_msg.assert_awaited_once()  # and no copy: they may differ
+
+        mc.commands.set_flood_scope = AsyncMock(return_value=_make_radio_result())
+        await self._send_and_wait(mc, "df")  # the next message is not held back by it
+        assert mc.commands.send_chan_msg.await_count == 5
+
+    @pytest.mark.asyncio
+    async def test_a_hopeless_copy_writes_nothing_to_the_radio(self, test_db):
+        """Another connection, the same name and key: not even the region is set there."""
+        msg_id = await self._own_send("e1")
+        await AppSettingsRepository.update(flood_scope="Baseline")
+        old, mc = _make_mc(name="MyNode"), _make_mc(name="MyNode")
+        await self._watch(msg_id, mc, self._route(old, "Region", "#Region"))
+        onair.writing(mc, onair.REGION)
+        unsure = self._route(mc, "Region")
+        await self._watch(msg_id, mc, unsure)
+        for command in ("set_flood_scope", "set_channel", "send", "send_chan_msg"):
+            getattr(mc.commands, command).assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("holds", ["no answer", "the old name", "the new name"])
+    async def test_a_rename_without_an_answer(self, test_db, holds):
+        """The radio may have the new name: no copy goes out under a name nobody is sure of."""
+        msg_id = await self._own_send("e2")
+        mc = _make_mc(name="MyNode")
+        route = self._route(mc)
+        onair.settings_written(mc)
+
+        async def appstart():
+            if holds == "no answer":
+                return MagicMock(type=EventType.ERROR, payload={"reason": "timeout"})
+            name = "Renamed" if holds == "the new name" else "MyNode"
+            mc.self_info = {**mc.self_info, "name": name}
+            return _make_radio_result()
+
+        mc.commands.send_appstart = AsyncMock(side_effect=appstart)
+        await self._watch(msg_id, mc, route)
+        sent = 3 if holds == "the old name" else 0
+        assert mc.commands.send_chan_msg.await_count == sent
+        assert mc.commands.send_appstart.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_a_send_after_an_unsure_rename_is_stored_under_the_radios_name(self, test_db):
+        await AppSettingsRepository.update(auto_resend_channel=False)
+        mc = _make_mc(name="MyNode")
+        onair.settings_written(mc)
+
+        async def appstart():
+            mc.self_info = {**mc.self_info, "name": "Renamed"}
+            return _make_radio_result()
+
+        mc.commands.send_appstart = AsyncMock(side_effect=appstart)
+        await self._send_and_wait(mc, "e3")
+        rows = await MessageRepository.get_all(conversation_key=("e3" * 16).upper())
+        assert [m.text for m in rows] == ["Renamed: hello"]
+
+    @pytest.mark.asyncio
+    async def test_a_bot_switched_off_while_it_sends_still_puts_the_region_back(
+        self, test_db, monkeypatch
+    ):
+        from app.othex.bot.engine import GatedRadio, SendBlocked
+        from app.services.flood_scope import FORCE_UNSCOPED_FRAME
+
+        key = ("e4" * 16).upper()
+        await ChannelRepository.upsert(key=key, name="#bot")
+        await ChannelRepository.update_flood_scope_override(key, "Region")
+        monkeypatch.setattr(radio_manager, "firmware_ver_code", 12)
+        mc, blocked, told = _make_mc(name="MyNode"), [], MagicMock()
+
+        async def set_flood_scope(_scope):
+            blocked.append(("disabled", "off"))
+            return _make_radio_result()
+
+        mc.commands.set_flood_scope = AsyncMock(side_effect=set_flood_scope)
+        mc.commands.send = AsyncMock(return_value=_make_radio_result())
+        with patch.object(radio_manager, "_meshcore", mc), pytest.raises(SendBlocked):
+            await message_send_service.send_channel_message_to_channel(
+                channel=await ChannelRepository.get_by_key(key),
+                channel_key_upper=key,
+                key_bytes=bytes.fromhex(key),
+                text="pong",
+                radio_manager=GatedRadio(radio_manager, lambda: blocked[0] if blocked else None),
+                broadcast_fn=MagicMock(),
+                error_broadcast_fn=told,
+                now_fn=time.time,
+                temp_radio_slot=0,
+            )
+        mc.commands.send_chan_msg.assert_not_called()
+        assert mc.commands.send.await_args.args[0] == FORCE_UNSCOPED_FRAME
+        told.assert_not_called()
+
+    async def _bot_send(self, mc, key, check):
+        from app.othex.bot.engine import GatedRadio
+
+        radio = GatedRadio(radio_manager, check)
+        with patch.object(radio_manager, "_meshcore", mc):
+            try:
+                await message_send_service.send_channel_message_to_channel(
+                    channel=await ChannelRepository.get_by_key(key),
+                    channel_key_upper=key,
+                    key_bytes=bytes.fromhex(key),
+                    text="pong",
+                    radio_manager=radio,
+                    broadcast_fn=MagicMock(),
+                    error_broadcast_fn=MagicMock(),
+                    now_fn=time.time,
+                    temp_radio_slot=0,
+                )
+            except Exception as exc:  # noqa: BLE001 - what the bot gets to see
+                return radio, exc
+        return radio, None
+
+    @pytest.mark.asyncio
+    async def test_a_bot_switched_off_while_it_sends_puts_the_path_size_back(
+        self, test_db, monkeypatch
+    ):
+        from app.othex.bot.engine import SendBlocked
+
+        key = ("e7" * 16).upper()
+        await ChannelRepository.upsert(key=key, name="#bot")
+        await ChannelRepository.update_path_hash_mode_override(key, 2)
+        monkeypatch.setattr(radio_manager, "path_hash_mode", 0)
+        monkeypatch.setattr(radio_manager, "path_hash_mode_supported", True)
+        mc, blocked = _make_mc(name="MyNode"), []
+
+        async def set_path_hash_mode(_mode):
+            blocked.append(("disabled", "off"))
+            return _make_radio_result()
+
+        mc.commands.set_path_hash_mode = AsyncMock(side_effect=set_path_hash_mode)
+        _, exc = await self._bot_send(mc, key, lambda: blocked[0] if blocked else None)
+        assert isinstance(exc, SendBlocked)
+        assert [c.args[0] for c in mc.commands.set_path_hash_mode.await_args_list] == [2, 0]
+        mc.commands.set_channel.assert_not_called()  # nothing else is written once it is off
+        mc.commands.send_chan_msg.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("name", ["set_channel", "set_flood_scope", "add_contact"])
+    async def test_a_blocked_bot_writes_nothing_to_the_radio(self, name):
+        from app.othex.bot.engine import GatedRadio, SendBlocked
+
+        mc = _make_mc(name="MyNode")
+        with patch.object(radio_manager, "_meshcore", mc):
+            async with GatedRadio(radio_manager, lambda: None).radio_operation("t") as handle:
+                object.__setattr__(handle, "_check", lambda: ("disabled", "off"))
+                with pytest.raises(SendBlocked):
+                    await getattr(handle.commands, name)("x")
+        getattr(mc.commands, name).assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("fails", ["name", "region", "message"])
+    async def test_a_bot_send_was_tried_only_once_the_message_went_to_the_radio(
+        self, test_db, monkeypatch, fails
+    ):
+        """Asking the radio for its name or setting its region sends nothing on air."""
+        key = ("e8" * 16).upper()
+        await ChannelRepository.upsert(key=key, name="#bot")
+        monkeypatch.setattr(radio_manager, "firmware_ver_code", 12)
+        mc = _make_mc(name="MyNode")
+        no = MagicMock(type=EventType.ERROR, payload={"error_code": 2})
+        if fails == "name":
+            onair.settings_written(mc)
+            mc.commands.send_appstart = AsyncMock(return_value=no)
+        elif fails == "region":
+            await AppSettingsRepository.update(flood_scope="West")
+            await ChannelRepository.update_flood_scope_override(key, "*")
+            mc.commands.set_flood_scope = AsyncMock(return_value=no)
+            mc.commands.send = AsyncMock(return_value=no)
+        else:
+            mc.commands.send_chan_msg = AsyncMock(side_effect=ConnectionError("lost"))
+        radio, exc = await self._bot_send(mc, key, lambda: None)
+        assert exc is not None
+        assert radio.tried is (fails == "message")
+
+    @pytest.mark.asyncio
+    async def test_a_send_waits_until_the_radio_says_its_name(self, test_db):
+        mc = _make_mc(name="MyNode")
+        onair.settings_written(mc)
+        mc.commands.send_appstart = AsyncMock(
+            return_value=MagicMock(type=EventType.ERROR, payload={"reason": "timeout"})
+        )
+        with pytest.raises(HTTPException) as refused:
+            await self._send_and_wait(mc, "e5")
+        assert refused.value.status_code == 502 and "was not sent" in refused.value.detail
+        mc.commands.send_chan_msg.assert_not_called()
+        assert await MessageRepository.get_all(conversation_key=("e5" * 16).upper()) == []
+
+        msg_id = await self._own_send("e6")
+        with patch.object(radio_manager, "_meshcore", mc), pytest.raises(HTTPException) as refused:
+            await message_send_service.resend_channel_message_record(
+                message=await MessageRepository.get_by_id(msg_id),
+                channel=await ChannelRepository.get_by_key(("e6" * 16).upper()),
+                new_timestamp=True,
+                radio_manager=radio_manager,
+                broadcast_fn=MagicMock(),
+                error_broadcast_fn=MagicMock(),
+                now_fn=time.time,
+                temp_radio_slot=0,
+            )
+        assert refused.value.status_code == 502
+        mc.commands.send_chan_msg.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("bot", [False, True])
+    @pytest.mark.parametrize("then", ["another radio", "the same radio, connected anew"])
+    async def test_a_dm_retry_stays_with_the_radio_that_sent_it(self, test_db, bot, then):
+        from app.othex.bot.engine import GatedRadio
+
+        peer = "fa" * 32
+        await _insert_contact(peer, "Alice")
+        first, second = _make_mc(name="MyNode"), _make_mc(name="MyNode")
+        first.self_info["public_key"] = "aa" * 32
+        second.self_info["public_key"] = "bb" * 32 if then == "another radio" else "aa" * 32
+        for mc in (first, second):
+            mc.commands.send_msg.return_value = _make_radio_result(
+                {"expected_ack": b"\x01\x02\x03\x04", "suggested_timeout": 10}
+            )
+        started = []
+
+        async def swapped(_seconds):
+            radio_manager._meshcore = second
+
+        with (
+            patch.object(message_send_service, "DM_SEND_MAX_ATTEMPTS", 3),
+            patch.object(radio_manager, "_meshcore", first),
+        ):
+            await message_send_service.send_direct_message_to_contact(
+                contact=await ContactRepository.get_by_key(peer),
+                text="hello",
+                radio_manager=GatedRadio(radio_manager, lambda: None) if bot else radio_manager,
+                broadcast_fn=MagicMock(),
+                track_pending_ack_fn=MagicMock(return_value=False),
+                now_fn=time.time,
+                retry_task_scheduler=started.append,
+                retry_sleep_fn=swapped,
+            )
+            await started[0]
+        first.commands.send_msg.assert_awaited_once()
+        if then == "another radio":
+            second.commands.add_contact.assert_not_called()
+            second.commands.reset_path.assert_not_called()
+            second.commands.send_msg.assert_not_called()
+        else:
+            assert second.commands.send_msg.await_count == 2
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("waits", [3, 1000])
+    async def test_a_dm_retry_waits_for_a_radio_that_starts_again(
+        self, test_db, monkeypatch, waits
+    ):
+        """No try is lost to the start-up, but it does not wait forever."""
+        peer = "fa" * 32
+        await _insert_contact(peer, "Alice")
+        mc = _make_mc(name="MyNode")
+        mc.commands.send_msg.return_value = _make_radio_result(
+            {"expected_ack": b"\x01\x02\x03\x04", "suggested_timeout": 10}
+        )
+        started, slept = [], []
+
+        async def asleep(_seconds):
+            slept.append(1)
+            monkeypatch.setattr(radio_manager, "_setup_complete", len(slept) > waits)
+
+        with (
+            patch.object(message_send_service, "DM_SEND_MAX_ATTEMPTS", 3),
+            patch.object(radio_manager, "_meshcore", mc),
+        ):
+            await message_send_service.send_direct_message_to_contact(
+                contact=await ContactRepository.get_by_key(peer),
+                text="hello",
+                radio_manager=radio_runtime,
+                broadcast_fn=MagicMock(),
+                track_pending_ack_fn=MagicMock(return_value=False),
+                now_fn=time.time,
+                retry_task_scheduler=started.append,
+                retry_sleep_fn=asleep,
+            )
+            await started[0]
+        if waits == 3:
+            assert mc.commands.send_msg.await_count == 3  # the first and both repeats
+        else:
+            assert mc.commands.send_msg.await_count == 1
+            assert len(slept) == message_send_service.DM_RETRY_STARTING_WAITS + 1
+
+    @pytest.mark.asyncio
+    async def test_a_blocked_bot_writes_a_plain_region_only_to_put_it_back(self, monkeypatch):
+        from app.othex.bot.engine import GatedRadio, SendBlocked
+
+        monkeypatch.setattr(radio_manager, "firmware_ver_code", 12)
+        mc, blocked = _make_mc(name="MyNode"), []
+        gated = GatedRadio(radio_manager, lambda: blocked[0] if blocked else None)
+        with patch.object(radio_manager, "_meshcore", mc):
+            async with gated.radio_operation("t") as handle:
+                blocked.append(("disabled", "off"))
+                with pytest.raises(SendBlocked):
+                    await handle.commands.send(FORCE_UNSCOPED_FRAME, [EventType.OK])
+                mc.commands.send.assert_not_called()
+                with onair.putting_back(handle):
+                    await handle.commands.send(FORCE_UNSCOPED_FRAME, [EventType.OK])
+                mc.commands.send.assert_awaited_once()
+                with pytest.raises(SendBlocked):
+                    await handle.commands.send(FORCE_UNSCOPED_FRAME, [EventType.OK])
+
+    @pytest.mark.asyncio
+    async def test_a_region_refused_after_a_plain_one_leaves_the_plain_one(self):
+        mc = _make_mc()
+        await set_radio_flood_scope(mc, "")
+        plain = onair.now(mc)[0]
+        mc.commands.set_flood_scope.return_value = MagicMock(
+            type=EventType.ERROR, payload={"error_code": 2}
+        )
+        await set_radio_flood_scope(mc, "West")
+        assert not onair.unsure(mc, onair.REGION)
+        assert onair.now(mc)[0] == plain == ""
+
+    async def _send_and_wait(self, mc, key):
+        """The real send of a message on a plain channel, with its whole watchdog."""
+        key = (key * 16).upper()
+        await ChannelRepository.upsert(key=key, name="#plain")
+        started = []
+        real_create_task = asyncio.create_task
+
+        def create_task(coro, **kw):
+            started.append(real_create_task(coro, **kw))
+            return started[-1]
+
+        with (
+            patch.object(radio_manager, "_meshcore", mc),
+            patch.object(message_send_service.asyncio, "create_task", create_task),
+        ):
+            await message_send_service.send_channel_message_to_channel(
+                channel=await ChannelRepository.get_by_key(key),
+                channel_key_upper=key,
+                key_bytes=bytes.fromhex(key),
+                text="hello",
+                radio_manager=radio_manager,
+                broadcast_fn=MagicMock(),
+                error_broadcast_fn=MagicMock(),
+                now_fn=time.time,
+                temp_radio_slot=0,
+            )
+            await asyncio.gather(*started)
+
+    @pytest.mark.asyncio
+    async def test_no_copy_once_the_analyzer_saw_the_message(self, test_db):
+        """Its record can arrive while the radio is being prepared, after the last look."""
+        from app.othex import meshheard
+
+        msg_id = await self._own_send("ca")
+        await meshheard.set_lookups_enabled(True)
+        mc = _make_mc(name="MyNode")
+        loaded = mc.commands.set_channel.return_value
+
+        async def seen_meanwhile(_message_id):
+            async with test_db.tx() as conn:
+                await conn.execute(
+                    "INSERT INTO othex_mesh_heard (message_id, packet_hash, sent_at, observers) "
+                    "VALUES (?, 'aa', 1, 4)",
+                    (msg_id,),
+                )
+
+        mc.commands.set_channel = AsyncMock(return_value=loaded)
+        with patch.object(message_send_service, "_othex_refuse_if_heard", seen_meanwhile):
+            await self._watch(msg_id, mc)
+        mc.commands.set_channel.assert_awaited_once()
+        mc.commands.send_chan_msg.assert_not_called()
+        facts = await MessageRepository.echo_resend_facts(msg_id, analyzer=False)
+        assert facts is not None and facts["analyzer"] == 0  # lookups off: they do not count
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("answers", [True, False])
+    async def test_a_bot_reply_gets_its_copies_through_the_bots_own_radio_handle(
+        self, test_db, answers
+    ):
+        """The real send and the real watchdog, through the wrapper every bot send uses:
+        each radio operation gets a new handle, the connection behind it is the same."""
+        from app.othex.bot.engine import GatedRadio
+
+        key = ("cb" * 16).upper()
+        await ChannelRepository.upsert(key=key, name="#bot")
+        await ChannelRepository.update_flood_scope_override(key, "Region")
+        await AppSettingsRepository.update(auto_resend_channel=True)
+        mc = _make_mc(name="MyNode")
+        if not answers:
+            error = MagicMock(type=EventType.ERROR, payload={"reason": "timeout"})
+            ok = _make_radio_result()
+            # the first restore fails three times, then the radio answers again
+            mc.commands.set_flood_scope = AsyncMock(
+                side_effect=[ok, error, error, error] + [ok] * 9
+            )
+        started = []
+        real_create_task = asyncio.create_task
+
+        def create_task(coro, **kw):
+            started.append(real_create_task(coro, **kw))
+            return started[-1]
+
+        with (
+            patch.object(radio_manager, "_meshcore", mc),
+            patch.object(message_send_service.asyncio, "create_task", create_task),
+        ):
+            await message_send_service.send_channel_message_to_channel(
+                channel=await ChannelRepository.get_by_key(key),
+                channel_key_upper=key,
+                key_bytes=bytes.fromhex(key),
+                text="pong",
+                radio_manager=GatedRadio(radio_manager, lambda: None),
+                broadcast_fn=MagicMock(),
+                error_broadcast_fn=MagicMock(),
+                now_fn=time.time,
+                temp_radio_slot=0,
+            )
+            await asyncio.gather(*started)
+        calls = [c.kwargs for c in mc.commands.send_chan_msg.await_args_list]
+        assert len(calls) == 4  # each copy sets and confirms the region of the channel again
+        assert len({(c["msg"], c["timestamp"]) for c in calls}) == 1
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("what", ["region", "path size"])
+    async def test_a_temporary_setting_without_an_answer_stops_the_send(
+        self, test_db, monkeypatch, what
+    ):
+        key = ("cc" * 16).upper()
+        await ChannelRepository.upsert(key=key, name="#retry")
+        monkeypatch.setattr(radio_manager, "path_hash_mode", 0)
+        monkeypatch.setattr(radio_manager, "path_hash_mode_supported", True)
+        mc = _make_mc(name="MyNode")
+        if what == "region":
+            await ChannelRepository.update_flood_scope_override(key, "Region")
+            command = mc.commands.set_flood_scope = AsyncMock(return_value=None)
+        else:
+            await ChannelRepository.update_path_hash_mode_override(key, 1)
+            command = mc.commands.set_path_hash_mode = AsyncMock(return_value=None)
+        with (
+            patch("app.routers.messages.radio_manager.require_connected", return_value=mc),
+            patch.object(radio_manager, "_meshcore", mc),
+            patch("app.routers.messages.broadcast_event"),
+            patch("app.routers.messages.broadcast_error") as told,
+        ):
+            with pytest.raises(HTTPException) as err:
+                await send_channel_message(SendChannelMessageRequest(channel_key=key, text="hello"))
+        assert err.value.status_code == 422 and "no answer" in err.value.detail
+        mc.commands.send_chan_msg.assert_not_called()
+        assert command.await_count == 4  # the write, then three tries to undo it
+        told.assert_called_once()
+        assert "Sent to" not in str(told.call_args)  # nothing was
+
+    async def _send_now(self, mc, monkeypatch, key, **more):
+        """One real send; returns what the watchdog would be started with."""
+        await ChannelRepository.upsert(key=key, name="#retry")
+        await AppSettingsRepository.update(auto_resend_channel=True)
+        watch = AsyncMock()
+        with (
+            patch.object(message_send_service, "_channel_echo_watchdog", watch),
+            patch("app.routers.messages.radio_manager.require_connected", return_value=mc),
+            patch.object(radio_manager, "_meshcore", mc),
+            patch("app.routers.messages.broadcast_event"),
+        ):
+            await send_channel_message(
+                SendChannelMessageRequest(channel_key=key, text="hello", **more)
+            )
+        return watch.call_args.kwargs
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("before", [False, True])
+    async def test_the_resend_is_decided_when_the_message_goes_out(self, test_db, before):
+        """Switched on (or off) while the radio still answers: on is for the next message."""
+        key = ("c7" * 16).upper()
+        await ChannelRepository.upsert(key=key, name="#retry")
+        await AppSettingsRepository.update(auto_resend_channel=before)
+        mc = _make_mc(name="MyNode")
+
+        async def switched_meanwhile(**_kw):
+            await AppSettingsRepository.update(auto_resend_channel=not before)
+            return _make_radio_result()
+
+        mc.commands.send_chan_msg = AsyncMock(side_effect=switched_meanwhile)
+        watch = AsyncMock()
+        with (
+            patch.object(message_send_service, "_channel_echo_watchdog", watch),
+            patch("app.routers.messages.radio_manager.require_connected", return_value=mc),
+            patch.object(radio_manager, "_meshcore", mc),
+            patch("app.routers.messages.broadcast_event"),
+        ):
+            await send_channel_message(SendChannelMessageRequest(channel_key=key, text="hello"))
+        assert watch.call_count == before  # when it was on, the watchdog sees it is off now
+        if before:
+            route = watch.call_args.kwargs["route"]
+            assert route.switch_offs != AppSettingsRepository.auto_resend_switch_offs
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("before", [False, True])
+    async def test_a_switch_while_the_radio_is_prepared_counts(self, test_db, before):
+        """The channel is still being loaded: the message has not gone out yet."""
+        key = ("c6" * 16).upper()
+        await ChannelRepository.upsert(key=key, name="#retry")
+        await AppSettingsRepository.update(auto_resend_channel=before)
+        mc = _make_mc(name="MyNode")
+
+        async def switched_meanwhile(*_a, **_kw):
+            await AppSettingsRepository.update(auto_resend_channel=not before)
+            return _make_radio_result()
+
+        mc.commands.set_channel = AsyncMock(side_effect=switched_meanwhile)
+        watch = AsyncMock()
+        with (
+            patch.object(message_send_service, "_channel_echo_watchdog", watch),
+            patch("app.routers.messages.radio_manager.require_connected", return_value=mc),
+            patch.object(radio_manager, "_meshcore", mc),
+            patch("app.routers.messages.broadcast_event"),
+        ):
+            await send_channel_message(SendChannelMessageRequest(channel_key=key, text="hello"))
+        mc.commands.set_channel.assert_awaited()
+        assert watch.call_count == (not before)
+        if not before:
+            route = watch.call_args.kwargs["route"]
+            assert route.switch_offs == AppSettingsRepository.auto_resend_switch_offs
+
+    @pytest.mark.asyncio
+    async def test_a_message_goes_out_when_the_resend_setting_is_not_read(
+        self, test_db, monkeypatch
+    ):
+        key = ("c8" * 16).upper()
+        await ChannelRepository.upsert(key=key, name="#retry")
+        mc = _make_mc(name="MyNode")
+        real_get = AppSettingsRepository.get
+        looks = []
+
+        async def get():
+            import inspect
+
+            if any(f.function == "_othex_auto_resend_on" for f in inspect.stack()):
+                looks.append(1)
+                raise RuntimeError("database is locked")
+            return await real_get()
+
+        monkeypatch.setattr(AppSettingsRepository, "get", get)
+        with (
+            patch("app.routers.messages.radio_manager.require_connected", return_value=mc),
+            patch.object(radio_manager, "_meshcore", mc),
+            patch("app.routers.messages.broadcast_event"),
+        ):
+            sent = await send_channel_message(
+                SendChannelMessageRequest(channel_key=key, text="hello")
+            )
+        assert looks and sent.text == "MyNode: hello"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("another_region_between", [False, True])
+    async def test_copies_follow_the_region_the_radio_really_holds(
+        self, test_db, monkeypatch, another_region_between
+    ):
+        """The radio still holds the region it got when it connected; the setting changed
+        since. A send with a region of its own ends with the new one on the radio."""
+        key = ("c6" * 16).upper()
+        mc = _make_mc(name="MyNode")
+        await set_radio_flood_scope(mc, "Old")
+        await AppSettingsRepository.update(flood_scope="New")
+        sent = await self._send_now(mc, monkeypatch, key)
+        assert sent["route"].on_air[0] == "#Old"
+        if another_region_between:
+            await self._send_now(mc, monkeypatch, key, flood_scope_override="Region")
+            assert onair.now(mc)[0] == "#New"
+        mc.commands.send_chan_msg.reset_mock()
+        await self._watch(sent["message_id"], mc, sent["route"])
+        assert mc.commands.send_chan_msg.await_count == (0 if another_region_between else 3)
+
+    @pytest.mark.asyncio
+    async def test_a_picked_region_is_written_when_the_radio_holds_another(
+        self, test_db, monkeypatch
+    ):
+        """The same as the setting, but not what this radio has."""
+        mc = _make_mc(name="MyNode")
+        await set_radio_flood_scope(mc, "Old")
+        await AppSettingsRepository.update(flood_scope="New")
+        key = ("c7" * 16).upper()
+        sent = await self._send_now(mc, monkeypatch, key, flood_scope_override="New")
+        assert sent["route"].on_air[0] == "#New"
+        assert [c.args[0] for c in mc.commands.set_flood_scope.await_args_list][1:] == ["#New"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("reported", [2, None])
+    async def test_an_unconfirmed_path_size_is_asked_for_before_the_next_send(
+        self, test_db, monkeypatch, reported
+    ):
+        monkeypatch.setattr(radio_manager, "path_hash_mode", 0)
+        monkeypatch.setattr(radio_manager, "path_hash_mode_supported", True)
+        mc = _make_mc(name="MyNode")
+        mc.commands.set_path_hash_mode = AsyncMock(return_value=_make_radio_result())
+        answer = MagicMock(type=EventType.DEVICE_INFO, payload={"path_hash_mode": reported})
+        mc.commands.send_device_query = AsyncMock(return_value=answer)
+        onair.writing(mc, onair.PATH)
+        key = ("c8" * 16).upper()
+        await ChannelRepository.upsert(key=key, name="#retry")
+        await ChannelRepository.update_path_hash_mode_override(key, 0)
+        if reported is None:  # nothing sure to put back afterwards: no size of its own
+            with pytest.raises(HTTPException) as refused:
+                await self._send_now(mc, monkeypatch, key)
+            assert refused.value.status_code == 502
+            mc.commands.set_path_hash_mode.assert_not_called()
+            mc.commands.send_chan_msg.assert_not_called()
+            await ChannelRepository.update_path_hash_mode_override(key, None)
+            await self._send_now(mc, monkeypatch, key)  # without one it goes out
+            mc.commands.send_chan_msg.assert_awaited_once()
+            mc.commands.set_path_hash_mode.assert_not_called()
+            return
+        sent = await self._send_now(mc, monkeypatch, key)
+        modes = [c.args[0] for c in mc.commands.set_path_hash_mode.await_args_list]
+        assert sent["route"].on_air[1] == 0  # the channel's own size, whatever it was
+        assert modes == [0, 2]
+        assert radio_manager.path_hash_mode == 2
+
+    @pytest.mark.asyncio
+    async def test_a_send_hands_its_region_to_the_watchdog(self, test_db, monkeypatch):
+        mc = _make_mc(name="MyNode")
+        key = ("c5" * 16).upper()
+        await ChannelRepository.upsert(key=key, name="#retry")
+        await AppSettingsRepository.update(auto_resend_channel=True)
+        watch = AsyncMock()
+        monkeypatch.setattr(message_send_service, "_channel_echo_watchdog", watch)
+        with (
+            patch("app.routers.messages.radio_manager.require_connected", return_value=mc),
+            patch.object(radio_manager, "_meshcore", mc),
+            patch("app.routers.messages.broadcast_event"),
+        ):
+            await send_channel_message(
+                SendChannelMessageRequest(
+                    channel_key=key, text="hello", flood_scope_override="Region"
+                )
+            )
+        assert watch.call_args.kwargs["route"].scope_override == "Region"
+
+    @pytest.mark.asyncio
+    async def test_watchdog_tries_three_times_with_the_same_packet(self, test_db):
+        msg_id = await self._own_send("d1")
+        mc = _make_mc(name="MyNode")
+        await self._watch(msg_id, mc)
+        calls = [c.kwargs for c in mc.commands.send_chan_msg.await_args_list]
+        assert len(calls) == 3
+        assert len({(c["msg"], c["timestamp"]) for c in calls}) == 1
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("heard_after", [1, 2])
+    async def test_watchdog_stops_once_a_copy_is_heard(self, test_db, heard_after):
+        msg_id = await self._own_send("d2")
+        mc = _make_mc(name="MyNode")
+        ok = mc.commands.send_chan_msg.return_value
+
+        async def send(**_kw):
+            if mc.commands.send_chan_msg.await_count == heard_after:
+                await MessageRepository.increment_ack_count(msg_id)
+            return ok
+
+        mc.commands.send_chan_msg.side_effect = send
+        await self._watch(msg_id, mc)
+        assert mc.commands.send_chan_msg.await_count == heard_after
+
+    @pytest.mark.asyncio
+    async def test_watchdog_stops_when_the_setting_is_switched_off(self, test_db):
+        msg_id = await self._own_send("d3")
+        mc = _make_mc(name="MyNode")
+        ok = mc.commands.send_chan_msg.return_value
+
+        async def send(**_kw):
+            await AppSettingsRepository.update(auto_resend_channel=False)
+            return ok
+
+        mc.commands.send_chan_msg.side_effect = send
+        await self._watch(msg_id, mc)
+        assert mc.commands.send_chan_msg.await_count == 1
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("clock", ["time", "monotonic"])
+    async def test_watchdog_stops_when_the_resend_window_ends(self, test_db, monkeypatch, clock):
+        msg_id = await self._own_send("d4")
+        mc = _make_mc(name="MyNode")
+        gaps = []
+        real_time = getattr(time, clock)
+
+        async def sleep(seconds):
+            gaps.append(seconds)
+            if len(gaps) == 3:  # the start delay, then the gaps after try 1 and try 2
+                monkeypatch.setattr(message_send_service._time, clock, lambda: real_time() + 31)
+
+        monkeypatch.setattr(message_send_service, "ECHO_WATCHDOG_GAP_SECONDS", 4.0)
+        monkeypatch.setattr(message_send_service.asyncio, "sleep", sleep)
+        await self._watch(msg_id, mc)
+        assert gaps == [0, 4.0, 8.0]
+        assert mc.commands.send_chan_msg.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_watchdog_waits_for_a_busy_radio(self, test_db, monkeypatch):
+        """A radio in use does not cost a try: all three still go out afterwards."""
+        msg_id = await self._own_send("d5")
+        mc = _make_mc(name="MyNode")
+        if radio_manager._operation_lock is None:
+            radio_manager._operation_lock = asyncio.Lock()
+        lock = radio_manager._operation_lock
+        await lock.acquire()
+        waits = []
+
+        async def sleep(seconds):
+            waits.append(seconds)
+            if waits.count(1.0) == 4 and lock.locked():
+                lock.release()
+
+        monkeypatch.setattr(message_send_service, "ECHO_WATCHDOG_BUSY_SECONDS", 1.0)
+        monkeypatch.setattr(message_send_service.asyncio, "sleep", sleep)
+        try:
+            await self._watch(msg_id, mc)
+        finally:
+            if lock.locked():
+                lock.release()
+        assert waits.count(1.0) == 4
+        assert mc.commands.send_chan_msg.await_count == 3
 
     @pytest.mark.asyncio
     async def test_watchdog_skips_when_echo_already_received(self, test_db):
         """Watchdog sees acked > 0 and returns without resending."""
         chan_key = "e1" * 16
+        await AppSettingsRepository.update(auto_resend_channel=True)
         await ChannelRepository.upsert(key=chan_key, name="#echo")
 
         msg_id = await MessageRepository.create(
@@ -1564,49 +2556,51 @@ class TestChannelEchoWatchdog:
 
         mc = _make_mc(name="MyNode")
 
-        with patch.object(radio_manager, "_meshcore", mc):
-            await message_send_service._channel_echo_watchdog(
-                message_id=msg_id,
-                radio_manager=radio_manager,
-                broadcast_fn=MagicMock(),
-                error_broadcast_fn=MagicMock(),
-            )
+        await self._watch(msg_id, mc)
 
         # No radio operation attempted
         mc.commands.send_chan_msg.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_watchdog_skips_when_outside_resend_window(self, test_db):
-        """Watchdog skips resend when message is older than 30 seconds."""
+        """Watchdog skips resend when message went out more than 30 seconds ago, also when
+        its own time is later (another one with the same text had that second)."""
         chan_key = "e2" * 16
+        await AppSettingsRepository.update(auto_resend_channel=True)
         await ChannelRepository.upsert(key=chan_key, name="#stale")
 
-        old_ts = int(time.time()) - 60
+        old_ts = int(time.time()) - 31
         msg_id = await MessageRepository.create(
             msg_type="CHAN",
             text="MyNode: old",
             conversation_key=chan_key.upper(),
-            sender_timestamp=old_ts,
+            sender_timestamp=old_ts + 9,
             received_at=old_ts,
             outgoing=True,
         )
 
         mc = _make_mc(name="MyNode")
 
-        with patch.object(radio_manager, "_meshcore", mc):
-            await message_send_service._channel_echo_watchdog(
-                message_id=msg_id,
-                radio_manager=radio_manager,
-                broadcast_fn=MagicMock(),
-                error_broadcast_fn=MagicMock(),
-            )
+        await self._watch(msg_id, mc, self._route(mc, ago=31))
 
         mc.commands.send_chan_msg.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_the_resend_window_starts_when_the_message_goes_out(self, test_db):
+        """The radio took 40 s to get ready: there are still 30 s for the copies."""
+        msg_id = await self._own_send("d6", age=40)
+        mc = _make_mc(name="MyNode")
+        with patch.object(message_send_service.logger, "info") as said:
+            await self._watch(msg_id, mc, self._route(mc, ago=2))
+        assert mc.commands.send_chan_msg.await_count == 3
+        waited = [c.args[2] for c in said.call_args_list if "byte-perfect" in c.args[0]]
+        assert len(waited) == 3 and set(waited) <= {2, 3}  # not the 40 s of its own time
 
     @pytest.mark.asyncio
     async def test_watchdog_resends_when_no_echo(self, test_db):
         """Watchdog resends byte-perfect when no echo has arrived."""
         chan_key = "e3" * 16
+        await AppSettingsRepository.update(auto_resend_channel=True)
         await ChannelRepository.upsert(key=chan_key, name="#resend")
 
         now = int(time.time())
@@ -1621,15 +2615,9 @@ class TestChannelEchoWatchdog:
 
         mc = _make_mc(name="MyNode")
 
-        with patch.object(radio_manager, "_meshcore", mc):
-            await message_send_service._channel_echo_watchdog(
-                message_id=msg_id,
-                radio_manager=radio_manager,
-                broadcast_fn=MagicMock(),
-                error_broadcast_fn=MagicMock(),
-            )
+        await self._watch(msg_id, mc)
 
-        mc.commands.send_chan_msg.assert_awaited_once()
+        assert mc.commands.send_chan_msg.await_count == 3
         call_kwargs = mc.commands.send_chan_msg.await_args.kwargs
         assert call_kwargs["msg"] == "payload"  # sender prefix stripped
         assert call_kwargs["timestamp"] == now.to_bytes(4, "little")
@@ -1639,6 +2627,7 @@ class TestChannelEchoWatchdog:
         """RadioOperationBusyError is caught — no exception propagates."""
 
         chan_key = "e4" * 16
+        await AppSettingsRepository.update(auto_resend_channel=True)
         await ChannelRepository.upsert(key=chan_key, name="#busy")
 
         now = int(time.time())
@@ -1660,12 +2649,7 @@ class TestChannelEchoWatchdog:
 
         try:
             # Should not raise — RadioOperationBusyError is caught internally
-            await message_send_service._channel_echo_watchdog(
-                message_id=msg_id,
-                radio_manager=radio_manager,
-                broadcast_fn=MagicMock(),
-                error_broadcast_fn=MagicMock(),
-            )
+            await self._watch(msg_id, mc)
         finally:
             radio_manager._operation_lock.release()
 
@@ -1676,13 +2660,8 @@ class TestChannelEchoWatchdog:
         """Watchdog exits cleanly if the message was deleted before it wakes."""
         # Use a message_id that doesn't exist
         mc = _make_mc(name="MyNode")
-        with patch.object(radio_manager, "_meshcore", mc):
-            await message_send_service._channel_echo_watchdog(
-                message_id=999999,
-                radio_manager=radio_manager,
-                broadcast_fn=MagicMock(),
-                error_broadcast_fn=MagicMock(),
-            )
+        await AppSettingsRepository.update(auto_resend_channel=True)
+        await self._watch(999999, mc)
 
         mc.commands.send_chan_msg.assert_not_called()
 
@@ -2133,3 +3112,94 @@ class TestOthexDmRouteSentOn:
             sent_to.get("out_path"), sent_to.get("out_path_len"), sent_to.get("out_path_hash_mode")
         )
         assert (got if got >= 0 else None) == hops
+
+
+class TestTooLongForTheRadio:
+    """The radio puts its name in front and cuts what does not fit without a word."""
+
+    @pytest.fixture(autouse=True)
+    def _started(self, monkeypatch):
+        monkeypatch.setattr(radio_manager, "_setup_complete", True)
+
+    @pytest.mark.asyncio
+    async def test_a_direct_message_that_would_be_cut_is_refused(self, test_db):
+        peer = "fa" * 32
+        await _insert_contact(peer, "Alice")
+        mc = _make_mc(name="Node")
+        fits, longer = "é" * 78, "é" * 78 + "s"  # 156 and 157 bytes
+        with patch.object(radio_manager, "_meshcore", mc):
+            with pytest.raises(HTTPException) as exc:
+                await send_direct_message(SendDirectMessageRequest(destination=peer, text=longer))
+            assert exc.value.status_code == 422 and "1 byte too long" in exc.value.detail
+            mc.commands.send_msg.assert_not_called()
+            assert await MessageRepository.get_all(limit=5) == []
+
+            await send_direct_message(SendDirectMessageRequest(destination=peer, text=fits))
+            assert mc.commands.send_msg.await_count == 1
+
+            from_a_bot = SendDirectMessageRequest(destination=peer, text=longer)
+            from_a_bot._may_be_cut = True  # as before: the radio cuts it
+            await send_direct_message(from_a_bot)
+            assert mc.commands.send_msg.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_a_message_that_would_be_cut_is_refused(self, test_db):
+        key = "D1" * 16
+        await ChannelRepository.upsert(key=key, name="#long")
+        text = "é" * 76  # 152 bytes: with "Node: " 158, with a longer name too much
+        request = SendChannelMessageRequest(channel_key=key, text=text)
+        fits, longer = _make_mc(name="Node"), _make_mc(name="Node on the hill")
+        with patch.object(radio_manager, "_meshcore", longer):
+            with pytest.raises(HTTPException) as exc:
+                await send_channel_message(request)
+        assert exc.value.status_code == 422 and "10 bytes too long" in exc.value.detail
+        longer.commands.send_chan_msg.assert_not_called()
+        assert await MessageRepository.get_all(limit=5) == []
+
+        with patch.object(radio_manager, "_meshcore", fits):
+            sent = await send_channel_message(request)
+        fits.commands.send_chan_msg.assert_awaited_once()
+
+        with patch.object(radio_manager, "_meshcore", longer):  # renamed since
+            with pytest.raises(HTTPException) as exc:
+                await resend_channel_message(sent.id, new_timestamp=True)
+        assert exc.value.status_code == 422
+        longer.commands.send_chan_msg.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_python_code_bot_is_cut_as_before(self, test_db):
+        from app.fanout.bot_exec import process_bot_response
+
+        key = "D2" * 16
+        await ChannelRepository.upsert(key=key, name="#long")
+        mc = _make_mc(name="Node")
+        with patch.object(radio_manager, "_meshcore", mc):
+            await process_bot_response("x" * 300, False, "", key)
+        mc.commands.send_chan_msg.assert_awaited_once()
+        (stored,) = await MessageRepository.get_all(limit=5)
+        with patch.object(radio_manager, "_meshcore", mc):  # cut again, as before
+            await resend_channel_message(stored.id, new_timestamp=True)
+        assert mc.commands.send_chan_msg.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_a_cut_message_of_a_nameless_radio_can_be_sent_again(self, test_db):
+        """Such a radio still puts ": " in front: 159 bytes were cut the first time too."""
+        key = "D2" * 16
+        await ChannelRepository.upsert(key=key, name="#long")
+        now = int(time.time())
+        first = await MessageRepository.create(
+            msg_type="CHAN",
+            text="x" * 159,
+            conversation_key=key,
+            sender_timestamp=now - 5,
+            received_at=now - 5,
+            outgoing=True,
+        )
+        mc = _make_mc(name="")
+        mc.commands.send_chan_msg = AsyncMock(return_value=_make_radio_result())
+        with (
+            patch.object(radio_manager, "_meshcore", mc),
+            patch("app.routers.messages.broadcast_event"),
+        ):
+            await resend_channel_message(first, new_timestamp=True)
+        mc.commands.send_chan_msg.assert_awaited_once()

@@ -5,6 +5,7 @@ import { getSavedDistanceUnit, type DistanceUnit } from '../utils/distanceUnits'
 import { getSavedRenderRichPayloads } from '../utils/richPayloadPreference';
 import { getSavedShowPathHopWidth } from '../utils/pathHopWidthPreference';
 import type { SettingsSection } from '../components/settings/settingsConstants';
+import { goBackOnePage } from '../othex/backClose'; // Othex
 import { parseHashSettingsSection, updateSettingsHash, pushSettingsHash } from '../utils/urlHash';
 
 interface UseAppShellResult {
@@ -67,7 +68,7 @@ export function useAppShell(): UseAppShellResult {
     if (typeof window !== 'undefined') {
       if (pushedSettingsEntryRef.current) {
         pushedSettingsEntryRef.current = false;
-        window.history.back();
+        goBackOnePage(); // Othex: also right after a dialog closed
       } else if (parseHashSettingsSection() !== null) {
         window.history.replaceState(null, '', previousHashRef.current || window.location.pathname);
       }

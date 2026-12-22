@@ -62,7 +62,7 @@ def never_a_command(part: str) -> None:
 
 
 class FakeWeather:
-    async def lookup(self, place, units):
+    async def lookup(self, place, units, **_kw):
         return f"{place or 'Springfield'}: 41F, overcast, H45 L33"
 
 

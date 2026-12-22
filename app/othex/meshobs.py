@@ -156,6 +156,7 @@ CREATE TABLE IF NOT EXISTS othex_dm_delivery (
     hops INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_othex_dm_delivery_sent ON othex_dm_delivery(sent_ms);
+CREATE INDEX IF NOT EXISTS idx_othex_dm_delivery_contact ON othex_dm_delivery(contact_key, sent_ms);
 """
 
 OBS_COLUMNS = (
@@ -1191,7 +1192,7 @@ async def prune(now: float | None = None) -> dict:
     cutoff = obs_cutoff(now, await obs_keep_days())
     daily_cutoff = day_of(int(now) - DAILY_KEEP_DAYS * 86400)
     dm_cutoff = (int(now) - DM_KEEP_DAYS * 86400) * 1000
-    removed = {"obs": 0, "daily": 0, "dm_delivery": 0}
+    removed = {"obs": 0, "daily": 0, "dm_delivery": 0, "kept_aside": 0}
 
     async def chunk(sql: str, params: tuple) -> int:
         async def q(conn_db):
@@ -1220,6 +1221,9 @@ async def prune(now: float | None = None) -> dict:
     removed["dm_delivery"] = await chunk(
         "DELETE FROM othex_dm_delivery WHERE sent_ms < ?", (dm_cutoff,)
     )
+    from app.othex import channel_slots
+
+    removed["kept_aside"] = await channel_slots.prune_unplaced(now)
     return removed
 
 

@@ -24,6 +24,9 @@ _TRANSMIT_ROUTES = [
     # usable in listen-only mode.
     ("POST", r"^/api/othex/radio/(advertise|private-key/replace|autoadd)$"),
     ("POST", r"^/api/othex/radios/send/"),  # Othex multi-radio sends
+    # Othex: the same controls for each extra radio
+    ("POST", r"^/api/othex/radios/\d+/(advertise|reboot|autoadd)$"),
+    ("PATCH", r"^/api/othex/radios/\d+/config$"),
     # Othex: the operator's own channel-slot write/clear (and its read-only plan)
     ("POST", r"^/api/othex/channels/[^/]+/(put-on-radio|clear-from-radio)(/plan)?$"),
     # Core handlers that change radio state and also write the database

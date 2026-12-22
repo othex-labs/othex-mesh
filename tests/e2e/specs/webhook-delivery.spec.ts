@@ -3,7 +3,7 @@ import http from 'http';
 import {
   createFanoutConfig,
   deleteFanoutConfig,
-  ensureFlightlessChannel,
+  ensureTestChannel,
   sendChannelMessage,
 } from '../helpers/api';
 
@@ -70,7 +70,7 @@ test.describe('Webhook delivery', () => {
   let webhookUrl: string;
 
   test.beforeAll(async () => {
-    await ensureFlightlessChannel();
+    await ensureTestChannel();
     receiver = createWebhookReceiver();
     webhookUrl = await receiver.listen();
   });
@@ -97,7 +97,7 @@ test.describe('Webhook delivery', () => {
     webhookId = webhook.id;
 
     // Send a message via API — this triggers broadcast_event → fanout → webhook
-    const channel = await ensureFlightlessChannel();
+    const channel = await ensureTestChannel();
     const testText = `webhook-delivery-${Date.now()}`;
     await sendChannelMessage(channel.key, testText);
 
@@ -137,7 +137,7 @@ test.describe('Webhook delivery', () => {
     // Clear previous requests
     const baselineCount = receiver.requests.length;
 
-    const channel = await ensureFlightlessChannel();
+    const channel = await ensureTestChannel();
     const testText = `hmac-test-${Date.now()}`;
     await sendChannelMessage(channel.key, testText);
 

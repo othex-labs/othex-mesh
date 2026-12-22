@@ -17,7 +17,7 @@ import pytest
 from fastapi import FastAPI
 from nacl.signing import SigningKey
 
-from app.othex import dbmaint, meshobs, paths
+from app.othex import channel_slots, dbmaint, meshobs, paths
 from app.services import dm_ack_tracker
 
 
@@ -656,11 +656,39 @@ async def test_prune_keeps_each_table_its_window(sdb, monkeypatch):
             )
     assert (await meshobs.prune())["obs"] == 0  # no rollup has seen them yet
     await meshobs._set_setting(meshobs.ROLLED_ID_SETTING, "1000")  # now one has
-    assert await meshobs.prune() == {"obs": 5, "daily": 0, "dm_delivery": 0}
+    assert await meshobs.prune() == {
+        "obs": 5,
+        "daily": 0,
+        "dm_delivery": 0,
+        "kept_aside": 0,
+    }
     assert len(await rows(sdb)) == 2
     await meshobs._set_setting(meshobs.KEEP_SETTING, "1")
     assert (await meshobs.prune())["obs"] == 1  # yesterday stays whole, past 24 h or not
     assert [r["at"] for r in await rows(sdb)] == [y_start + 1]
+
+
+async def test_prune_keeps_the_newest_messages_kept_aside(sdb, monkeypatch):
+    monkeypatch.setattr(channel_slots, "UNPLACED_KEEP_MAX", 3)
+    monkeypatch.setattr(channel_slots, "_db", lambda: sdb)
+    await meshobs.ensure_schema()
+    assert (await meshobs.prune())["kept_aside"] == 0  # no table yet
+    ages = (91, 89, 60, 30, 0)
+    async with sdb.tx() as conn:
+        for days in ages:
+            await conn.execute(
+                "INSERT INTO othex_unplaced (radio, slot, text, received_at) VALUES ('', 1, ?, ?)",
+                (str(days), NOW - days * 86400),
+            )
+
+    async def left() -> list[str]:
+        async with sdb.readonly() as conn:
+            async with conn.execute("SELECT text FROM othex_unplaced ORDER BY id") as cur:
+                return [r[0] for r in await cur.fetchall()]
+
+    assert (await meshobs.prune())["kept_aside"] == 2  # one too old, one over the limit
+    assert await left() == ["60", "30", "0"]
+    assert (await meshobs.prune())["kept_aside"] == 0
 
 
 async def test_a_prune_cut_short_still_marks_its_cutoff(sdb, monkeypatch):

@@ -109,7 +109,7 @@ _draining = 0  # queue drains running now, on any radio
 # queue to come later: that radio's backlog stays open until it says the queue is empty
 # (NO_MORE_MSGS), or at most BACKLOG_OPEN_SECONDS.
 BACKLOG_OPEN_SECONDS = 300
-_backlog_open: dict[int, tuple[float, object]] = {}  # id(radio) -> (until, subscription)
+_backlog_open: dict[int, tuple[float, Any]] = {}  # id(radio) -> (until, subscription)
 _drain_done: contextvars.ContextVar[list[bool] | None] = contextvars.ContextVar(
     "othex_drain_done", default=None
 )

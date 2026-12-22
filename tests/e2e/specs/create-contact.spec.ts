@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { openNewConversation, openSection, sidebar } from '../helpers/sidebar';
 import { deleteContact } from '../helpers/api';
 
 test.describe('Create contact flow', () => {
@@ -19,8 +20,7 @@ test.describe('Create contact flow', () => {
     await expect(page.getByRole('status', { name: 'Radio OK' })).toBeVisible();
 
     // Open new message modal
-    await page.getByRole('button', { name: /add channel or contact/i }).click();
-    const dialog = page.getByRole('dialog');
+    const dialog = await openNewConversation(page);
     await expect(dialog).toBeVisible();
 
     // Click "Contact" tab
@@ -34,6 +34,7 @@ test.describe('Create contact flow', () => {
     await dialog.getByRole('button', { name: /^Create$/ }).click();
 
     // Verify contact appears (sidebar or header)
-    await expect(page.getByText(testName, { exact: true }).first()).toBeVisible({ timeout: 10_000 });
+    await openSection(page, 'Contacts');
+    await expect(sidebar(page).getByText(testName, { exact: true })).toBeVisible({ timeout: 10_000 });
   });
 });

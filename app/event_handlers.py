@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import time
 from typing import TYPE_CHECKING
@@ -5,6 +6,7 @@ from typing import TYPE_CHECKING
 from meshcore import EventType
 
 from app.models import CONTACT_TYPE_ROOM, Contact, ContactUpsert
+from app.othex.gate import held_until
 from app.packet_processor import process_raw_packet
 from app.repository import (
     ContactRepository,
@@ -260,6 +262,10 @@ async def on_path_update(event: "Event") -> None:
         updated_at=int(time.time()),
     )
 
+    from app.othex.radios import routes_changed  # Othex: open chats on Auto ask again
+
+    routes_changed(contact.public_key)
+
 
 async def on_new_contact(event: "Event") -> None:
     """Handle new contact from radio's internal contact database.
@@ -370,7 +376,7 @@ async def on_ack(event: "Event") -> None:
         logger.debug("ACK code %s does not match any pending messages", ack_code)
 
 
-def register_event_handlers(meshcore) -> None:
+def register_event_handlers(meshcore, known: asyncio.Event | None = None) -> None:
     """Register event handlers with the MeshCore instance.
 
     Note: CHANNEL_MSG_RECV and ADVERTISEMENT events are NOT subscribed.
@@ -379,6 +385,8 @@ def register_event_handlers(meshcore) -> None:
 
     This function is safe to call multiple times (e.g., after reconnect).
     Existing handlers are unsubscribed before new ones are registered.
+
+    Othex: with ``known`` they hold what arrives until it is set (app.othex.gate).
     """
     global _active_subscriptions
 
@@ -393,9 +401,13 @@ def register_event_handlers(meshcore) -> None:
     _active_subscriptions.clear()
 
     # Register handlers and track subscriptions
-    _active_subscriptions.append(meshcore.subscribe(EventType.CONTACT_MSG_RECV, on_contact_message))
-    _active_subscriptions.append(meshcore.subscribe(EventType.RX_LOG_DATA, on_rx_log_data))
-    _active_subscriptions.append(meshcore.subscribe(EventType.PATH_UPDATE, on_path_update))
-    _active_subscriptions.append(meshcore.subscribe(EventType.NEW_CONTACT, on_new_contact))
-    _active_subscriptions.append(meshcore.subscribe(EventType.ACK, on_ack))
+    for event_type, handler in (
+        (EventType.CONTACT_MSG_RECV, on_contact_message),
+        (EventType.RX_LOG_DATA, on_rx_log_data),
+        (EventType.PATH_UPDATE, on_path_update),
+        (EventType.NEW_CONTACT, on_new_contact),
+        (EventType.ACK, on_ack),
+    ):
+        callback = handler if known is None else held_until(known, handler)
+        _active_subscriptions.append(meshcore.subscribe(event_type, callback))
     logger.info("Event handlers registered")

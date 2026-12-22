@@ -72,7 +72,7 @@ export function BackupSection({
 }: {
   radioName: string;
   confirm: (req: ConfirmRequest) => Promise<boolean>;
-  /** Public key of the radio the page shows; the reveal is bound to it. */
+  /** Public key of the radio the page shows; the reveal and the channel keys are bound to it. */
   device: string | null;
 }) {
   const [backup, setBackup] = useState<RadioBackup | null>(null);
@@ -129,6 +129,10 @@ export function BackupSection({
 
   const showLinks = async () => {
     setLinksMsg(null);
+    if (!device) {
+      setLinksMsg('The radio did not say which radio it is, so its keys are not shown. Try again.');
+      return;
+    }
     const ok = await confirm({
       title: `Show the channel keys of ${radioName}?`,
       sends:
@@ -139,7 +143,7 @@ export function BackupSection({
     const gen = ++linksGen.current;
     setLinksBusy(true);
     try {
-      const res = await radioApi.backupExport();
+      const res = await radioApi.backupExport(device);
       if (gen === linksGen.current) setWithKeys(res);
     } catch (err) {
       if (gen === linksGen.current)

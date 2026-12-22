@@ -1,13 +1,11 @@
 import type { ReactNode } from 'react';
 
-import type { OthexRadio } from '../radioChoice';
+import { isStarting, type OthexRadio } from '../radioChoice';
 import { ToneDot, type Tone } from '../ui';
 import { ago, batteryText } from './radioFacts';
 
 /** Card facts the server adds to each radio in GET /othex/radios. */
 export interface RadioCardFacts {
-  ready?: boolean;
-  sync?: { stage: string; done: number | null; total: number | null } | null;
   model?: string | null;
   firmware?: string | null;
   battery_mv?: number | null;
@@ -33,7 +31,7 @@ export function radioCardState(
   r: CardRadio,
   now = Date.now() / 1000
 ): { text: string; tone: Tone } {
-  if (r.online && r.ready === false) {
+  if (isStarting(r)) {
     const sync = r.sync;
     const stage = sync ? (STAGE[sync.stage] ?? `reading ${sync.stage}`) : 'reading the radio';
     const progress = sync?.total ? ` ${sync.done ?? 0}/${sync.total}` : '';

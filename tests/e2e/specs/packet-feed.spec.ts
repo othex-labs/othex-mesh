@@ -36,13 +36,13 @@ test.describe("Packet Feed page", () => {
       // This test waits for real RF traffic — needs 180s timeout
       test.setTimeout(180_000);
 
-      // Nudge echo bot on #flightless — may generate a packet quickly
-      await nudgeEchoBot();
-
       await page.goto("/#raw");
       await expect(
         page.getByRole("heading", { name: "Packets", exact: true }),
       ).toBeVisible({ timeout: 10_000 });
+
+      // Nudge the echo bot once the feed is open: it may answer within a second
+      await nudgeEchoBot();
 
       // Wait for any route-type badge to appear, confirming a packet rendered
       const routeBadge = page.locator(

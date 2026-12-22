@@ -47,9 +47,9 @@ import type { Message } from '../types';
 // Direct delivery allows ~156 bytes; multi-hop requires buffer for path growth.
 // Channels include "sender: " prefix in the encrypted payload.
 // All limits are in bytes (UTF-8), not characters, since LoRa packets are byte-constrained.
-const DM_HARD_LIMIT = 156; // Max bytes for direct delivery
+const DM_HARD_LIMIT = 156; // Max bytes for direct delivery (Othex: what the server takes)
 const DM_WARNING_THRESHOLD = 140; // Conservative for multi-hop
-const CHANNEL_HARD_LIMIT = 156; // Base byte limit before sender overhead
+const CHANNEL_HARD_LIMIT = 160; // Othex: what the server takes, "sender: " included
 const CHANNEL_WARNING_THRESHOLD = 120; // Conservative for multi-hop
 const CHANNEL_DANGER_BUFFER = 8; // Red zone starts this many bytes before hard limit
 
@@ -69,6 +69,8 @@ interface MessageInputProps {
   conversationType?: 'contact' | 'channel' | 'raw';
   /** Sender name (radio name) for channel message limit calculation */
   senderName?: string;
+  /** Othex: the shortest name it may go out with, when the radio is not certain yet. */
+  shortestSenderName?: string;
   /** Othex: screen names for the "@" list, best first (channels and rooms). */
   mentionNames?: readonly string[];
   /** Othex: avatar key and last heard per name, for the @ list rows. */
@@ -103,6 +105,7 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(fu
     placeholder,
     conversationType,
     senderName,
+    shortestSenderName = senderName,
     mentionNames,
     mentionDetails: othexMentionDetails,
     draftKey,
@@ -227,8 +230,9 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(fu
         hardLimit: DM_HARD_LIMIT,
       };
     } else if (conversationType === 'channel') {
-      // Channel hard limit = 156 bytes - senderName bytes - 2 (for ": " separator)
-      const nameByteLen = senderName ? byteLen(senderName) : 10;
+      // Channel hard limit = 160 bytes - senderName bytes - 2 (for ": " separator)
+      // Othex: 10 while the name is not known; a radio without a name counts as 0
+      const nameByteLen = senderName === undefined ? 10 : byteLen(senderName);
       const hardLimit = Math.max(1, CHANNEL_HARD_LIMIT - nameByteLen - 2);
       return {
         warningAt: CHANNEL_WARNING_THRESHOLD,
@@ -240,7 +244,16 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(fu
   }, [conversationType, senderName]);
 
   // UTF-8 byte length of the current text (LoRa packets are byte-constrained)
-  const textByteLen = useMemo(() => byteLen(text), [text]);
+  // Othex: of what is sent, so without the spaces around it
+  const textByteLen = useMemo(() => byteLen(text.trim()), [text]);
+
+  // Othex: Send is off only when no radio could send it whole; the server decides the rest
+  const tooLong =
+    conversationType === 'contact'
+      ? textByteLen > DM_HARD_LIMIT
+      : conversationType === 'channel' &&
+        shortestSenderName !== undefined &&
+        textByteLen > CHANNEL_HARD_LIMIT - byteLen(shortestSenderName) - 2;
 
   // Determine current limit state
   const { limitState, warningMessage } = useMemo((): {
@@ -249,8 +262,12 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(fu
   } => {
     if (!limits) return { limitState: 'normal', warningMessage: null };
 
-    if (textByteLen >= limits.hardLimit) {
-      return { limitState: 'error', warningMessage: 'Likely cut off by the radio' };
+    // Othex: a message that fits exactly goes out whole; the server refuses a longer one
+    if (textByteLen > limits.hardLimit) {
+      return {
+        limitState: 'error',
+        warningMessage: tooLong ? 'Too long for one message' : 'May be too long for one message',
+      };
     }
     if (textByteLen >= limits.dangerAt) {
       return { limitState: 'danger', warningMessage: 'May not get past several repeaters' };
@@ -259,7 +276,7 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(fu
       return { limitState: 'warning', warningMessage: 'May not get past several repeaters' };
     }
     return { limitState: 'normal', warningMessage: null };
-  }, [textByteLen, limits]);
+  }, [textByteLen, limits, tooLong]);
 
   const remaining = limits ? limits.hardLimit - textByteLen : 0;
 
@@ -278,7 +295,7 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(fu
     async (e: FormEvent) => {
       e.preventDefault();
       const trimmed = text.trim();
-      if (!trimmed || sending || disabled || sendBlocked) return;
+      if (!trimmed || sending || disabled || sendBlocked || tooLong) return;
 
       // Othex: the draft this send came from, captured now (a send may finish later)
       const key = draftKey;
@@ -312,7 +329,7 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(fu
       // Refocus after React re-enables the textarea
       setTimeout(() => textareaRef.current?.focus(), 0);
     },
-    [text, sending, disabled, sendBlocked, onSend, mention, draftKey, reply]
+    [text, sending, disabled, sendBlocked, tooLong, onSend, mention, draftKey, reply]
   );
 
   const handleChange = useCallback(
@@ -432,8 +449,8 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(fu
         />
         <Button
           type="submit"
-          disabled={disabled || sending || !canSubmit || sendBlocked}
-          title={sendBlockedReason ?? undefined}
+          disabled={disabled || sending || !canSubmit || sendBlocked || tooLong}
+          title={sendBlockedReason ?? (tooLong ? (warningMessage ?? undefined) : undefined)}
           className="flex-shrink-0 min-h-[44px]"
         >
           {sending ? 'Sending...' : 'Send'}

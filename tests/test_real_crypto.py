@@ -1,12 +1,12 @@
-"""Tests using real MeshCore packet data and cryptographic keys.
+"""Tests of the decryption pipeline with whole packets. No crypto functions are mocked.
 
-These tests verify the decryption pipeline end-to-end with actual radio packets
-captured from the mesh network. No crypto functions are mocked.
+The packets have MeshCore's real wire format, but every key, name and text in them is made
+up (test_synthetic_data.py says how).
 
 Test data:
-  - Client 1 ("a1b2c3d3"): sender of the DM
-  - Client 2 ("face1233"): receiver of the DM
-  - Channel: #six77 (hashtag room, key derived from SHA-256 of name)
+  - Client 1 ("a1b2c398"): sender of the DM
+  - Client 2 ("face12d2"): receiver of the DM
+  - Channel: #lantern (hashtag room, key derived from SHA-256 of name)
 """
 
 from hashlib import sha256
@@ -28,69 +28,69 @@ from app.decoder import (
 from app.repository import ContactRepository, MessageRepository, RawPacketRepository
 
 # ---------------------------------------------------------------------------
-# Real test data captured from a MeshCore mesh network
+# Synthetic test data
 # ---------------------------------------------------------------------------
 
 # Client 1 (sender of the DM)
-CLIENT1_PUBLIC_HEX = "a1b2c3d3ba9f5fa8705b9845fe11cc6f01d1d49caaf4d122ac7121663c5beec7"
+CLIENT1_PUBLIC_HEX = "a1b2c398b5c6496b8f6bce0ba97985b6c2984da323cdadc9be1f1da4f38ab51a"
 CLIENT1_PRIVATE_HEX = (
-    "1808C3512F063796E492B9FA101A7A6239F14E71F8D1D5AD086E8E228ED0A076"
-    "D5ED26C82C6E64ABF1954336E42CF68E4AB288A4D38E40ED0F5870FED95C1DEB"
+    "E8B64A6DDB7405470208D2EA62BAB22E916453E12CA24651EACFD0B4416EF74D"
+    "87D751B5B1343246C4E497C495F342B43FCD22071BB5093A36C3B6CA6717A7D6"
 )
 CLIENT1_PUBLIC = bytes.fromhex(CLIENT1_PUBLIC_HEX)
 CLIENT1_PRIVATE = bytes.fromhex(CLIENT1_PRIVATE_HEX)
 
 # Client 2 (receiver of the DM)
-CLIENT2_PUBLIC_HEX = "face123334789e2b81519afdbc39a3c9eb7ea3457ad367d3243597a484847e46"
+CLIENT2_PUBLIC_HEX = "face12d20c016f133926dfab973439982bdb601a18a59ed24152ee0abb338830"
 CLIENT2_PRIVATE_HEX = (
-    "58BA1940E97099CBB4357C62CE9C7F4B245C94C90D722E67201B989F9FEACF7B"
-    "77ACADDB84438514022BDB0FC3140C2501859BE1772AC7B8C7E41DC0F40490A1"
+    "B0B36F918BA89016C99689B0CFFFAAB50FD0CAD5C722D13BED0B544011F09C46"
+    "A279FEF24CE02ABE179C203856AA50D7C2CE7AEB44A33ABA9D3D65BEF13C974B"
 )
 CLIENT2_PUBLIC = bytes.fromhex(CLIENT2_PUBLIC_HEX)
 CLIENT2_PRIVATE = bytes.fromhex(CLIENT2_PRIVATE_HEX)
 
 # DM packet: client 1 -> client 2
-DM_PACKET_HEX = "0900FAA1295471ADB44A98B13CA528A4B5C4FBC29B4DA3CED477519B2FBD8FD5467C31E5D58B"
+DM_PACKET_HEX = "0900FAA12E6144835FA73A54D964DF328B81F8172A01E8F9BA32AB9EBE38D00C45F08C8462CE"
 DM_PACKET = bytes.fromhex(DM_PACKET_HEX)
 DM_PLAINTEXT = "Hello there, Mr. Face!"
 
-# Channel message in #six77
+# Channel message in #lantern
 CHANNEL_PACKET_HEX = (
-    "1500E69C7A89DD0AF6A2D69F5823B88F9720731E4B887C56932BF889255D8D926D"
-    "99195927144323A42DD8A158F878B518B8304DF55E80501C7D02A9FFD578D35182"
-    "83156BBA257BF8413E80A237393B2E4149BBBC864371140A9BBC4E23EB9BF203EF"
-    "0D029214B3E3AAC3C0295690ACDB89A28619E7E5F22C83E16073AD679D25FA904D"
-    "07E5ACF1DB5A7C77D7E1719FB9AE5BF55541EE0D7F59ED890E12CF0FEED6700818"
+    "150065332C4B9FF6F93FFA38376DDAB59519E19D3D95FDB68195B70493D62D080F"
+    "C9AA96F1557D6B8914D9E0BFB3482A2D70872111249E8EBF424073FB22355899EE"
+    "67A72B9D7BBF84D711F762BDF097363945A227FD072D3435769CBC7432AE4064C8"
+    "8CDAC56BF7D1FDC4D2F88D6784B7FD7FF92BD7D9CEC78CFE5ECB30099A4F564CCA"
+    "CF430905606B87B864881F2265F16A6D7DC41D03F6AA519C4CDA6C9028D7EA1BA6"
 )
 CHANNEL_PACKET = bytes.fromhex(CHANNEL_PACKET_HEX)
-CHANNEL_NAME = "#six77"
+CHANNEL_NAME = "#lantern"
 CHANNEL_KEY = sha256(CHANNEL_NAME.encode("utf-8")).digest()[:16]
 CHANNEL_PLAINTEXT_FULL = (
-    "Flightless🥝: hello there; this hashtag room is essentially public. "
-    "MeshCore has great crypto; use private rooms or DMs for private comms instead!"
+    "Rowan Node🥝: hello there; everybody who knows the name can read this hashtag room. "
+    "Use a private channel or a direct message for anything between you!"
 )
-CHANNEL_SENDER = "Flightless🥝"
+CHANNEL_SENDER = "Rowan Node🥝"
 CHANNEL_MESSAGE_BODY = (
-    "hello there; this hashtag room is essentially public. "
-    "MeshCore has great crypto; use private rooms or DMs for private comms instead!"
+    "hello there; everybody who knows the name can read this hashtag room. "
+    "Use a private channel or a direct message for anything between you!"
 )
 
 # Channel messages in #bot using multi-byte path encodings
 BOT_CHANNEL_NAME = "#bot"
 BOT_CHANNEL_KEY = bytes.fromhex("eb50a1bcb3e4e5d7bf69a57c9dada211")
 
-BOT_PACKET_3BYTE_3HOPS_HEX = "15833fa002860ccae0eed9ca78b9ab0775d477c1f6490a398bf4edc75240"
+BOT_PACKET_3BYTE_3HOPS_HEX = "1583a10001b20002c30003ca4fd731bebe0a08e478a552ad2ae724e79010"
 BOT_PACKET_3BYTE_3HOPS = bytes.fromhex(BOT_PACKET_3BYTE_3HOPS_HEX)
-BOT_PACKET_3BYTE_3HOPS_PATH_HEX = "3fa002860ccae0eed9"
-BOT_PACKET_3BYTE_3HOPS_SENDER = "Roy B V4"
+BOT_PACKET_3BYTE_3HOPS_PATH_HEX = "a10001b20002c30003"
+BOT_PACKET_3BYTE_3HOPS_SENDER = "Heron V4"
 BOT_PACKET_3BYTE_3HOPS_MESSAGE = "P"
 BOT_PACKET_3BYTE_3HOPS_FULL = f"{BOT_PACKET_3BYTE_3HOPS_SENDER}: {BOT_PACKET_3BYTE_3HOPS_MESSAGE}"
 
 BOT_PACKET_2BYTE_0HOPS_HEX = (
-    "1540cab3b15626481a5ba64247ab25766e410b026e0678a32da9f0c3946fae5b714cab170f"
+    "1540cac00e327d7f0d741327899f1e5161de8c21080678a32da9f0c3946fae5b714cab170f"
 )
 BOT_PACKET_2BYTE_0HOPS = bytes.fromhex(BOT_PACKET_2BYTE_0HOPS_HEX)
-BOT_PACKET_2BYTE_0HOPS_SENDER = "Howl 👾"
+BOT_PACKET_2BYTE_0HOPS_SENDER = "Wren 👾"
 BOT_PACKET_2BYTE_0HOPS_MESSAGE = "prefix 0101"
 BOT_PACKET_2BYTE_0HOPS_FULL = f"{BOT_PACKET_2BYTE_0HOPS_SENDER}: {BOT_PACKET_2BYTE_0HOPS_MESSAGE}"
 
@@ -101,7 +101,7 @@ BOT_PACKET_2BYTE_0HOPS_FULL = f"{BOT_PACKET_2BYTE_0HOPS_SENDER}: {BOT_PACKET_2BY
 
 
 class TestDMDecryption:
-    """Test DM decryption using real captured packet data."""
+    """Test DM decryption of whole packets."""
 
     def test_derive_public_key_from_private(self):
         """derive_public_key reproduces known public keys from private keys."""
@@ -123,7 +123,7 @@ class TestDMDecryption:
         assert info.path_length == 0
 
     def test_decrypt_dm_as_receiver(self):
-        """Receiver (face1233) decrypts the DM with correct plaintext."""
+        """Receiver (face12d2) decrypts the DM with correct plaintext."""
         result = try_decrypt_dm(
             DM_PACKET,
             our_private_key=CLIENT2_PRIVATE,
@@ -135,7 +135,7 @@ class TestDMDecryption:
         assert result.message == DM_PLAINTEXT
 
     def test_decrypt_dm_as_sender(self):
-        """Sender (a1b2c3d3) decrypts the DM too (outgoing echo scenario)."""
+        """Sender (a1b2c398) decrypts the DM too (outgoing echo scenario)."""
         result = try_decrypt_dm(
             DM_PACKET,
             our_private_key=CLIENT1_PRIVATE,
@@ -186,7 +186,7 @@ class TestDMDecryption:
 
 
 class TestChannelDecryption:
-    """Test channel message decryption using real captured packet data."""
+    """Test channel message decryption of whole packets."""
 
     def test_parse_channel_packet_header(self):
         """Raw channel packet parses to GROUP_TEXT."""
@@ -224,7 +224,7 @@ class TestChannelDecryption:
 
     def test_hashtag_key_derivation(self):
         """Hashtag channel key is SHA-256(name)[:16], matching radio firmware."""
-        key = sha256(b"#six77").digest()[:16]
+        key = sha256(b"#lantern").digest()[:16]
         assert len(key) == 16
         # Key should decrypt our packet
         result = try_decrypt_packet_with_channel_key(CHANNEL_PACKET, key)
@@ -278,7 +278,7 @@ class TestHistoricalDMDecryptionPipeline:
 
     @pytest.mark.asyncio
     async def test_historical_decrypt_stores_incoming_dm(self, test_db, captured_broadcasts):
-        """run_historical_dm_decryption decrypts a real packet and stores it
+        """run_historical_dm_decryption decrypts a whole packet and stores it
         with the correct direction (incoming from client1 to client2)."""
         from app.packet_processor import run_historical_dm_decryption
 
@@ -594,7 +594,7 @@ class TestHistoricalChannelDecryptionPipeline:
         the message with correct sender and text."""
         from app.repository import ChannelRepository
 
-        # Register the #six77 channel
+        # Register the #lantern channel
         channel_key_hex = CHANNEL_KEY.hex().upper()
         await ChannelRepository.upsert(key=channel_key_hex, name=CHANNEL_NAME, is_hashtag=True)
 

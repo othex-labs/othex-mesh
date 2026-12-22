@@ -14,11 +14,11 @@ import type { RawPacketStatsSessionState } from '../utils/rawPacketStats';
 import type { Channel, Contact, RawPacket } from '../types';
 
 const GROUP_TEXT_PACKET_HEX =
-  '1500E69C7A89DD0AF6A2D69F5823B88F9720731E4B887C56932BF889255D8D926D99195927144323A42DD8A158F878B518B8304DF55E80501C7D02A9FFD578D3518283156BBA257BF8413E80A237393B2E4149BBBC864371140A9BBC4E23EB9BF203EF0D029214B3E3AAC3C0295690ACDB89A28619E7E5F22C83E16073AD679D25FA904D07E5ACF1DB5A7C77D7E1719FB9AE5BF55541EE0D7F59ED890E12CF0FEED6700818';
+  '150065332C4B9FF6F93FFA38376DDAB59519E19D3D95FDB68195B70493D62D080FC9AA96F1557D6B8914D9E0BFB3482A2D70872111249E8EBF424073FB22355899EE67A72B9D7BBF84D711F762BDF097363945A227FD072D3435769CBC7432AE4064C88CDAC56BF7D1FDC4D2F88D6784B7FD7FF92BD7D9CEC78CFE5ECB30099A4F564CCACF430905606B87B864881F2265F16A6D7DC41D03F6AA519C4CDA6C9028D7EA1BA6';
 
 const TEST_CHANNEL: Channel = {
-  key: '7ABA109EDCF304A84433CB71D0F3AB73',
-  name: '#six77',
+  key: '6503913E7467E195E3E044B7A8D2F7F5',
+  name: '#lantern',
   is_hashtag: true,
   on_radio: false,
   last_read_at: null,
@@ -593,16 +593,16 @@ describe('RawPacketFeedView', () => {
       channels: [TEST_CHANNEL],
     });
 
-    fireEvent.click(screen.getByRole('button', { name: /gt from flightless/i }));
+    fireEvent.click(screen.getByRole('button', { name: /gt from rowan node/i }));
 
     expect(screen.getByText('Packet Details')).toBeInTheDocument();
     expect(screen.getByText('Payload fields')).toBeInTheDocument();
     expect(screen.getByText('Full packet hex')).toBeInTheDocument();
-    expect(screen.getByText('#six77')).toBeInTheDocument();
+    expect(screen.getByText('#lantern')).toBeInTheDocument();
     expect(screen.getByText(/bytes · decrypted/i)).toBeInTheDocument();
-    expect(screen.getAllByText(/sender: flightless/i).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/sender: rowan node/i).length).toBeGreaterThan(0);
     expect(
-      screen.getByText(/hello there; this hashtag room is essentially public/i)
+      screen.getByText(/hello there; everybody who knows the name can read this hashtag room/i)
     ).toBeInTheDocument();
   });
 
@@ -624,10 +624,10 @@ describe('RawPacketFeedView', () => {
       channels: [TEST_CHANNEL, COLLIDING_TEST_CHANNEL],
     });
 
-    fireEvent.click(screen.getByRole('button', { name: /gt from flightless/i }));
+    fireEvent.click(screen.getByRole('button', { name: /gt from rowan node/i }));
 
-    expect(screen.getByText(/channel hash e6/i)).toBeInTheDocument();
-    expect(screen.queryByText('#six77')).not.toBeInTheDocument();
+    expect(screen.getByText(/channel hash 65/i)).toBeInTheDocument();
+    expect(screen.queryByText('#lantern')).not.toBeInTheDocument();
     expect(screen.queryByText('#collision')).not.toBeInTheDocument();
   });
 });

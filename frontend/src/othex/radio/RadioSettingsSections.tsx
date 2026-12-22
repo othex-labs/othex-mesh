@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { MapPinned, Radio } from 'lucide-react';
 
 import { Button } from '../../components/ui/button';
@@ -12,14 +12,21 @@ import type {
   RadioConfigUpdate,
   RadioDiscoveryTarget,
 } from '../../types';
-import { api } from '../../api';
 import { RADIO_PRESETS } from '../../utils/radioPresets';
 import type { ConfirmRequest } from '../ConfirmDialog';
 import type { OthexShell } from '../nav';
 import { useOthexData } from '../networkApi';
+import { hasManyRadios, refreshRadiosAfterChange } from '../radioChoice';
 import { FieldRow, ListEditor, SwitchRow } from '../ui';
 import { Chips, Hint, Inactive, PROTECTED_INACTIVE, SaveRow } from './bits';
-import { radioApi, type AutoAddSettings, type AutoAddTypes, type SchedulerCaps } from './radioApi';
+import {
+  MAIN_RADIO_OPS,
+  radioApi,
+  type AutoAddSettings,
+  type AutoAddTypes,
+  type RadioOps,
+  type SchedulerCaps,
+} from './radioApi';
 import {
   advertIntervalSends,
   advertSends,
@@ -57,7 +64,14 @@ export interface RadioCtx {
   radioName: string;
   connected: boolean;
   confirm: (req: ConfirmRequest) => Promise<boolean>;
+  /**
+   * Set for one of the profile's other radios: its own calls. The sections then
+   * leave out what belongs to the app or the main radio. Absent: the main radio.
+   */
+  extra?: RadioOps;
 }
+
+const opsOf = (ctx: RadioCtx): RadioOps => ctx.extra ?? MAIN_RADIO_OPS;
 
 const CANCELLED = 'Cancelled. Nothing was sent to the radio.';
 
@@ -86,6 +100,8 @@ function pending(ctx: RadioCtx, group: RadioGroup) {
   return { radio: r.update, app: a.update, error, dirty };
 }
 
+const OTHER_RADIO =
+  'A different radio is connected now. Nothing was sent. Reload the page to see it.';
 const PARAMS_CHANGED =
   'The radio parameters changed on the radio since this page read them. Nothing was written. Reload the page to see them.';
 
@@ -132,7 +148,7 @@ function useGroupSave(ctx: RadioCtx, group: RadioGroup) {
       if (radio.radio) {
         // Frequency, bandwidth, spreading factor and coding rate are written as one set:
         // refuse if another device changed any of them since this page read them.
-        const now = await api.getRadioConfig();
+        const now = await opsOf(ctx).readConfig();
         if (!sameRadioParams(now.radio, ctx.config.radio)) {
           setMessage(PARAMS_CHANGED);
           return;
@@ -141,15 +157,25 @@ function useGroupSave(ctx: RadioCtx, group: RadioGroup) {
       if (hasRadio) {
         const undo = ctx.adopt?.(group);
         try {
-          await ctx.s.onSave(radio);
+          await ctx.s.onSave(
+            // the server compares once more, right before it writes
+            radio.radio ? { ...radio, radio_before: ctx.config.radio } : radio,
+            ctx.config.public_key
+          );
         } catch (err) {
           undo?.();
           throw err;
         }
       }
-      if (hasApp) await ctx.s.onSaveAppSettings(app);
-      if (reboot) await ctx.s.onReboot();
-      setMessage(reboot ? 'Saved. The radio is rebooting.' : 'Saved.');
+      // the region is written to the radio, so only to the one confirmed
+      if ('flood_scope' in app) await ctx.s.onSaveAppSettings(app, ctx.config.public_key);
+      else if (hasApp) await ctx.s.onSaveAppSettings(app);
+      if (reboot) await ctx.s.onReboot(ctx.config.public_key);
+      setMessage(
+        reboot
+          ? 'Saved. Reboot requested: the radio goes offline for a few seconds when it takes it.'
+          : 'Saved.'
+      );
     } catch (err) {
       setMessage(errText(err));
     } finally {
@@ -169,8 +195,8 @@ function useGroupSave(ctx: RadioCtx, group: RadioGroup) {
     }
     setBusy(true);
     try {
-      await ctx.s.onReboot();
-      setMessage('The radio is rebooting.');
+      await ctx.s.onReboot(ctx.config.public_key);
+      setMessage('Reboot requested. The radio goes offline for a few seconds when it takes it.');
     } catch (err) {
       setMessage(errText(err));
     } finally {
@@ -210,7 +236,7 @@ export function AnnounceSection({ ctx }: { ctx: RadioCtx }) {
     setSending(mode);
     try {
       // The server sends only if the radio and its location setting still match this confirm.
-      await radioApi.advertise({
+      await opsOf(ctx).advertise({
         mode,
         device: shown.public_key,
         location: shown.advert_location_source ?? 'current',
@@ -222,7 +248,10 @@ export function AnnounceSection({ ctx }: { ctx: RadioCtx }) {
       setAdvertMsg(errText(err));
       const base = ctx.config;
       try {
-        setFresh({ base, config: await api.getRadioConfig() });
+        const now = await opsOf(ctx).readConfig();
+        // Only this radio's own new values: another one is never taken over unseen.
+        if (now.public_key === shown.public_key) setFresh({ base, config: now });
+        else setAdvertMsg(OTHER_RADIO);
       } catch {
         // the next confirm keeps the values it has; the server still checks them
       }
@@ -278,7 +307,7 @@ export function AnnounceSection({ ctx }: { ctx: RadioCtx }) {
       </div>
       {!ctx.connected && <Hint>The radio is not connected.</Hint>}
       {advertMsg && <Hint>{advertMsg}</Hint>}
-      {advertDead ? (
+      {ctx.extra ? null : advertDead ? (
         <Inactive
           name="Periodic advertising interval"
           reason={
@@ -467,32 +496,8 @@ export function DiscoverSection({
 
 export function IdentitySection({ ctx }: { ctx: RadioCtx }) {
   const g = useGroupSave(ctx, 'identity');
-  const [key, setKey] = useState('');
-  const [keyBusy, setKeyBusy] = useState(false);
+  // kept here: the fields below start anew when the radio has its new key
   const [keyMsg, setKeyMsg] = useState<string | null>(null);
-  const help = privateKeyHelp(key);
-
-  const setPrivateKey = async () => {
-    // Bound to the radio shown here: the server refuses if another one is connected.
-    const device = ctx.config.public_key;
-    const ok = await ctx.confirm({
-      title: `Replace the identity of ${ctx.radioName}?`,
-      sends: `This writes a new private key to the radio whose public key starts ${device.slice(0, 12)}, then reboots it. It gets a new public key and other radios will see it as a new node.`,
-      confirmLabel: 'Replace key and reboot',
-    });
-    if (!ok) return setKeyMsg(CANCELLED);
-    setKeyBusy(true);
-    try {
-      await radioApi.replacePrivateKey(device, key.trim());
-      setKey('');
-      setKeyMsg('Key set. The radio is rebooting.');
-    } catch (err) {
-      setKeyMsg(errText(err));
-    } finally {
-      setKeyBusy(false);
-    }
-  };
-
   return (
     <div className="space-y-2">
       <FieldRow
@@ -520,6 +525,54 @@ export function IdentitySection({ ctx }: { ctx: RadioCtx }) {
           {ctx.config.public_key}
         </p>
       </FieldRow>
+      {/* a key typed for one radio is never kept for the next */}
+      {ctx.extra ? null : (
+        <PrivateKeyFields key={ctx.config.public_key} ctx={ctx} setKeyMsg={setKeyMsg} />
+      )}
+      {keyMsg && <Hint>{keyMsg}</Hint>}
+    </div>
+  );
+}
+
+/** Move an identity onto the main radio (never offered for another radio). */
+function PrivateKeyFields({
+  ctx,
+  setKeyMsg,
+}: {
+  ctx: RadioCtx;
+  setKeyMsg: (message: string | null) => void;
+}) {
+  const [key, setKey] = useState('');
+  const [keyBusy, setKeyBusy] = useState(false);
+  const help = privateKeyHelp(key);
+
+  const setPrivateKey = async () => {
+    // Bound to the radio shown here: the server refuses if another one is connected.
+    const device = ctx.config.public_key;
+    const ok = await ctx.confirm({
+      title: `Replace the identity of ${ctx.radioName}?`,
+      sends: `This writes a new private key to the radio whose public key starts ${device.slice(0, 12)}, then reboots it. It gets a new public key and other radios will see it as a new node.`,
+      confirmLabel: 'Replace key and reboot',
+    });
+    if (!ok) return setKeyMsg(CANCELLED);
+    setKeyBusy(true);
+    try {
+      await radioApi.replacePrivateKey(device, key.trim());
+      setKey('');
+      setKeyMsg(
+        'Key set. Reboot requested: the radio goes offline for a few seconds when it takes it.'
+      );
+    } catch (err) {
+      setKeyMsg(errText(err));
+    } finally {
+      // also after an error: the radio may have taken the key. Show who it is now.
+      if (hasManyRadios()) void refreshRadiosAfterChange();
+      await ctx.s.onReadConfig?.();
+      setKeyBusy(false);
+    }
+  };
+  return (
+    <>
       <FieldRow
         label="Set a private key"
         htmlFor="othex-private-key"
@@ -547,8 +600,7 @@ export function IdentitySection({ ctx }: { ctx: RadioCtx }) {
           {keyBusy ? 'Setting and rebooting...' : 'Set private key and reboot'}
         </Button>
       )}
-      {keyMsg && <Hint>{keyMsg}</Hint>}
-    </div>
+    </>
   );
 }
 
@@ -680,6 +732,15 @@ export function LocationSection({ ctx }: { ctx: RadioCtx }) {
   const g = useGroupSave(ctx, 'location');
   const [locating, setLocating] = useState(false);
   const { form, set } = ctx;
+  const device = ctx.config.public_key;
+  // The answer takes seconds; it belongs to the radio shown when it was asked for.
+  const shownDevice = useRef<string | null>(null);
+  useEffect(() => {
+    shownDevice.current = device;
+    return () => {
+      shownDevice.current = null;
+    };
+  }, [device]);
   const locate = () => {
     if (!navigator.geolocation) {
       toast.error('This browser cannot read a location');
@@ -688,9 +749,10 @@ export function LocationSection({ ctx }: { ctx: RadioCtx }) {
     setLocating(true);
     navigator.geolocation.getCurrentPosition(
       (pos) => {
+        setLocating(false);
+        if (shownDevice.current !== device) return;
         set('lat', pos.coords.latitude.toFixed(6));
         set('lon', pos.coords.longitude.toFixed(6));
-        setLocating(false);
       },
       (err) => {
         setLocating(false);
@@ -793,7 +855,6 @@ export function TelemetrySection({ ctx }: { ctx: RadioCtx }) {
 export function MessagingSection({ ctx }: { ctx: RadioCtx }) {
   const g = useGroupSave(ctx, 'messaging');
   const { form, set } = ctx;
-  const hwMax = ctx.s.health?.radio_device_info?.max_contacts ?? null;
   return (
     <div className="space-y-1">
       <SwitchRow
@@ -802,9 +863,31 @@ export function MessagingSection({ ctx }: { ctx: RadioCtx }) {
         checked={form.multiAcks}
         onCheckedChange={(on) => set('multiAcks', on)}
       />
+      {ctx.extra ? (
+        <Hint>Resending, regions and the contact limit are set in the main radio's controls.</Hint>
+      ) : (
+        <SharedMessagingFields ctx={ctx} />
+      )}
+      <SaveRow
+        busy={g.busy}
+        dirty={g.dirty}
+        disabled={ctx.locked}
+        onSave={() => void g.save()}
+        message={g.message}
+      />
+    </div>
+  );
+}
+
+/** Messaging settings that belong to the app, saved with the main radio's. */
+function SharedMessagingFields({ ctx }: { ctx: RadioCtx }) {
+  const { form, set } = ctx;
+  const hwMax = ctx.s.health?.radio_device_info?.max_contacts ?? null;
+  return (
+    <>
       <SwitchRow
         name="Resend unheard channel messages"
-        hint="If no repeater echoes a channel message within 2 s, it is sent once more. Repeaters drop the copy if they already heard it. With analyzer lookups on (Settings, Mesh analyzer), it waits for the first lookup, about 10 s, and skips a message the mesh already heard."
+        hint="If no repeater echoes a channel message within 2 s, it is sent again, up to three times within 30 s, and it stops as soon as one is heard. Repeaters drop a copy they already have. With analyzer lookups on (Settings, Mesh analyzer), it waits for the first lookup, about 10 s, and stops if the mesh heard the message."
         checked={form.autoResend}
         onCheckedChange={(on) => set('autoResend', on)}
       />
@@ -851,14 +934,7 @@ export function MessagingSection({ ctx }: { ctx: RadioCtx }) {
           />
         </FieldRow>
       )}
-      <SaveRow
-        busy={g.busy}
-        dirty={g.dirty}
-        disabled={ctx.locked}
-        onSave={() => void g.save()}
-        message={g.message}
-      />
-    </div>
+    </>
   );
 }
 
@@ -880,7 +956,7 @@ export function AutoAddSection({
   /** The values the group shows, for the closed section's summary. */
   onRead?: (settings: AutoAddSettings | null) => void;
 }) {
-  const q = useOthexData((signal) => radioApi.autoadd(signal), [], undefined, {
+  const q = useOthexData((signal) => opsOf(ctx).autoadd(signal), [], undefined, {
     paused: !ctx.connected,
   });
   // A save answers with what the radio holds afterwards; it wins until the next read.
@@ -930,6 +1006,13 @@ export function AutoAddSection({
 
   const save = async () => {
     setMessage(null);
+    // The values shown were read from one radio; the confirm must name that one.
+    const device = shown.device ?? ctx.config.public_key;
+    if (device.toLowerCase() !== ctx.config.public_key.toLowerCase()) {
+      setMessage(OTHER_RADIO);
+      q.retry();
+      return;
+    }
     const ok = await ctx.confirm({
       title: `Save the auto-add settings on ${ctx.radioName}?`,
       sends: ctx.protect
@@ -941,8 +1024,8 @@ export function AutoAddSection({
     if (!ok) return setMessage(CANCELLED);
     setBusy(true);
     try {
-      const res = await radioApi.saveAutoadd({
-        device: shown.device ?? ctx.config.public_key,
+      const res = await opsOf(ctx).saveAutoadd({
+        device,
         seen: {
           config: shown.config,
           max_hops: shown.max_hops,
@@ -1069,8 +1152,10 @@ export function groupSummary(ctx: RadioCtx, group: RadioGroup | 'announce'): str
       return `Battery ${m(config.telemetry_mode_base)} · location ${m(config.telemetry_mode_loc).toLowerCase()} · sensors ${m(config.telemetry_mode_env).toLowerCase()}`;
     }
     case 'messaging':
+      if (ctx.extra) return `Extra direct ACK ${config.multi_acks_enabled ? 'on' : 'off'}`;
       return `Scope ${ctx.app?.flood_scope || 'none'} · ${ctx.app?.known_regions?.length ?? 0} known regions${form.multiAcks ? ' · extra ACK' : ''}`;
     case 'announce': {
+      if (ctx.extra) return 'Tell other radios this one is here';
       const last = ctx.app?.last_advert_time;
       return last ? `Last advert ${ago(last)}` : 'No advert sent from this app yet';
     }

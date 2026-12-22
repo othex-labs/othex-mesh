@@ -1,15 +1,16 @@
 import { test, expect } from '@playwright/test';
+import { openMessageSearch } from '../helpers/sidebar';
 import { seedChannelMessages } from '../helpers/seed';
-import { ensureFlightlessChannel } from '../helpers/api';
+import { ensureTestChannel } from '../helpers/api';
 
-const CHANNEL_NAME = '#flightless';
+const CHANNEL_NAME = '#othex-e2e';
 const SEED_COUNT = 30;
 
 /**
- * Seed #flightless with unique, searchable messages.
+ * Seed #othex-e2e with unique, searchable messages.
  * Returns the channel key and a unique search token.
  */
-function seedFlightlessMessages() {
+function seedTestMessages() {
   const token = `e2e-search-${Date.now()}`;
   const seeded = seedChannelMessages({
     channelName: CHANNEL_NAME,
@@ -28,13 +29,13 @@ test.describe('Channel info pane', () => {
   let channelKey: string;
 
   test.beforeAll(async () => {
-    await ensureFlightlessChannel();
-    const seeded = seedFlightlessMessages();
+    await ensureTestChannel();
+    const seeded = seedTestMessages();
     channelKey = seeded.key;
   });
 
   test('opens channel info pane and shows message activity', async ({ page }) => {
-    await page.goto(`/#channel/${channelKey}/flightless`);
+    await page.goto(`/#channel/${channelKey}/othex-e2e`);
     await expect(page.getByRole('status', { name: 'Radio OK' })).toBeVisible();
 
     // Wait for messages to load. Assert on the newest seeded message, not the
@@ -43,7 +44,7 @@ test.describe('Channel info pane', () => {
     await expect(page.getByText(`seed-${SEED_COUNT - 1}`)).toBeVisible({ timeout: 15_000 });
 
     // Click the channel name in the header to open info pane
-    const headerTitle = page.locator('h2').filter({ hasText: '#flightless' });
+    const headerTitle = page.locator('h2').filter({ hasText: '#othex-e2e' });
     await headerTitle.click();
 
     // Channel info pane should open as a sheet
@@ -51,7 +52,7 @@ test.describe('Channel info pane', () => {
     await expect(infoPane).toBeVisible({ timeout: 10_000 });
 
     // Should show channel name
-    await expect(infoPane.getByText('#flightless')).toBeVisible();
+    await expect(infoPane.getByText('#othex-e2e')).toBeVisible();
 
     // Should show channel key
     await expect(infoPane.getByText(channelKey.toLowerCase())).toBeVisible();
@@ -78,8 +79,8 @@ test.describe('Message search and jump-to-message', () => {
   let channelKey: string;
 
   test.beforeAll(async () => {
-    await ensureFlightlessChannel();
-    const seeded = seedFlightlessMessages();
+    await ensureTestChannel();
+    const seeded = seedTestMessages();
     channelKey = seeded.key;
   });
 
@@ -88,10 +89,7 @@ test.describe('Message search and jump-to-message', () => {
     await expect(page.getByRole('status', { name: 'Radio OK' })).toBeVisible();
 
     // Open search view via sidebar
-    await page.getByText('Message Search').click();
-
-    // Should show search input
-    const searchInput = page.getByPlaceholder('Search all messages...');
+    const searchInput = await openMessageSearch(page);
     await expect(searchInput).toBeVisible();
 
     // Search for seeded messages (seed helper creates "seed-N" text)
@@ -103,7 +101,7 @@ test.describe('Message search and jump-to-message', () => {
     });
 
     // Results should show the channel name
-    await expect(page.getByText('#flightless').first()).toBeVisible();
+    await expect(page.getByText('#othex-e2e').first()).toBeVisible();
 
     // Results should show "Channel" badge
     await expect(page.getByText('Channel').first()).toBeVisible();
@@ -114,9 +112,7 @@ test.describe('Message search and jump-to-message', () => {
     await expect(page.getByRole('status', { name: 'Radio OK' })).toBeVisible();
 
     // Open search
-    await page.getByText('Message Search').click();
-
-    const searchInput = page.getByPlaceholder('Search all messages...');
+    const searchInput = await openMessageSearch(page);
     await searchInput.fill('seed-15');
 
     // Wait for results
@@ -126,8 +122,8 @@ test.describe('Message search and jump-to-message', () => {
     // Click the search result to jump to it
     await result.click();
 
-    // Should navigate to the #flightless conversation
-    await expect(page.getByPlaceholder(/message #flightless/i)).toBeVisible({ timeout: 15_000 });
+    // Should navigate to the #othex-e2e conversation
+    await expect(page.getByPlaceholder(/message #othex-e2e/i)).toBeVisible({ timeout: 15_000 });
 
     // The target message should be visible in the conversation (not search results)
     // Scope to [data-message-id] to avoid matching leftover search <mark> elements
@@ -139,9 +135,7 @@ test.describe('Message search and jump-to-message', () => {
     await page.goto('/');
     await expect(page.getByRole('status', { name: 'Radio OK' })).toBeVisible();
 
-    await page.getByText('Message Search').click();
-
-    const searchInput = page.getByPlaceholder('Search all messages...');
+    const searchInput = await openMessageSearch(page);
     await searchInput.fill('zzz-nonexistent-query-zzz');
 
     await expect(page.getByText(/No messages found/)).toBeVisible({ timeout: 10_000 });

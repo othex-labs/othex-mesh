@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { openNewConversation } from '../helpers/sidebar';
 import { deleteChannel, getChannels } from '../helpers/api';
 
 test.describe('Create hashtag channel flow', () => {
@@ -26,8 +27,7 @@ test.describe('Create hashtag channel flow', () => {
     await expect(page.getByRole('status', { name: 'Radio OK' })).toBeVisible();
 
     // Open new message modal
-    await page.getByRole('button', { name: /add channel or contact/i }).click();
-    const dialog = page.getByRole('dialog');
+    const dialog = await openNewConversation(page);
     await expect(dialog).toBeVisible();
 
     // Click "Hashtag" tab
@@ -49,8 +49,7 @@ test.describe('Create hashtag channel flow', () => {
     await page.goto('/');
     await expect(page.getByRole('status', { name: 'Radio OK' })).toBeVisible();
 
-    await page.getByRole('button', { name: /add channel or contact/i }).click();
-    const dialog = page.getByRole('dialog');
+    const dialog = await openNewConversation(page);
     await expect(dialog).toBeVisible();
 
     await dialog.getByRole('tab', { name: /Hashtag/i }).click();

@@ -97,7 +97,7 @@ The address is shown in the MeshCore app's device list. Turn Bluetooth on and ke
 
 ## 5. Choose how careful to be
 
-Start in listen-only mode. Nothing is sent and the radio is not changed.
+Start in listen-only mode. Nothing is sent and the radio's settings are not changed. Messages waiting on the radio are still read, which takes them off it.
 
 ```powershell
 $env:MESHCORE_RADIO_READ_ONLY = "true"       # receive only

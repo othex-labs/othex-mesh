@@ -72,6 +72,12 @@ function appPart(app: AppSettings | null): AppPart {
   };
 }
 
+/** The radio keeps MHz and kHz as a whole number of thousandths, at least one. */
+function fitsRadioUnits(v: number): boolean {
+  return v >= 0.001 && Number(v.toFixed(3)) === v;
+}
+const RADIO_UNITS_ERROR = 'Frequency and bandwidth go from 0.001 up, with at most three decimals.';
+
 const num = (v: string) => (v.trim() === '' ? NaN : Number(v));
 
 /** The radio-config part of one group, only values that differ; null with a plain error. */
@@ -93,6 +99,7 @@ export function radioUpdateFor(
         update,
         error: 'Frequency, bandwidth, spreading factor and coding rate need numbers.',
       };
+    if (![radio.freq, radio.bw].every(fitsRadioUnits)) return { update, error: RADIO_UNITS_ERROR };
     update = { tx_power: Number(f.txPower), radio };
     const ph = Number(f.pathHashMode);
     if (config.path_hash_mode_supported && !Number.isNaN(ph)) update.path_hash_mode = ph;
@@ -178,6 +185,7 @@ export function useRadioForm(config: RadioConfig | null, app: AppSettings | null
   // What the radio held when the form last read it, to tell edits from old values.
   const base = useRef<RadioForm | null>(config ? formFrom(config, app) : null);
   const adopting = useRef(new Set<keyof RadioForm>());
+  const radioKey = useRef(config?.public_key);
   // A new config updates only the radio fields nobody is editing; new app settings
   // only the app fields, so an edit in one group survives a save in another.
   useEffect(() => {
@@ -187,7 +195,10 @@ export function useRadioForm(config: RadioConfig | null, app: AppSettings | null
     const adopt = new Set(adopting.current);
     base.current = next;
     adopting.current.clear();
-    setForm((f) => mergeRadioConfig(f, prev, next, adopt));
+    // Another radio answers now: what was typed for the one before is not meant for it
+    const sameRadio = radioKey.current === undefined || radioKey.current === config.public_key;
+    radioKey.current = config.public_key;
+    setForm((f) => (sameRadio ? mergeRadioConfig(f, prev, next, adopt) : next));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [config]);
   useEffect(() => {

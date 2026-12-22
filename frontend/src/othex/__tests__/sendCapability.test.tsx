@@ -1,16 +1,24 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, render, renderHook, screen, waitFor } from '@testing-library/react';
 
-import { CHANNEL_SLOTS_EVENT, handleOthexChatEvent } from '../chat/chatEvents';
+import { CHANNEL_SLOTS_EVENT, handleOthexChatEvent, ROUTES_EVENT } from '../chat/chatEvents';
 
 import type { RadioSlotMap } from '../channelRadio';
-import type { OthexRadio, OthexRadiosState } from '../radioChoice';
+import {
+  refreshRadios,
+  refreshRadiosAfterChange,
+  resetRadioChoice,
+  setRadiosState,
+  type OthexRadio,
+  type OthexRadiosState,
+} from '../radioChoice';
 import { ComposerFooter } from '../chat/ComposerFooter';
 import {
   pickUrl,
   sendBlock,
   sendingRadioLine,
   usePickedRadio,
+  useSendBlock,
   type RadioPick,
   type SendCapabilityInput,
 } from '../chat/sendCapability';
@@ -91,6 +99,50 @@ describe('send block with the server pick', () => {
     );
   });
 
+  it('waits for a radio that is still starting', () => {
+    const start = (id: number) =>
+      state(TWO.radios.map((r) => (id === 0 || r.id === id ? { ...r, ready: false } : r)));
+    expect(sendBlock(input({ radios: start(2), chosen: 2 }))?.reason).toBe(
+      'Ridge radio is still starting. Send waits for it.'
+    );
+    expect(sendingRadioLine(start(2), 2)).toMatchObject({ status: 'starting', ready: false });
+    expect(sendBlock(input({ radios: start(2), chosen: 1, slotMap: null }))).toBeNull();
+    expect(sendBlock(input({ radios: start(2) }))).toBeNull(); // auto takes the other one
+    expect(sendingRadioLine(start(2), null)).toMatchObject({ status: '1 of 2 ready', ready: true });
+    expect(sendBlock(input({ radios: start(0) }))?.reason).toMatch(/still starting/);
+    expect(sendingRadioLine(start(0), null)).toMatchObject({ status: 'none ready', ready: false });
+  });
+
+  it('waits for an extra radio that is between two tries to connect', () => {
+    const between = { online: false, ready: false, starting: true };
+    const all = state(TWO.radios.map((r) => (r.id === 2 ? { ...r, ...between } : r)));
+    expect(sendBlock(input({ radios: all, chosen: 2 }))?.reason).toMatch(/still starting/);
+    expect(sendingRadioLine(all, 2)).toMatchObject({ status: 'starting', ready: false });
+  });
+
+  it('waits for a main radio that is starting (it is not online until it is done)', () => {
+    const main = radio({
+      online: false,
+      ready: false,
+      sync: { stage: 'setup', done: 0, total: null },
+    });
+    const off = radio({ id: 2, label: 'Ridge radio', is_primary: false, online: false });
+    const why = 'Base radio is still starting. Send waits for it.';
+    // one radio, on auto and with the link up or not said yet
+    for (const radioConnected of [true, false])
+      expect(sendBlock(input({ radios: state([main]), radioConnected }))?.reason).toBe(why);
+    expect(sendBlock(input({ radios: state([main, off]), chosen: 1 }))?.reason).toBe(why);
+    expect(sendBlock(input({ radios: state([main, off]) }))?.reason).toBe(why);
+    expect(sendBlock(input({ radios: state([main, radio({ id: 2 })]), slotMap: null }))).toBeNull();
+    // a radio that is plainly off still says so
+    expect(sendBlock(input({ radios: state([radio({ online: false }), off]), chosen: 1 }))).toEqual(
+      {
+        kind: 'chosen-offline',
+        reason: 'Base radio is offline.',
+      }
+    );
+  });
+
   it('holds Send on auto when no online radio has the channel', () => {
     expect(sendBlock(input({ pick: OFF_ALL }))).toEqual({
       kind: 'channel-off-radio',
@@ -134,6 +186,14 @@ describe('sending radio line', () => {
     // DM answers carry only the id; the label comes from the radio list.
     expect(sendingRadioLine(TWO, null, { radio_id: 1 })?.status).toBe(
       'Base radio sends · 2 of 2 ready'
+    );
+    // A radio renamed since the pick was asked for: the list has its new name.
+    expect(sendingRadioLine(TWO, null, { ...pick, label: 'Old name' })?.status).toBe(
+      'Ridge radio sends · 2 of 2 ready'
+    );
+    // One the list does not have yet
+    expect(sendingRadioLine(TWO, null, { radio_id: 9, label: 'New radio' })?.status).toBe(
+      'New radio sends · 2 of 2 ready'
     );
     expect(sendingRadioLine(TWO, null, null)?.status).toBe('2 of 2 ready');
     expect(
@@ -193,6 +253,104 @@ describe('usePickedRadio', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it('asks again when another radio learns a way to the open contact, not for others', async () => {
+    const key = 'cd'.repeat(32);
+    const by = (radio_id: number, label: string) => ({
+      ok: true,
+      json: () => Promise.resolve({ ...OFF_ALL, radio_id, label }),
+    });
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(by(1, 'Base'))
+      .mockResolvedValueOnce(by(2, 'Hill radio'))
+      .mockResolvedValueOnce(by(1, 'Base'));
+    vi.stubGlobal('fetch', fetchMock);
+    const { result } = renderHook(() =>
+      usePickedRadio({ type: 'contact', id: key }, TWO, null, null)
+    );
+    await waitFor(() => expect(result.current?.radio_id).toBe(1));
+    act(() => {
+      handleOthexChatEvent(ROUTES_EVENT, { public_key: 'ee'.repeat(32) });
+    });
+    await new Promise((r) => setTimeout(r, 450));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    act(() => {
+      handleOthexChatEvent(ROUTES_EVENT, { public_key: key.toUpperCase() });
+      handleOthexChatEvent(ROUTES_EVENT, { public_key: key });
+    });
+    await waitFor(() => expect(result.current?.radio_id).toBe(2));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    act(() => {
+      handleOthexChatEvent(ROUTES_EVENT, { public_key: null });
+    });
+    await waitFor(() => expect(result.current?.radio_id).toBe(1));
+  });
+
+  it('asks again when a radio that was starting is ready', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve(OFF_ALL) });
+    vi.stubGlobal('fetch', fetchMock);
+    const starting = state(TWO.radios.map((r) => (r.id === 2 ? { ...r, ready: false } : r)));
+    const conversation = { type: 'channel', id: CHAN } as const;
+    const { rerender } = renderHook(({ list }) => usePickedRadio(conversation, list, null, null), {
+      initialProps: { list: starting },
+    });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    rerender({ list: starting }); // nothing changed
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    rerender({ list: state(starting.radios.map((r) => ({ ...r, ready: true }))) });
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+  });
+
+  it('asks again with each new list and shows the answer it had meanwhile', async () => {
+    let answer = (_r: unknown) => {};
+    const by = (radio_id: number) => ({
+      ok: true,
+      json: () => Promise.resolve({ ...OFF_ALL, radio_id }),
+    });
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(by(1))
+      .mockReturnValueOnce(new Promise((done) => (answer = done)));
+    vi.stubGlobal('fetch', fetchMock);
+    const conversation = { type: 'channel', id: CHAN } as const;
+    const { result, rerender } = renderHook(
+      ({ list }) => usePickedRadio(conversation, list, null, null),
+      { initialProps: { list: TWO } }
+    );
+    await waitFor(() => expect(result.current?.radio_id).toBe(1));
+    rerender({ list: state(TWO.radios.map((r) => ({ ...r }))) }); // half a minute later
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+    expect(result.current?.radio_id).toBe(1);
+    await act(async () => answer(by(2))); // the other one hears it better by now
+    await waitFor(() => expect(result.current?.radio_id).toBe(2));
+  });
+
+  it('drops an answer from before a radio came or went', async () => {
+    const answer = { radio_id: 1, label: 'Base radio' };
+    const ok = { ok: true, json: () => Promise.resolve(answer) };
+    const fetchMock = vi.fn().mockResolvedValue(ok);
+    vi.stubGlobal('fetch', fetchMock);
+    const { result, rerender } = renderHook(
+      ({ radios }) => usePickedRadio({ type: 'channel', id: CHAN }, radios, null),
+      { initialProps: { radios: TWO } }
+    );
+    await waitFor(() => expect(result.current).toEqual(answer));
+
+    for (const fails of [
+      () => Promise.reject(new Error('offline')),
+      () => Promise.resolve({ ok: false, json: () => Promise.resolve({}) }),
+    ]) {
+      const asked = fetchMock.mock.calls.length;
+      fetchMock.mockImplementation(fails);
+      rerender({ radios: state([radio({ online: false }), TWO.radios[1]]) });
+      expect(result.current).toBeNull(); // not the radio that just went away
+      await waitFor(() => expect(fetchMock.mock.calls.length).toBeGreaterThan(asked));
+      rerender({ radios: { ...TWO } });
+      await act(() => new Promise((done) => setTimeout(done, 20)));
+      expect(result.current).toBeNull();
+    }
+  });
+
   it('asks nothing with one radio or a picked radio, and shrugs off a failure', async () => {
     const fetchMock = vi.fn().mockRejectedValue(new Error('offline'));
     vi.stubGlobal('fetch', fetchMock);
@@ -202,5 +360,57 @@ describe('usePickedRadio', () => {
     const { result } = renderHook(() => usePickedRadio({ type: 'contact', id: 'cd' }, TWO, null));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
     expect(result.current).toBeNull();
+  });
+});
+
+describe('useSendBlock', () => {
+  afterEach(() => resetRadioChoice());
+
+  it('reads the radio list again when the main radio starts or is done', async () => {
+    const starting = radio({
+      online: false,
+      ready: false,
+      sync: { stage: 'setup', done: 0, total: null },
+    });
+    const answers = [state([starting]), state([radio({ ready: true })])];
+    const fetchMock = vi.fn((url: string) =>
+      Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve(url.endsWith('/radios') ? answers.shift() : {}),
+      })
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    const asked = () => fetchMock.mock.calls.filter(([u]) => u.endsWith('/radios')).length;
+    act(() => setRadiosState(state([radio({ ready: true })])));
+    const dm = { type: 'contact', id: 'cd'.repeat(32), name: 'Ada' } as const;
+    const { result, rerender } = renderHook(
+      ({ initializing }) => useSendBlock(dm, true, null, initializing),
+      { initialProps: { initializing: false } }
+    );
+    const before = asked();
+    rerender({ initializing: true });
+    await waitFor(() =>
+      expect(result.current?.reason).toBe('Base radio is still starting. Send waits for it.')
+    );
+    rerender({ initializing: false });
+    await waitFor(() => expect(result.current).toBeNull());
+    expect(asked()).toBe(before + 2);
+  });
+
+  it('asks once more after a request that was already on its way', async () => {
+    let first!: (v: unknown) => void;
+    const answer = (r: OthexRadio) => ({ ok: true, status: 200, json: async () => state([r]) });
+    const fetchMock = vi
+      .fn()
+      .mockReturnValueOnce(new Promise((done) => (first = done)))
+      .mockResolvedValueOnce(answer(radio({ label: 'New' })));
+    vi.stubGlobal('fetch', fetchMock);
+    void refreshRadios();
+    const again = refreshRadiosAfterChange();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    first(answer(radio({ label: 'Old' })));
+    await again;
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });

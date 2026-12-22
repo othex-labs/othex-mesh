@@ -43,10 +43,10 @@ The full guide is in [docs/OTHEX.md](docs/OTHEX.md).
 | Maps | A live map with link quality, a node directory and a page per node |
 | Network health | Who hears whom, the hops on each message's path, packet feed, visualizer and trace |
 | Mesh stats | Hops and routes per node, DM delivery, hops by hour, busiest repeaters, and an alert when a favorite goes quiet |
-| Several radios | Extra radios on the Radios page, one shared history with "heard by" details |
+| Several radios | Any number of radios under your own names, one shared history with "heard by" details, a switcher in the header and controls for each radio |
 | Radio safety | Listen-only and protected modes; every on-air action asks first |
 | Radio link | Share a USB or Bluetooth companion over TCP, with an allow-list and a read-only filter |
-| On-air bot | Answers on the channels and DMs you pick, in one message, with limits and quiet hours (ships off) |
+| On-air bot | Answers on the channels and DMs you pick, in one message by default, with limits and quiet hours (ships off) |
 | Alerts | Push alerts per device, also from an installed app |
 | Sign-in | A hashed password, signed session cookies and login rate limits |
 | Home Assistant | Devices, sensors and message events over MQTT ([README_HA.md](README_HA.md)) |
@@ -73,10 +73,10 @@ Each release on the [Releases page](https://github.com/othex-labs/othex-mesh/rel
 - Chat. Channels and DMs, replies and an `@` name list, copy buttons, safe links, sounds and per-device alert rules, image links through meshpic.org with metadata stripped first, and deleting your own sent messages from the archive (with Undo). Installs as an app on small screens and desktops alike, with the same sections and chat groups as the wide layout.
 - A command center. Network health and a who-hears-whom graph, a live map with link quality, a node directory with a page per node, a hop panel that names each repeater on a message's path, packet feed, visualizer, search and trace.
 - Mesh stats. The server keeps its own record of every packet heard and shows it back: median and best hops and route changes per node, a node's likely route to you, DM delivery by route length, hops by hour, which repeaters carry the most, and a toast (or opt-in push) when a favorite goes quiet and comes back. All of it from your own radio; nothing goes on air.
-- Several radios, one history. Add extra radios on the Radios page. Messages heard by more than one radio are stored once, with "heard by" details for each.
-- Gentle radio modes. Listen-only mode never transmits or changes the radio. Protected mode lets you send while leaving the radio's own contacts, channel slots, clock and flood scope alone. Every on-air action asks first, and the Radio page puts every companion control behind a confirm, including the radio's auto-add settings (which new nodes it keeps, and whether it replaces the oldest contact when full). The contacts-on-radio count shows what the radio really holds, including contacts it added on its own.
+- Several radios, one history. Add extra radios on the Radios page. Messages heard by more than one radio are stored once, with "heard by" details for each. Switch the sending radio in the header, set a default one, and open the controls of each radio.
+- Gentle radio modes. Listen-only mode never transmits or changes the radio's settings; it still collects the messages waiting on the radio, which takes them off it. Protected mode lets you send, and leaves the radio's own contacts, channel slots, clock and flood scope alone unless you confirm a change yourself. Every on-air action asks first, and the Radio page puts every companion control behind a confirm, including the radio's auto-add settings (which new nodes it keeps, and whether it replaces the oldest contact when full). The contacts-on-radio count shows what the radio really holds, including contacts it added on its own.
 - A radio link. A small bridge (`othex/radio-link/`) that shares a BLE or USB companion over TCP, with its own allow-list and read-only filter. Handy when the radio sits next to a laptop and the server is somewhere else.
-- An on-air AI bot (ships off). It answers on the channels and DMs you pick, in one radio message, with rate limits, quiet hours, access lists, admin commands and a test console that never transmits. See [The bot](#the-bot).
+- An on-air AI bot (ships off). It answers on the channels and DMs you pick, in one radio message by default, with rate limits, quiet hours, access lists, admin commands and a test console that never transmits. See [The bot](#the-bot).
 - Password login. A real sign-in page with a hashed password, signed session cookies, sign-out that revokes the session, login rate limits and cross-site checks.
 - A calm dark theme as the default. Other themes are in Settings.
 
@@ -130,6 +130,8 @@ Send an image: paste an image into the message box. It is cleaned of location an
 | --- | --- |
 | [<img src="docs/screens/radio-1280x720.png" alt="Radio controls">](docs/screens/radio-full-1280.png) | [<img src="docs/screens/radios-1280x720.png" alt="Several radios">](docs/screens/radios-full-1280.png) |
 | Radio controls: link, frequency, power, battery, noise floor and slots. Every action asks first. Tap for the full page. | Several radios: add more radios to one profile. They share one chat history, and a message heard twice is stored once. Tap for the full page. |
+| [<img src="docs/screens/radio-travel-1280x720.png" alt="Controls for another radio">](docs/screens/radio-travel-full-1280.png) | |
+| Controls for every radio: switch between them at the top, each under the name you gave it. Tap for the full page. | |
 
 ### The bot
 
@@ -170,7 +172,7 @@ More screenshots, at small-screen and desktop size, are in [docs/screens](docs/s
 
 ## The bot
 
-Turn it on, pick its channels, and anyone on the mesh can type to it. Every answer fits one radio message (135 characters by default), with no apologies or refusals. The one exception is `help ask`, which lists every ask keyword in two messages (three when long names leave little room).
+Turn it on, pick its channels, and anyone on the mesh can type to it. An answer fits one radio message (135 characters by default), with no apologies or refusals. Two things can take more: `help ask`, which lists every ask keyword in two messages (three when long names leave little room), and `ask` when you set its answer length above 155 characters (up to three messages).
 
 - `ping`, `test`, `path`: hops, signal and route. `test` puts it all in one line after the sender's mention, such as `ack | 8 hops, about 40 mi | SNR -4.75 dB | RSSI -112 dBm | 69,84`: hops, rough distance, SNR, RSSI and the repeaters on the way.
 - `help`: one message with the commands that are on, then `!games` (when the games are on) and `help ask for extras` (`help <cmd> for more` when ask is off). `help ask` lists every ask keyword in two messages (three in a tight room), `help wx`, `help look`, `help radio`, `help money` and `help misc` give ask examples for each topic, `help games` lists the games, and `help <command>` gives that command's usage, each in one message.
@@ -183,9 +185,9 @@ Turn it on, pick its channels, and anyone on the mesh can type to it. Every answ
   - `!rr <bet> <1-5>`: Russian roulette, more bullets pay more.
   - `!ttt`: tic-tac-toe against the bot, `!ttt <1-9>` moves.
   - `!work` and `!crime` (every 30 minutes), `!bal`, `!top` and `!games`. Admins can `!coins give`, `take` or `reset`.
-- `ask <anything>`: answers from what it knows, or searches the web and answers in 135 characters. Every form works: `ask x`, `ask: x`, `!ask x`, `@[Bot] ask x`, `hey bot ask x`.
+- `ask <anything>`: answers from what it knows, or searches the web and answers in 135 characters (the length is a setting). Every form works: `ask x`, `ask: x`, `!ask x`, `@[Bot] ask x`, `hey bot ask x`.
 
-Ask keywords are one quick lookup each, with no AI call:
+Ask keywords are quick lookups, with no AI call:
 
 | Topic | Keywords |
 |---|---|
@@ -199,11 +201,13 @@ A bare keyword that needs more, such as `ask flight`, answers with a one-line ex
 
 The AI part needs an OpenAI-compatible chat completions endpoint. No key ships with Othex Mesh. Put your key in a file outside the checkout (mode 600) and set `MESHCORE_OTHEX_BOT_KEY_FILE=/path/to/that/file`. Keyword lookups use a fixed list of public services; when the AI searches the web it may also open the public pages it finds. The radio's position is rounded before any of them sees it.
 
+Every question the AI answers goes to the AI service you set up, with what the server looked up for it and, for a short follow-up, the question and answer before it. A question about the mesh is any that says "on the mesh", "in our mesh" and the like, and any that asks who a name is (not behind another question, as in "bucs score, and who is QB1"), when a node was last heard or seen, or how many nodes or repeaters there are, which are the busiest or the newest, or which were heard lately. For such a question, what was looked up includes names of nodes, the first 12 characters of their public keys, and when and how far away they were heard. The server searches the web for no such question, with one exception: "who is" and a name that no node here has and that does not look like a radio's name (unless the question says "on the mesh"). Whether a name looks like a radio's is a guess: digits, symbols or one short word in capitals. A plain question for the time or date looks nothing up. Prices and sports scores go to the services for them first, and a question about current events also goes to a news search. Any other question is searched on the web as it is, also one that mentions a node in other words.
+
 The bot ships off, and stays off until all of these are true:
 
 1. `MESHCORE_DISABLE_BOTS` is not set.
 2. Listen-only mode is off (`MESHCORE_RADIO_READ_ONLY=false`).
-3. On the Bot page, at least one channel or DM is enabled and the master switch is on.
+3. On the Bot page, at least one channel or DM is enabled and the master switch is on. (Your own other radios are the exception: once the master switch is on, the bot answers their direct messages even with every channel and DM off. In a channel they need that channel enabled, like everyone else.)
 
 ## Quick start
 
@@ -284,7 +288,7 @@ Othex Mesh started from [RemoteTerm for MeshCore](https://github.com/jkingsman/R
 | [meshpic.org](https://meshpic.org) | Public service |
 | [Leaflet](https://leafletjs.com), [OpenStreetMap](https://www.openstreetmap.org), OpenTopoMap, Esri | Per provider |
 
-The bot's lookups use public, keyless APIs: DuckDuckGo, Google News, ESPN, Yahoo Finance, CoinGecko, gold-api.com and Wikipedia, and for the ask keywords NOAA Tides and Currents, NOAA SWPC, the National Hurricane Center, Open-Meteo, USGS, hamqsl.com, Launch Library 2, wheretheiss.at, adsb.lol, callook.info and dictionaryapi.dev. Every source is listed in [othex/NOTICE.md](othex/NOTICE.md) and on the app's Credits page.
+The bot's lookups use public, keyless APIs: DuckDuckGo, Google News, ESPN, Yahoo Finance, CoinGecko, gold-api.com and Wikipedia, and for the ask keywords NOAA Tides and Currents, NOAA SWPC, the National Hurricane Center, Open-Meteo, zippopotam.us, USGS, hamqsl.com, Launch Library 2, wheretheiss.at, adsb.lol, callook.info and dictionaryapi.dev. Every source is listed in [othex/NOTICE.md](othex/NOTICE.md) and on the app's Credits page.
 
 ## License
 

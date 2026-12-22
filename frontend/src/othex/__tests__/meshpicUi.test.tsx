@@ -155,8 +155,8 @@ describe('composer: paste, drop and the image button', () => {
     expect(url).toContain('retention_hours=24');
     expect(init.body).toBeInstanceOf(Blob);
     expect(String(url)).not.toContain('IMG_');
-    // byte counter follows the new text (channel limit 156 - "Me" - 2 = 152)
-    expect(screen.getAllByText(`${new TextEncoder().encode(el.value).length}/152`).length).toBe(1);
+    // byte counter follows the new text (channel limit 160 - "Me" - 2 = 156)
+    expect(screen.getAllByText(`${new TextEncoder().encode(el.value).length}/156`).length).toBe(1);
     await waitFor(() => expect(h.toast.success).toHaveBeenCalled());
   });
 
@@ -206,7 +206,7 @@ describe('composer: paste, drop and the image button', () => {
     await waitFor(() =>
       expect(h.toast.warning).toHaveBeenCalledWith(
         'Link added, but the message is too long',
-        expect.objectContaining({ description: expect.stringContaining('of 152 bytes') })
+        expect.objectContaining({ description: expect.stringContaining('of 156 bytes') })
       )
     );
   });

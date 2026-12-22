@@ -279,15 +279,15 @@ export function HeardBy({ messageId, outgoing, type, version = '', className }: 
   const text = heardByText(rows, outgoing, type === 'PRIV');
   if (!text) return null;
   // 1.2.0: a button, so phones (no hover tooltip) can open the full list too. It
-  // looks 24 px tall in the meta line; an empty ::after reaches 10 px above and
-  // below, so the tap target is 44 px.
+  // looks 24 px tall in the meta line; an empty ::after reaches 10 px below. Not above:
+  // on narrow screens the hops button is right there.
   return (
     <>
       <button
         type="button"
         className={cn(
           'relative ml-2 inline-flex min-h-6 items-center whitespace-nowrap rounded px-0.5 align-baseline text-[0.8125rem] text-muted-foreground',
-          "after:absolute after:inset-x-0 after:-inset-y-2.5 after:content-['']",
+          "after:absolute after:inset-x-0 after:-bottom-2.5 after:top-0 after:content-['']",
           'hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
           className
         )}

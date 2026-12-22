@@ -37,6 +37,7 @@ describe('MessageInput', () => {
   function renderInput(props: {
     conversationType?: 'contact' | 'channel' | 'raw';
     senderName?: string;
+    shortestSenderName?: string;
     disabled?: boolean;
   }) {
     return render(
@@ -45,6 +46,7 @@ describe('MessageInput', () => {
         disabled={props.disabled ?? false}
         conversationType={props.conversationType}
         senderName={props.senderName}
+        shortestSenderName={props.shortestSenderName}
         placeholder="Type a message..."
       />
     );
@@ -110,8 +112,8 @@ describe('MessageInput', () => {
       renderInput({ conversationType: 'channel', senderName: 'MyNode' });
       fireEvent.change(getInput(), { target: { value: 'Hello' } });
 
-      // Channel hard limit = 156 - byteLen("MyNode") - 2 = 156 - 6 - 2 = 148
-      expect(screen.getByText(/5\/148/)).toBeTruthy();
+      // Channel hard limit = 160 - byteLen("MyNode") - 2 = 160 - 6 - 2 = 152
+      expect(screen.getByText(/5\/152/)).toBeTruthy();
     });
 
     it('does not show byte counter for raw conversations', () => {
@@ -135,25 +137,41 @@ describe('MessageInput', () => {
   describe('channel limit adjusts for sender name', () => {
     it('reduces limit based on sender name byte length', () => {
       // Sender name "LongNodeName" = 12 bytes + 2 for ": " = 14 overhead
-      // Hard limit = 156 - 14 = 142
+      // Hard limit = 160 - 14 = 146
       renderInput({ conversationType: 'channel', senderName: 'LongNodeName' });
       fireEvent.change(getInput(), { target: { value: 'x' } });
-      expect(screen.getByText(/1\/142/)).toBeTruthy();
+      expect(screen.getByText(/1\/146/)).toBeTruthy();
+    });
+
+    it('calls a channel message too long only when the server would refuse it', () => {
+      renderInput({ conversationType: 'channel', senderName: 'LongNodeName' });
+      fireEvent.change(getInput(), { target: { value: 'x'.repeat(146) } });
+      expect(screen.queryByText(/Too long for one message/)).toBeNull();
+      fireEvent.change(getInput(), { target: { value: 'x'.repeat(147) } });
+      expect(screen.getAllByText(/Too long for one message/).length).toBeGreaterThan(0);
+    });
+
+    it('counts no name for a radio that has none', () => {
+      renderInput({ conversationType: 'channel', senderName: '' });
+      fireEvent.change(getInput(), { target: { value: 'x'.repeat(158) } });
+      expect(screen.queryByText(/Too long for one message/)).toBeNull();
+      fireEvent.change(getInput(), { target: { value: 'x'.repeat(159) } });
+      expect(screen.getAllByText(/Too long for one message/).length).toBeGreaterThan(0);
     });
 
     it('uses default 10-byte name when sender name is absent', () => {
-      // Default: 10 bytes + 2 = 12 overhead. Hard limit = 156 - 12 = 144
+      // Default: 10 bytes + 2 = 12 overhead. Hard limit = 160 - 12 = 148
       renderInput({ conversationType: 'channel' });
       fireEvent.change(getInput(), { target: { value: 'x' } });
-      expect(screen.getByText(/1\/144/)).toBeTruthy();
+      expect(screen.getByText(/1\/148/)).toBeTruthy();
     });
 
     it('handles multi-byte sender names correctly', () => {
       // "🥝Node" = 4 + 4 = 8 bytes name + 2 separator = 10 overhead
-      // Hard limit = 156 - 10 = 146
+      // Hard limit = 160 - 10 = 150
       const senderName = '🥝Node';
       const nameBytes = byteLen(senderName);
-      const expectedLimit = 156 - nameBytes - 2;
+      const expectedLimit = 160 - nameBytes - 2;
       renderInput({ conversationType: 'channel', senderName });
       fireEvent.change(getInput(), { target: { value: 'x' } });
       expect(screen.getByText(new RegExp(`1/${expectedLimit}`))).toBeTruthy();
@@ -170,13 +188,13 @@ describe('MessageInput', () => {
       expect(screen.getAllByText(/May not get past several repeaters/)).toHaveLength(1);
     });
 
-    it('shows truncation warning when exceeding DM hard limit', () => {
+    it('says when a direct message is over the 156 bytes the server takes', () => {
       renderInput({ conversationType: 'contact' });
-      // DM hard limit = 156 bytes
-      const text = 'x'.repeat(157);
-      fireEvent.change(getInput(), { target: { value: text } });
+      fireEvent.change(getInput(), { target: { value: 'x'.repeat(156) } });
+      expect(screen.queryByText(/Too long for one message/)).toBeNull();
+      fireEvent.change(getInput(), { target: { value: 'x'.repeat(157) } });
       // One counter row at every size (1.2.0)
-      expect(screen.getAllByText(/Likely cut off by the radio/)).toHaveLength(1);
+      expect(screen.getAllByText(/Too long for one message/)).toHaveLength(1);
     });
 
     it('shows no warning for short messages', () => {
@@ -187,17 +205,53 @@ describe('MessageInput', () => {
     });
   });
 
-  describe('send button remains enabled past hard limit (current behavior)', () => {
-    it('does not disable send button when over hard limit', () => {
-      // NOTE: This documents the current behavior where canSubmit only checks
-      // text.trim().length > 0, NOT the limit state. This is related to
-      // hitlist item 1.1 — the send button stays enabled even over the limit.
-      renderInput({ conversationType: 'contact' });
-      const text = 'x'.repeat(200); // Well over 156 byte limit
+  describe('a text over the limit is not sent', () => {
+    function send(text: string) {
       fireEvent.change(getInput(), { target: { value: text } });
+      fireEvent.keyDown(getInput(), { key: 'Enter' });
+      fireEvent.click(getSendButton());
+    }
 
-      // Button is still enabled — canSubmit only checks non-empty text
+    it('keeps a direct message over 156 bytes in the box', () => {
+      renderInput({ conversationType: 'contact' });
+      const text = 'x'.repeat(157);
+      send(text);
+      expect(onSend).not.toHaveBeenCalled();
+      expect(getInput().value).toBe(text);
+      expect(getSendButton()).toBeDisabled();
+      expect(getSendButton().title).toContain('Too long for one message');
+    });
+
+    it('sends one of exactly 156 bytes, spaces around it not counted', () => {
+      renderInput({ conversationType: 'contact' });
+      send(` ${'x'.repeat(156)}  `);
+      expect(onSend).toHaveBeenCalledTimes(1);
+    });
+
+    it("counts the sender's name on a channel", () => {
+      renderInput({ conversationType: 'channel', senderName: 'Alice' }); // "Alice: " takes 7
+      send('x'.repeat(154));
+      expect(onSend).not.toHaveBeenCalled();
+      send('x'.repeat(153));
+      expect(onSend).toHaveBeenCalledTimes(1);
+    });
+
+    it('stops only what is too long for every radio when one of several may send', () => {
+      renderInput({ conversationType: 'channel', senderName: 'Alice', shortestSenderName: 'Al' });
+      send('x'.repeat(157));
+      expect(onSend).not.toHaveBeenCalled();
+      expect(screen.getAllByText('Too long for one message').length).toBeGreaterThan(0);
+      fireEvent.change(getInput(), { target: { value: 'x'.repeat(156) } });
+      expect(screen.getAllByText('May be too long for one message').length).toBeGreaterThan(0);
       expect(getSendButton()).toBeEnabled();
+      send('x'.repeat(156));
+      expect(onSend).toHaveBeenCalledTimes(1);
+    });
+
+    it('leaves it to the server while that name is not known', () => {
+      renderInput({ conversationType: 'channel' });
+      send('x'.repeat(154));
+      expect(onSend).toHaveBeenCalledTimes(1);
     });
   });
 

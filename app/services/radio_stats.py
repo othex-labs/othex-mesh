@@ -190,6 +190,12 @@ def get_noise_floor_history() -> dict:
     }
 
 
+def forget_latest_radio_stats() -> None:
+    """Othex: another radio is connected now; its battery and uptime are not known yet."""
+    global _latest_stats
+    _latest_stats = {}
+
+
 def get_latest_radio_stats() -> dict[str, Any]:
     """Return the most recent radio stats snapshot (for health endpoint)."""
     return dict(_latest_stats)

@@ -43,6 +43,7 @@ import httpx
 from app.decoder import parse_advertisement, parse_packet
 from app.fanout.base import FanoutModule
 from app.keystore import ed25519_sign_expanded, get_private_key, get_public_key
+from app.safe_log import describe, host_of  # Othex
 from app.services.radio_runtime import radio_runtime
 
 logger = logging.getLogger(__name__)
@@ -274,7 +275,7 @@ class MapUploadModule(FanoutModule):
                 pubkey[:12],
                 role_name,
                 geofence_note,
-                api_url,
+                host_of(api_url),  # Othex: its path or query can hold a token
                 json.dumps(request_payload, separators=(",", ":")),
             )
             # Still update _seen so rate-limiting works during dry-run testing
@@ -302,14 +303,14 @@ class MapUploadModule(FanoutModule):
         except httpx.HTTPStatusError as exc:
             self._set_last_error(f"HTTP {exc.response.status_code}")
             logger.warning(
-                "MapUpload: server returned %d for %s: %s",
+                "MapUpload: server returned %d for %s",
                 exc.response.status_code,
                 pubkey[:12],
-                exc.response.text[:200],
             )
-        except httpx.RequestError as exc:
-            self._set_last_error(str(exc))
-            logger.warning("MapUpload: request error for %s: %s", pubkey[:12], exc)
+        except (httpx.RequestError, httpx.InvalidURL, UnicodeError) as exc:
+            # Othex: not the exception's text, it can quote the URL
+            self._set_last_error(describe(exc))
+            logger.warning("MapUpload: request error for %s: %s", pubkey[:12], describe(exc))
 
     @property
     def status(self) -> str:

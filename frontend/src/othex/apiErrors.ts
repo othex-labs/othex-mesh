@@ -80,6 +80,14 @@ export function installReadOnlyToastFold(): void {
   toast.error = folded;
 }
 
+/** The server's reason as text. A refused value comes as a list of objects, one per value. */
+export function othexDetailText(detail: unknown): string {
+  if (typeof detail === 'string') return detail;
+  if (!Array.isArray(detail)) return JSON.stringify(detail);
+  const said = detail.map((d) => (d as { msg?: unknown } | null)?.msg).filter(Boolean);
+  return said.map((m) => String(m).replace(/^Value error, /, '')).join('. ') || 'Not accepted';
+}
+
 export function othexHandleApiError(status: number, detail: string): void {
   // Installed on the first 409 (api.ts calls this before the caller's red toast),
   // so importing this module alone never patches toast.error.

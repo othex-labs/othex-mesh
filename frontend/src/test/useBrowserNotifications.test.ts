@@ -34,7 +34,7 @@ const incomingChannelMessage: Message = {
   outgoing: false,
   acked: 0,
   sender_name: 'Alice',
-  channel_name: '#flightless',
+  channel_name: '#lantern',
 };
 
 describe('useBrowserNotifications', () => {
@@ -75,7 +75,7 @@ describe('useBrowserNotifications', () => {
       await result.current.toggleConversationNotifications(
         'channel',
         incomingChannelMessage.conversation_key,
-        '#flightless'
+        '#lantern'
       );
     });
 
@@ -88,7 +88,7 @@ describe('useBrowserNotifications', () => {
     expect(result.current.isConversationNotificationsEnabled('contact', 'ef'.repeat(32))).toBe(
       false
     );
-    expect(window.Notification).toHaveBeenCalledWith('New message in #flightless', {
+    expect(window.Notification).toHaveBeenCalledWith('New message in #lantern', {
       body: 'Notifications will look like this. These require the tab to stay open, and will not be reliable on mobile.',
       icon: './favicon-256x256.png',
       // Othex: the channel key shows as its ref
@@ -107,7 +107,7 @@ describe('useBrowserNotifications', () => {
       await result.current.toggleConversationNotifications(
         'channel',
         incomingChannelMessage.conversation_key,
-        '#flightless'
+        '#lantern'
       );
     });
 
@@ -122,7 +122,7 @@ describe('useBrowserNotifications', () => {
     });
 
     expect(window.Notification).toHaveBeenCalledTimes(2);
-    expect(window.Notification).toHaveBeenNthCalledWith(2, 'New message in #flightless', {
+    expect(window.Notification).toHaveBeenNthCalledWith(2, 'New message in #lantern', {
       body: 'hello room',
       icon: './favicon-256x256.png',
       tag: 'meshcore-message-42',
@@ -137,7 +137,7 @@ describe('useBrowserNotifications', () => {
       await result.current.toggleConversationNotifications(
         'channel',
         incomingChannelMessage.conversation_key,
-        '#flightless'
+        '#lantern'
       );
     });
 
@@ -156,7 +156,7 @@ describe('useBrowserNotifications', () => {
     });
 
     expect(window.open).toHaveBeenCalledWith(
-      `${window.location.origin}${window.location.pathname}#channel/${incomingChannelMessage.conversation_key}/%23flightless`,
+      `${window.location.origin}${window.location.pathname}#channel/${incomingChannelMessage.conversation_key}/%23lantern`,
       '_self'
     );
     expect(focusSpy).toHaveBeenCalledTimes(1);
@@ -174,7 +174,7 @@ describe('useBrowserNotifications', () => {
       await result.current.toggleConversationNotifications(
         'channel',
         incomingChannelMessage.conversation_key,
-        '#flightless'
+        '#lantern'
       );
     });
 
@@ -191,7 +191,7 @@ describe('useBrowserNotifications', () => {
       await result.current.toggleConversationNotifications(
         'channel',
         incomingChannelMessage.conversation_key,
-        '#flightless'
+        '#lantern'
       );
     });
 
@@ -223,7 +223,7 @@ describe('useBrowserNotifications', () => {
       await result.current.toggleConversationNotifications(
         'channel',
         incomingChannelMessage.conversation_key,
-        '#flightless'
+        '#lantern'
       );
     });
 
@@ -231,12 +231,12 @@ describe('useBrowserNotifications', () => {
       await result.current.toggleConversationNotifications(
         'channel',
         incomingChannelMessage.conversation_key,
-        '#flightless'
+        '#lantern'
       );
     });
 
     expect(mocks.toast.success).toHaveBeenCalledWith('Notifications disabled', {
-      description: 'Desktop notifications are off for #flightless.',
+      description: 'Desktop notifications are off for #lantern.',
     });
   });
 });

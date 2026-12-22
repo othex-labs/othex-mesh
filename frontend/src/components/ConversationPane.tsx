@@ -5,7 +5,7 @@ import { MessageInput, type MessageInputHandle } from './MessageInput';
 import { MessageList } from './MessageList';
 import { RoomServerPanel } from './RoomServerPanel';
 import { TracePane } from './TracePane';
-import { composerSenderName } from '../othex/radioChoice'; // Othex
+import { composerSenderName, composerShortestName } from '../othex/radioChoice'; // Othex
 import { draftKey as othexDraftKey } from '../othex/chat/drafts'; // Othex: drafts
 import { usePickedRadio, useSendBlock } from '../othex/chat/sendCapability'; // Othex: why Send waits
 import { useChannelSlots } from '../othex/channelRadio'; // Othex: slots for the pick
@@ -195,7 +195,12 @@ export function ConversationPane({
   const othexSlotMap = useChannelSlots();
   // Othex: which radio auto would use here (several radios only)
   const othexPick = usePickedRadio(activeConversation, othexRadios, othexChosenRadio, othexSlotMap);
-  const othexSendBlock = useSendBlock(activeConversation, !!health?.radio_connected, othexPick);
+  const othexSendBlock = useSendBlock(
+    activeConversation,
+    !!health?.radio_connected,
+    othexPick,
+    !!health?.radio_initializing
+  );
   const activeContactIsRepeater = useMemo(() => {
     if (!activeConversation || activeConversation.type !== 'contact') return false;
     const contact = contacts.find((candidate) => candidate.public_key === activeConversation.id);
@@ -467,6 +472,7 @@ export function ConversationPane({
           }
           conversationType={activeConversation.type}
           senderName={composerSenderName(othexRadios, othexChosenRadio, config?.name)}
+          shortestSenderName={composerShortestName(othexRadios, othexChosenRadio, config?.name)}
           mentionNames={othexMentionNames}
           mentionDetails={othexMentionDetails}
           placeholder={`Message ${activeConversation.name}...`}

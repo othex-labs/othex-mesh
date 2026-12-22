@@ -377,11 +377,11 @@ describe('composer', () => {
   it('counts the mention in UTF-8 bytes against the channel limit', () => {
     const { ref } = setup();
     act(() => ref.current!.replyTo!('⚡️Rowan'));
-    // channel limit = 156 - "Me" - ": " = 152
-    expect(screen.getAllByText(new RegExp(`^${bytes('@[⚡️Rowan] ')}/152`)).length).toBeGreaterThan(
+    // channel limit = 160 - "Me" - ": " = 156; the space after it is not sent
+    expect(screen.getAllByText(new RegExp(`^${bytes('@[⚡️Rowan]')}/156`)).length).toBeGreaterThan(
       0
     );
-    expect(bytes('@[⚡️Rowan] ')).toBe(15);
+    expect(bytes('@[⚡️Rowan]')).toBe(14);
   });
 
   it('opens the list on "@", filters as you type and picks with Enter', () => {
@@ -398,9 +398,9 @@ describe('composer', () => {
     expect(input.selectionStart).toBe(input.value.length);
     expect(screen.queryByRole('listbox')).toBeNull();
     expect(onSend).not.toHaveBeenCalled();
-    expect(
-      screen.getAllByText(new RegExp(`^${bytes('@[Joe Smith] ')}/152`)).length
-    ).toBeGreaterThan(0);
+    expect(screen.getAllByText(new RegExp(`^${bytes('@[Joe Smith]')}/156`)).length).toBeGreaterThan(
+      0
+    );
   });
 
   it('moves with arrows, picks with Tab, mid-text', () => {

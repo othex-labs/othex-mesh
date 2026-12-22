@@ -137,6 +137,13 @@ def test_parse_command_marks_direct_asks():
     assert parse_command("ask what is meshcore").direct == ""
 
 
+@pytest.mark.parametrize("words", ["wiki Ada", "tide near Ada", "weather near Ada", "gold price"])
+def test_a_mesh_question_is_never_a_direct_ask(words):
+    assert parse_command(f"ask {words}").direct or parse_command(f"ask {words}").name != "ask"
+    cmd = parse_command(f"ask {words} on the mesh")
+    assert (cmd.name, cmd.direct) == ("ask", "")
+
+
 def test_quote_symbols():
     assert quote_ask("how is the market today").symbols == ("^GSPC", "^DJI", "^IXIC")
     assert quote_ask("usd to jpy").symbols == ("USDJPY=X",)
@@ -401,26 +408,26 @@ def test_not_dates_or_jokes(question):
 @pytest.mark.parametrize(
     ("question", "answer"),
     [
-        ("who is your creator", "⚡️Zany is my creator."),
-        ("Who is your creator?", "⚡️Zany is my creator."),
-        ("who made you", "⚡️Zany is my creator."),
-        ("who created you?", "⚡️Zany is my creator."),
-        ("who built this bot", "⚡️Zany is my creator."),
-        ("whos your owner", "⚡️Zany is my creator."),
-        ("what's your creator", "⚡️Zany is my creator."),
-        ("are you an ai", "Yes, I'm an AI, created by ⚡️Zany for you."),
-        ("Are you AI?", "Yes, I'm an AI, created by ⚡️Zany for you."),
-        ("r u a bot", "Yes, I'm an AI, created by ⚡️Zany for you."),
-        ("is this a robot", "Yes, I'm an AI, created by ⚡️Zany for you."),
-        ("are you human", "No, I'm an AI, created by ⚡️Zany for you."),
-        ("are you a real person?", "No, I'm an AI, created by ⚡️Zany for you."),
+        ("who is your creator", "⚡️Rowan is my creator."),
+        ("Who is your creator?", "⚡️Rowan is my creator."),
+        ("who made you", "⚡️Rowan is my creator."),
+        ("who created you?", "⚡️Rowan is my creator."),
+        ("who built this bot", "⚡️Rowan is my creator."),
+        ("whos your owner", "⚡️Rowan is my creator."),
+        ("what's your creator", "⚡️Rowan is my creator."),
+        ("are you an ai", "Yes, I'm an AI, created by ⚡️Rowan for you."),
+        ("Are you AI?", "Yes, I'm an AI, created by ⚡️Rowan for you."),
+        ("r u a bot", "Yes, I'm an AI, created by ⚡️Rowan for you."),
+        ("is this a robot", "Yes, I'm an AI, created by ⚡️Rowan for you."),
+        ("are you human", "No, I'm an AI, created by ⚡️Rowan for you."),
+        ("are you a real person?", "No, I'm an AI, created by ⚡️Rowan for you."),
     ],
 )
 def test_about_answers(question, answer):
     from app.othex.bot.instant import about_answer
 
     assert direct_kind(question) == "about"
-    assert about_answer(question, "⚡️Zany") == answer
+    assert about_answer(question, "⚡️Rowan") == answer
 
 
 @pytest.mark.parametrize(
@@ -442,12 +449,12 @@ async def test_about_skips_the_llm_and_uses_the_operator_name():
     s = on_settings(
         commands={"ask": True},
         limits={**NO_GAPS, "llm_user_daily": 0, "llm_global_daily": 0},
-        llm={"operator_name": "⚡️Zany"},
+        llm={"operator_name": "⚡️Rowan"},
     )
     eng, _, sent = make_engine(s)
     eng.llm = NoLlm()
     out = await eng.process(chan("ask who is your creator"))
-    assert out.decision == policy.REPLIED and sent[-1][1] == "@[Ada] bot: ⚡️Zany is my creator."
+    assert out.decision == policy.REPLIED and sent[-1][1] == "@[Ada] bot: ⚡️Rowan is my creator."
     out = await eng.process(chan("ask are you an AI?"))
-    assert sent[-1][1] == "@[Ada] bot: Yes, I'm an AI, created by ⚡️Zany for you."
+    assert sent[-1][1] == "@[Ada] bot: Yes, I'm an AI, created by ⚡️Rowan for you."
     assert NoLlm.calls == 0

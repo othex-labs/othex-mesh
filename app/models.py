@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
 
 from app.path_utils import normalize_contact_route, normalize_route_override
 
@@ -525,6 +525,8 @@ class RawPacketDetail(BaseModel):
 
 class SendMessageRequest(BaseModel):
     text: str = Field(min_length=1)
+    # Othex: Python-code bots may send more than fits; the radio cuts it, as before
+    _may_be_cut: bool = PrivateAttr(default=False)
 
 
 class SendDirectMessageRequest(SendMessageRequest):
@@ -1051,7 +1053,8 @@ class AppSettings(BaseModel):
         default=False,
         description=(
             "When enabled, outgoing channel messages that receive no echo within 2 seconds "
-            "are automatically byte-perfect resent once (within the 30-second dedup window)"
+            "are automatically byte-perfect resent, up to three times until one is heard "
+            "(within the 30-second dedup window)"
         ),
     )
 

@@ -60,6 +60,14 @@ Always created. Updates every 60 seconds.
 |--------|------|-------------|
 | `binary_sensor.<radio_name>_connected` | Connectivity | Radio online/offline |
 | `sensor.<radio_name>_noise_floor` | Signal strength | Radio noise floor (dBm) |
+| `sensor.<radio_name>_battery` | Voltage | Battery voltage (V) |
+| `sensor.<radio_name>_uptime` | Duration | Time since the radio started (s) |
+| `sensor.<radio_name>_last_rssi` | Signal strength | Signal strength of the last packet heard (dBm) |
+| `sensor.<radio_name>_last_snr` | -- | Signal-to-noise ratio of the last packet heard (dB) |
+| `sensor.<radio_name>_tx_airtime` | Duration | Total time spent sending (s) |
+| `sensor.<radio_name>_rx_airtime` | Duration | Total time spent receiving (s) |
+| `sensor.<radio_name>_packets_received` | -- | Packets received |
+| `sensor.<radio_name>_packets_sent` | -- | Packets sent |
 
 ### Repeater Devices
 

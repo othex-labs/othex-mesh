@@ -164,7 +164,7 @@ def _load_cookie() -> str | None:
 
 
 def _save_cookie(value: str | None) -> None:
-    """Write the cookie atomically, mode 600, in a mode-700 folder."""
+    """Write the cookie atomically, mode 600. A folder made for it gets mode 700."""
     path = state_path()
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     tmp = path.with_name(path.name + ".tmp")

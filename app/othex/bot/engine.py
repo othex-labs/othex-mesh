@@ -41,12 +41,14 @@ import contextvars
 import inspect
 import logging
 import time
+import weakref
 from collections import deque
-from collections.abc import Awaitable, Callable
-from contextlib import asynccontextmanager
+from collections.abc import Awaitable, Callable, Coroutine, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from typing import Any
 
+from app.othex import onair
 from app.othex.bot import policy, registry, store
 from app.othex.bot.builtin import fit
 from app.othex.bot.commands import (
@@ -65,12 +67,19 @@ from app.othex.bot.commands import (
 from app.othex.bot.config import BotSettings, key_file_path, llm_base_url
 from app.othex.bot.instant import about_answer, local_answer
 from app.othex.bot.keywords import keyword_ask
-from app.othex.bot.llm import LlmClient, LlmResult, clean_answer, system_prompt
+from app.othex.bot.llm import (
+    SWITCHED_OFF,
+    LlmClient,
+    LlmResult,
+    clean_answer,
+    system_prompt,
+)
 from app.othex.bot.lookup import TOOLS, Lookups, clean_text, is_clock_question, is_follow_up
 from app.othex.bot.meshinfo import MeshInfo
 from app.othex.bot.policy import Context
 from app.othex.bot.split import MAX_PAYLOAD_BYTES, blen, cap_answer, prefix_bytes
 from app.othex.bot.weather import WeatherClient
+from app.services.flood_scope import FORCE_UNSCOPED_FRAME
 
 logger = logging.getLogger(__name__)
 
@@ -100,6 +109,10 @@ SECONDARY_RX: contextvars.ContextVar[int | None] = contextvars.ContextVar(
     "othex_bot_secondary_rx", default=None
 )
 
+# The user's own command, sent from another of their radios: how long the bot
+# waits, so that radio is done sending before the bot's radio answers.
+OWN_SEND_WAIT = 3.0
+
 
 class SendBlocked(Exception):
     """Authorization failed right before a transmission."""
@@ -108,6 +121,14 @@ class SendBlocked(Exception):
         super().__init__(reason)
         self.decision = decision
         self.reason = reason
+
+
+class NotSent(Exception):
+    """The send failed before the radio got any command to transmit."""
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(detail)
+        self.detail = detail
 
 
 class GatedRadio:
@@ -119,11 +140,28 @@ class GatedRadio:
     radio lock is held, right before anything is transmitted, so a send that
     waited for the lock, a DM retry or an echo resend stops as soon as the bot
     is switched off, the sender is banned, the command is turned off, and so on.
+
+    A refusal is final for this send. The engine asks for it (:meth:`recheck`) with every
+    saved setting too, so a copy still waiting does not go out when the bot is off only for
+    a moment.
+
+    ``tried`` says whether the radio got a command to transmit: from then on nobody can
+    tell whether something went out, also when the send fails.
     """
 
     def __init__(self, inner: Any, check: Callable[[], tuple[str, str] | None]) -> None:
         object.__setattr__(self, "_inner", inner)
-        object.__setattr__(self, "_check", check)
+        object.__setattr__(self, "_ask", check)
+        object.__setattr__(self, "_refused", None)
+        object.__setattr__(self, "tried", False)
+
+    def _transmits(self) -> None:
+        object.__setattr__(self, "tried", True)
+
+    def recheck(self) -> tuple[str, str] | None:
+        if self._refused is None:
+            object.__setattr__(self, "_refused", self._ask())
+        return self._refused
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._inner, name)
@@ -134,10 +172,10 @@ class GatedRadio:
     @asynccontextmanager
     async def radio_operation(self, name: str, *args: Any, **kwargs: Any):
         async with self._inner.radio_operation(name, *args, **kwargs) as mc:
-            blocked = self._check()
+            blocked = self.recheck()
             if blocked:
                 raise SendBlocked(*blocked)
-            yield _GatedMeshCore(mc, self._check)
+            yield _GatedMeshCore(mc, self.recheck, self._transmits)
 
 
 class _GatedMeshCore:
@@ -145,40 +183,71 @@ class _GatedMeshCore:
 
     The core app awaits contact loading, timestamp allocation, channel setup and
     database writes between taking the radio and sending, so every command
-    that puts something on the air (``send*``) checks the gate once more right
+    that sends or changes something on the radio checks the gate once more right
     before it runs. A refusal raises :class:`SendBlocked` before anything is
     transmitted; the core app's own error path then drops the stored outgoing row
     and releases the timestamp, so the archive stays consistent.
     """
 
-    def __init__(self, inner: Any, check: Callable[[], tuple[str, str] | None]) -> None:
+    def __init__(
+        self,
+        inner: Any,
+        check: Callable[[], tuple[str, str] | None],
+        transmits: Callable[[], None] = lambda: None,
+    ) -> None:
         object.__setattr__(self, "_inner", inner)
         object.__setattr__(self, "_check", check)
+        object.__setattr__(self, "_transmits", transmits)
 
     def __getattr__(self, name: str) -> Any:
         if name == "commands":
-            return _GatedCommands(self._inner.commands, self._check)
+            return _GatedCommands(self._inner.commands, self._check, self._inner, self._transmits)
         return getattr(self._inner, name)
 
     def __setattr__(self, name: str, value: Any) -> None:
         setattr(self._inner, name, value)
 
 
+# Commands that change something on the radio, or send
+_WRITES = ("send", "set_", "add_", "change_", "update_", "reset_", "remove_")
+
+
+def _only_talks_to_the_radio(name: str, args: tuple[Any, ...]) -> bool:
+    """A ``send*`` command after which nothing went on air: it asks the radio about itself,
+    or is the raw command that sets its region. Any other one may have transmitted."""
+    if name == "send":
+        return bool(args) and args[0] == FORCE_UNSCOPED_FRAME
+    return name in ("send_appstart", "send_device_query") or not name.startswith("send")
+
+
 class _GatedCommands:
-    def __init__(self, inner: Any, check: Callable[[], tuple[str, str] | None]) -> None:
+    def __init__(
+        self,
+        inner: Any,
+        check: Callable[[], tuple[str, str] | None],
+        mc: Any = None,
+        transmits: Callable[[], None] = lambda: None,
+    ) -> None:
+        object.__setattr__(self, "_mc", mc)
+        object.__setattr__(self, "_transmits", transmits)
         object.__setattr__(self, "_inner", inner)
         object.__setattr__(self, "_check", check)
 
     def __getattr__(self, name: str) -> Any:
         attr = getattr(self._inner, name)
-        if not name.startswith("send") or not callable(attr):
+        if not name.startswith(_WRITES) or not callable(attr):
             return attr
-        check = self._check
+        check, mc, transmits = self._check, self._mc, self._transmits
 
         async def gated(*args: Any, **kwargs: Any) -> Any:
-            blocked = check()
+            # The core app puts the radio's own region and path size back after a send.
+            # That has to work also when the bot was blocked meanwhile.
+            quiet = _only_talks_to_the_radio(name, args)
+            blocked = None if quiet and onair.is_putting_back(mc) else check()
             if blocked:
                 raise SendBlocked(*blocked)
+            if not quiet:
+                transmits()
             result: Any = attr(*args, **kwargs)
             return await result
 
@@ -204,17 +273,38 @@ def _protected_block(ctx: Context) -> str | None:
         return None
     try:
         from app.othex import chanradio, readonly
+        from app.services.radio_runtime import radio_runtime
 
         if not readonly.protect_enabled():
             return None
         slots = chanradio._main_slot_map()
+        if not slots and radio_runtime.manager.channel_slots_read is not True:
+            return None  # slots not read yet; the send guard still refuses
     except Exception:  # noqa: BLE001
         return None
-    if not slots:
-        return None  # slots not read yet; the send guard still refuses
     if ctx.channel_key.upper() in slots:
         return None
     return "channel is not on the radio (protected radio: use Put on radio)"
+
+
+async def _channels_unread(ctx: Context) -> str | None:
+    """On a protected radio whose channels were never read, read them now, so that
+    :func:`_protected_block` knows. Why they cannot be read, or None."""
+    from app.othex import chanradio, readonly
+    from app.services.radio_runtime import radio_runtime
+
+    def known() -> bool:
+        return bool(chanradio._main_slot_map()) or radio_runtime.manager.channel_slots_read
+
+    if ctx.is_dm or not ctx.channel_key or not readonly.protect_enabled() or known():
+        return None
+    try:
+        async with radio_runtime.radio_operation("bot_read_channels") as mc:
+            if not known():
+                await readonly.read_channel_slots(mc, radio_runtime.manager)
+    except Exception as exc:  # noqa: BLE001
+        logger.info("Othex bot could not read the radio's channels: %s", type(exc).__name__)
+    return None if known() else "the channels on the protected radio could not be read"
 
 
 def _radio_name() -> str | None:
@@ -227,6 +317,28 @@ def _radio_name() -> str | None:
         return name or None
     except Exception:  # noqa: BLE001
         return None
+
+
+def _radio_trouble() -> str | None:
+    """Why the radio cannot send right now, or None when it can."""
+    from fastapi import HTTPException
+
+    from app.services.radio_runtime import radio_runtime
+
+    try:
+        radio_runtime.require_connected()
+    except HTTPException as exc:
+        return str(exc.detail)
+    return None
+
+
+# Commands that may ask a site or the AI service. They are only worked on while the radio
+# can send, so that nobody outside is asked (and paid) for an answer that cannot go out.
+ASKS_OUTSIDE = frozenset({"ask", "weather"})
+RADIO_WAIT_SECONDS = 30  # how long such a command waits for a radio that is (re)starting
+
+
+RADIO_NAME_BLOCK = 'radio name has ": " or brackets: channel replies are off until it is renamed'
 
 
 def name_round_trips(name: str | None) -> bool:
@@ -298,17 +410,24 @@ class _Reservation:
     """What process() took under the decide lock, so it can be given back."""
 
     at: float
-    prev: tuple[float | None, float | None, float | None]
     llm_day: str | None = None  # set while an LLM call is reserved but not settled
     llm_pending: asyncio.Future | None = None  # reservation write still running
     queued: bool = False  # holds a cooldown-queue place
     attempted: bool = False  # a part reached the radio's send command
-    # The LLM failed but a lookup result is the answer: the call stays
-    # counted only if that answer is actually sent (see _answer).
-    fallback: bool = False
+    outside: bool = False  # a site or the AI service may have been asked for it
+    # There is an answer (the LLM's, or a lookup result in its place): the call
+    # stays counted only if that answer is actually sent (see _send_parts).
+    answered: bool = False
+    # The question and the answer, remembered for a follow-up once it went out.
+    asked: tuple[str, str] | None = None
     # A game's change, saved right before the first part goes out (see
     # registry.Staged); the games lock is held until _settle.
     staged: registry.Staged | None = None
+
+
+def _refused_send(task: asyncio.Task) -> bool:
+    """Whether a finished send was refused before the radio sent anything."""
+    return not task.cancelled() and isinstance(task.exception(), (SendBlocked, NotSent))
 
 
 class BotEngine:
@@ -325,8 +444,14 @@ class BotEngine:
         self.read_only: Callable[[], bool] = _read_only
         self.bots_disabled: Callable[[], str | None] = _bots_disabled_source
         self.radio_name: Callable[[], str | None] = _radio_name
+        self.radio_trouble: Callable[[], str | None] = _radio_trouble
         self.radio_hardware: Callable[[], str] = _radio_hardware
         self.protected_block: Callable[[Context], str | None] = _protected_block
+        self.channels_unread: Callable[[Context], Awaitable[str | None]] = _channels_unread
+        self.own_radios: Callable[[], Awaitable[list[dict]]] = _own_radios
+        self.still_own: Callable[[int, str | None], bool] = _still_own
+        self.heard_paths: Callable[[int], Awaitable[list[dict]]] = _heard_paths
+        self._own_taken: dict[tuple[str, str, int | None], None] = {}
         self.mesh = MeshInfo()
         self.persist_log = True
         self._followups: dict[str, tuple[float, str, str]] = {}
@@ -341,6 +466,10 @@ class BotEngine:
         self._next_id = 1
         self._tasks: set[asyncio.Task] = set()
         self._retry_tasks: set[asyncio.Task] = set()
+        self._sending: weakref.WeakSet[GatedRadio] = weakref.WeakSet()  # may still send copies
+        self._waiting: dict[int, Context] = {}  # admitted, their reply not out yet
+        # The settings when a message came in and every save since, until it is in ``_waiting``
+        self._saved_since: dict[object, list[BotSettings]] = {}
         self._send_tasks: set[asyncio.Task] = set()
         self._bg_tasks: set[asyncio.Future] = set()
         self._send_lock = asyncio.Lock()
@@ -388,6 +517,15 @@ class BotEngine:
             new = _keep_old_labels(current, new)
             await store.save_settings(new)
             self.settings = new
+            # Off now is off for good for what still waits, also when it is on again right after
+            for saved in self._saved_since.values():
+                if not saved:  # it came in before the settings were loaded
+                    saved.append(current)
+                saved.append(new)
+            for ctx in list(self._waiting.values()):
+                ctx.refused = self.gate_now(ctx)
+            for sending in list(self._sending):
+                sending.recheck()
         if not new.enabled:
             self.cancel_outstanding()
         return new
@@ -399,7 +537,8 @@ class BotEngine:
         send runs shielded, so the archive stays consistent); a part still
         waiting for the radio is stopped by the gate in :class:`GatedRadio`.
         The core app's channel echo watchdog cannot be cancelled from here; its
-        resend goes through :class:`GatedRadio` too, so it is refused.
+        resend goes through :class:`GatedRadio` too, which refuses it from now on, also
+        when the bot is on again by then.
         """
         count = 0
         for task in [*self._tasks, *self._retry_tasks]:
@@ -508,40 +647,76 @@ class BotEngine:
     def on_message(self, data: dict) -> None:
         """Called (synchronously) for every realtime message; never raises."""
         try:
-            if data.get("outgoing"):
-                return
-            is_dm = data.get("type") == "PRIV"
-            text = _strip_sender(data)
-            labels = reply_labels(self.settings)
-            names = self._names()
-            # Before the saved settings are loaded only the reserved marks are
-            # final: a saved custom label may turn "@[Acme Helper] ask: x" into
-            # an ask, so the handler loads them and judges it again.
-            reply = (
-                looks_like_bot_reply(text, labels, names)
-                if self.settings is not None
-                else is_marked_reply(text, labels)
-            )
-            if reply:
-                # Another bot's reply (or ours, heard back): never a command,
-                # and never a first contact to welcome.
-                return
-            command = parse_command(text, is_dm=is_dm, labels=labels, names=names)
-            if (
-                command is None
-                and self.settings is not None
-                and not (is_dm and self._first_contact_maybe())
-            ):
+            if data.get("outgoing") or not self._worth_a_look(data):
                 return
             # Before the saved settings are loaded (right after a restart) a
             # custom label is not known yet: the handler loads them and parses
             # again with the real labels.
-            secondary = SECONDARY_RX.get()
-            task = asyncio.create_task(self._handle_safe(data, secondary))
-            self._tasks.add(task)
-            task.add_done_callback(self._tasks.discard)
+            self._spawn(self._handle_safe(data, SECONDARY_RX.get()))
         except Exception:  # noqa: BLE001
             logger.exception("Othex bot hook failed")
+
+    def _settings_from_now(self) -> list[BotSettings]:
+        return [self.settings] if self.settings is not None else []
+
+    @contextmanager
+    def arriving(self) -> Iterator[list[BotSettings]]:
+        """Around a send of the user's own: what was off when it began, or is switched off
+        until the bot is told (:meth:`on_own_send`), counts for its answer too."""
+        saved = self._settings_from_now()
+        key = object()
+        self._saved_since[key] = saved
+        try:
+            yield saved
+        finally:
+            del self._saved_since[key]
+
+    def on_own_send(
+        self, data: dict, radio_id: int, saved: list[BotSettings] | None = None
+    ) -> None:
+        """The user sent a channel message from another of their own radios.
+
+        The app knows it as its own (outgoing) message, so the copy the bot's
+        radio hears is no new message and never reaches ``on_message``. Called
+        (synchronously) after the send, with what :meth:`arriving` gave for it;
+        never raises."""
+        try:
+            if data.get("type") == "CHAN" and self._worth_a_look(data):
+                self._spawn(self._handle_own(data, radio_id), saved)
+        except Exception:  # noqa: BLE001
+            logger.exception("Othex bot hook failed")
+
+    def _spawn(
+        self, work: Coroutine[Any, Any, None], saved: list[BotSettings] | None = None
+    ) -> None:
+        task = asyncio.create_task(work)
+        self._tasks.add(task)
+        self._saved_since[task] = self._settings_from_now() if saved is None else list(saved)
+        task.add_done_callback(self._tasks.discard)
+        task.add_done_callback(lambda t: self._saved_since.pop(t, None))
+
+    def _worth_a_look(self, data: dict) -> bool:
+        """Could this be a command (or a first contact)? Judged without waiting."""
+        is_dm = data.get("type") == "PRIV"
+        text = _strip_sender(data)
+        labels = reply_labels(self.settings)
+        names = self._names()
+        # Before the saved settings are loaded only the reserved marks are
+        # final: a saved custom label may turn "@[Acme Helper] ask: x" into
+        # an ask, so the handler loads them and judges it again.
+        reply = (
+            looks_like_bot_reply(text, labels, names)
+            if self.settings is not None
+            else is_marked_reply(text, labels)
+        )
+        if reply:
+            # Another bot's reply (or ours, heard back): never a command,
+            # and never a first contact to welcome.
+            return False
+        command = parse_command(text, is_dm=is_dm, labels=labels, names=names)
+        return (
+            command is not None or self.settings is None or (is_dm and self._first_contact_maybe())
+        )
 
     async def _handle_safe(self, data: dict, secondary: int | None = None) -> None:
         try:
@@ -555,7 +730,57 @@ class BotEngine:
             return None
         if secondary is not None and ctx.is_dm:
             ctx.secondary_radio = secondary
+        elif not ctx.room_post:
+            ctx.own_radio = await self._own_radio(ctx)
+        if ctx.own_radio is not None and not self._take_own(ctx):
+            return None
         return await self.process(ctx)
+
+    async def _handle_own(self, data: dict, radio_id: int) -> None:
+        try:
+            # The radio is still sending: answer once it is done, and once the
+            # bot's own radio had a chance to hear it (for "path" and "test").
+            await self.sleep(OWN_SEND_WAIT)
+            ctx = await context_from_message(data)
+            if ctx is None:
+                return
+            ctx.own_radio = radio_id
+            message_id = data.get("id")
+            ctx.paths = await self.heard_paths(message_id) if isinstance(message_id, int) else []
+            if self._take_own(ctx):
+                await self.process(ctx)
+        except Exception:  # noqa: BLE001
+            logger.exception("Othex bot failed to handle a message")
+
+    async def _own_radio(self, ctx: Context) -> int | None:
+        """Which of the user's own other radios sent this, if any.
+
+        A direct message proves its sender by key. A channel message carries only
+        a name, so a match there gives no rights: it only lifts the rule that the
+        bot ignores its own radio's name."""
+        if not ctx.is_dm and not _same_name(ctx.sender_name, self.radio_name()):
+            return None
+        for radio in await self.own_radios():
+            if ctx.is_dm:
+                if ctx.sender_key and ctx.sender_key.lower() == radio["pubkey"]:
+                    return radio["id"]
+            elif _same_name(ctx.sender_name, radio["name"]):
+                return radio["id"]
+        return None
+
+    def _take_own(self, ctx: Context) -> bool:
+        """False for a second copy of one message (sent here and heard back)."""
+        if ctx.is_dm or ctx.sender_timestamp is None:
+            return True
+        # as it went on air: two radios may send the same words in the same second
+        on_air = f"{ctx.sender_name}: {ctx.text}".strip()
+        key = (ctx.channel_key or "", on_air, ctx.sender_timestamp)
+        if key in self._own_taken:
+            return False
+        self._own_taken[key] = None
+        while len(self._own_taken) > 200:
+            del self._own_taken[next(iter(self._own_taken))]
+        return True
 
     def _first_contact_on(self) -> bool:
         s = self.settings
@@ -607,7 +832,7 @@ class BotEngine:
         if not ctx.is_dm and not name_round_trips(self.radio_name()):
             return out(
                 policy.DISABLED,
-                'radio name has ": " or brackets: channel replies are off until it is renamed',
+                RADIO_NAME_BLOCK,
                 "radio-name",
             )
         if not admin_cmd:
@@ -768,7 +993,7 @@ class BotEngine:
             self.rate.queued_users.discard(ctx.user_id)
             res.queued = False
         if not res.attempted and not test:
-            self.rate.release(ctx, res.at, res.prev)
+            self.rate.release(ctx, res.at)
         pending, res.llm_pending = res.llm_pending, None
         if pending is not None:
             day, res.llm_day = res.llm_day, None
@@ -778,7 +1003,7 @@ class BotEngine:
                 pending.add_done_callback(lambda f: self._refund_after(f, day, ctx, test))
             elif not pending.cancelled() and pending.exception() is None:
                 res.llm_day = day
-        if res.llm_day is not None:  # reserved but the LLM was never called
+        if res.llm_day is not None:  # reserved, but no answer of the LLM went out
             try:
                 await self._reserve_llm(res.llm_day, ctx, test=test, n=-1)
             except Exception:  # noqa: BLE001
@@ -799,6 +1024,15 @@ class BotEngine:
         if not task.cancelled() and task.exception() is not None:
             logger.warning("Othex bot could not give back an LLM reservation")
 
+    async def _count_tokens(self, s: BotSettings, day: str, t_in: int, t_out: int) -> float:
+        """Add billed tokens to the day's totals. Returns what they cost."""
+        cost = (t_in * s.llm.price_in_per_m + t_out * s.llm.price_out_per_m) / 1_000_000
+        if t_in or t_out:
+            await self._to_the_end(
+                store.add_daily(day, tokens_in=t_in, tokens_out=t_out, cost=cost)
+            )
+        return cost
+
     async def _ask(
         self,
         s: BotSettings,
@@ -811,9 +1045,9 @@ class BotEngine:
     ) -> tuple[str, dict]:
         """Call the LLM. The call was already reserved (counted) for ``day``.
 
-        Once the LLM has answered (or failed softly), this owns the reservation:
-        it adds the tokens or gives the call back. If the call raises or is
-        cancelled, ``res`` still holds it and the caller gives it back.
+        A call without an answer is given back here. With an answer ``res`` holds
+        it until that answer goes out; the caller gives it back when it does not,
+        and when this raises or is cancelled. Billed tokens always count.
         """
         # One absolute deadline for the whole ask: the pre-search, the key
         # file, every model request and every tool round.
@@ -824,7 +1058,10 @@ class BotEngine:
         # won?"); a question that stands on its own is asked with no history.
         history = [] if test or clock or not is_follow_up(question) else self._followup_for(ctx)
         kwargs: dict[str, Any] = {"history": history} if history else {}
-        look = self.lookups.session(mesh=self.mesh, here=self.radio_location(), now=self.wall())
+        refused = self._refused(ctx, test=test)
+        look = self.lookups.session(
+            mesh=self.mesh, here=self.radio_location(), now=self.wall(), stop=refused
+        )
         # Sites named in this question or the sender's previous one are never
         # fetched, whether or not this question is a follow-up.
         look.refuse_named(question, *(q for q, _ in ([] if test else self._followup_for(ctx))))
@@ -838,32 +1075,42 @@ class BotEngine:
         if context:
             kwargs["context"] = context
         remaining = deadline - loop.time()
-        result: LlmResult = await self.llm.ask(
-            question,
-            **kwargs,
-            system=system_prompt(
-                s.llm.answer_max_chars,
-                policy.local_now(s, self.wall()),
-                commands=self._public_commands(s),
-                label=s.label,
-                radio=self.radio_hardware(),
-                operator=s.llm.operator_name,
-            ),
-            base_url=llm_base_url(),
-            model=s.llm.model,
-            key_file=key_file_path(),
-            max_tokens=s.llm.max_tokens,
-            timeout=max(0.1, min(float(s.llm.timeout_seconds), remaining)),
-            disable_thinking=s.llm.disable_thinking,
-            tools=None if clock else TOOLS,
-            run_tool=None if clock else look.call,
-            deadline=deadline,
-        )
-        if res is not None:
-            res.llm_day = None
-        cost = (
-            result.tokens_in * s.llm.price_in_per_m + result.tokens_out * s.llm.price_out_per_m
-        ) / 1_000_000
+        billed: list[tuple[int, int]] = []
+        if refused():
+            result = LlmResult(ok=False, error=SWITCHED_OFF)
+        else:
+            try:
+                result = await self.llm.ask(
+                    question,
+                    **kwargs,
+                    system=system_prompt(
+                        s.llm.answer_max_chars,
+                        policy.local_now(s, self.wall()),
+                        commands=self._public_commands(s),
+                        label=s.label,
+                        radio=self.radio_hardware(),
+                        operator=s.llm.operator_name,
+                    ),
+                    base_url=llm_base_url(),
+                    model=s.llm.model,
+                    key_file=key_file_path(),
+                    max_tokens=s.llm.max_tokens,
+                    timeout=max(0.1, min(float(s.llm.timeout_seconds), remaining)),
+                    disable_thinking=s.llm.disable_thinking,
+                    tools=None if clock else TOOLS,
+                    run_tool=None if clock else look.call,
+                    deadline=deadline,
+                    stop=refused,
+                    on_tokens=lambda t_in, t_out: billed.append((t_in, t_out)),
+                )
+            except asyncio.CancelledError:
+                # Cancelled between two requests of one question: the answered ones are
+                # billed all the same.
+                await self._count_tokens(
+                    s, day, sum(t[0] for t in billed), sum(t[1] for t in billed)
+                )
+                raise
+        cost = await self._count_tokens(s, day, result.tokens_in, result.tokens_out)
         meta = {
             "ok": result.ok,
             "error": result.error,
@@ -871,30 +1118,24 @@ class BotEngine:
             "tokens_out": result.tokens_out,
             "cost": round(cost, 6),
         }
-        if result.ok or result.tokens_in or result.tokens_out:
-            await store.add_daily(
-                day,
-                tokens_in=result.tokens_in,
-                tokens_out=result.tokens_out,
-                cost=cost,
-            )
         meta["lookup"] = list(look.used)
         if getattr(result, "tools_rejected", False):
             meta["tools"] = "rejected"
-        best = "" if result.ok else look.best()
+        best = "" if result.ok or refused() else look.best()
         # The ask quota counts answers: a failed call (billed tokens or not,
         # an unfinished thinking block included) is given back unless a lookup
         # answer goes out in its place. Billed tokens are in the daily totals.
-        unused = not result.ok
-        if unused and best and res is not None and not test:
-            # The model used nothing, but a lookup answer goes out instead:
-            # the ask stays counted once that answer is sent, and is given
-            # back by _settle if it is not (see _answer).
-            res.llm_day, res.fallback = day, True
-        elif unused:
-            # Nothing was used (no key, timeout, HTTP error, bad answer) and
-            # nothing else is sent in its place: give it back.
-            await self._reserve_llm(day, ctx, test=test, n=-1)
+        if res is not None and not test and (result.ok or best):
+            # The ask stays counted once the answer is sent, and is given back
+            # by _settle if it is not (switched off meanwhile, cancelled).
+            res.llm_day, res.answered = day, True
+        else:
+            if res is not None:
+                res.llm_day = None
+            if not result.ok:
+                # No key, timeout, HTTP error, bad answer, and nothing else is
+                # sent in its place: give it back.
+                await self._to_the_end(self._reserve_llm(day, ctx, test=test, n=-1))
         if not result.ok:
             logger.info("Othex bot ask failed softly: %s", result.error)
             if not best:
@@ -903,8 +1144,8 @@ class BotEngine:
             # top snippet) is still an answer.
             meta["fallback"] = "lookup"
             answer = self._cap_answer(s, ctx, clean_answer(clean_text(best, 600)))
-            if not test:
-                self._remember(ctx, question, answer)
+            if res is not None:
+                res.asked = (question, answer)
             return answer, meta
         text = clean_answer(result.text)
         if text != " ".join(result.text.split()):
@@ -914,12 +1155,25 @@ class BotEngine:
             meta["trimmed"] = True
         if history:
             meta["follow_up"] = True
-        if not test:
-            self._remember(ctx, question, answer)
+        if res is not None:
+            res.asked = (question, answer)
         return answer, meta
 
+    def _refused(self, ctx: Context, *, test: bool) -> Callable[[], bool]:
+        """Was this reply switched off meanwhile? Then nobody outside is asked (again)."""
+        return lambda: not test and self.gate_now(ctx) is not None
+
+    async def look_up_weather(self, s: BotSettings, ctx: Context, place: str, *, test: bool) -> str:
+        return await self.weather.lookup(place, s.weather_units, stop=self._refused(ctx, test=test))
+
     async def _direct(
-        self, s: BotSettings, ctx: Context, cmd: Command, *, test: bool
+        self,
+        s: BotSettings,
+        ctx: Context,
+        cmd: Command,
+        *,
+        test: bool,
+        res: _Reservation | None = None,
     ) -> tuple[str, dict]:
         """An ask answered without the LLM (``cmd.direct``): worked out here
         (math, units, a time, a countdown, dice) or one live lookup (a spot
@@ -932,7 +1186,12 @@ class BotEngine:
         elif cmd.direct == "instant":
             text = local_answer(cmd.arg, policy.local_now(s, self.wall())) or ""
         else:
-            look = self.lookups.session(mesh=self.mesh, here=self.radio_location(), now=self.wall())
+            look = self.lookups.session(
+                mesh=self.mesh,
+                here=self.radio_location(),
+                now=self.wall(),
+                stop=self._refused(ctx, test=test),
+            )
             look.tz = policy.local_now(s, self.wall()).tzinfo
             kw = keyword_ask(cmd.arg)
             if kw is not None and kw[0] not in ("prices", "quote"):
@@ -949,8 +1208,8 @@ class BotEngine:
             meta["error"] = "no direct answer"
             return self._busy(s, ctx), meta
         answer = self._cap_answer(s, ctx, clean_answer(clean_text(text, 600)))
-        if not test:
-            self._remember(ctx, cmd.arg, answer)
+        if res is not None:
+            res.asked = (cmd.arg, answer)
         return answer, meta
 
     def _room(self, ctx: Context) -> int:
@@ -1071,7 +1330,7 @@ class BotEngine:
             return None
         if looks_like_bot_reply(ctx.text, reply_labels(self.settings), self._names()):
             return None  # another bot's reply is not someone to welcome
-        if ctx.secondary_radio is not None:
+        if ctx.secondary_radio is not None or ctx.own_radio is not None:
             return None
         s = await self.get_settings()
         if not (s.enabled and s.onboarding.first_contact):
@@ -1149,7 +1408,11 @@ class BotEngine:
             outcome = Outcome(policy.IGNORED, why, cmd.name)
             self._log(ctx, outcome)
             return outcome
-        if not ctx.is_dm and _same_name(ctx.sender_name, self.radio_name()):
+        if (
+            not ctx.is_dm
+            and ctx.own_radio is None
+            and _same_name(ctx.sender_name, self.radio_name())
+        ):
             outcome = Outcome(policy.IGNORED, "sent under the bot's own radio name", cmd.name)
             self._log(ctx, outcome)
             return outcome
@@ -1157,11 +1420,16 @@ class BotEngine:
         res: _Reservation | None = None
         day = self.day(s)
         try:
+            self._waiting[id(ctx)] = ctx
+            for saved in self._saved_since.pop(asyncio.current_task(), ()):
+                ctx.refused = self.gate_now(ctx, saved)
             # One lock around decide + reserve: concurrent messages cannot all
             # pass the rate check or the LLM caps before the first one takes
             # its slot.
             async with self._decide_lock:
                 outcome = await self.decide(s, ctx, cmd, dry_run=False)
+                if ctx.refused and outcome.decision in (policy.REPLIED, policy.QUEUED):
+                    outcome = Outcome(*ctx.refused, cmd.name, rule="changed")
                 if first_contact and outcome.decision not in (policy.REPLIED, policy.QUEUED):
                     # A plain DM that may not be welcomed: not a command, so
                     # nothing is logged or counted.
@@ -1177,7 +1445,7 @@ class BotEngine:
                     return outcome
                 at = self.clock() + outcome.wait
                 # From here on, the finally below gives back whatever is held.
-                res = _Reservation(at=at, prev=self.rate.snapshot(ctx))
+                res = _Reservation(at=at)
                 self.rate.commit(s, ctx, at)
                 if outcome.decision == policy.QUEUED:
                     self.rate.queued_users.add(ctx.user_id)
@@ -1193,7 +1461,9 @@ class BotEngine:
             if res is not None:
                 outcome.decision, outcome.reason = (
                     policy.DISABLED,
-                    "bot switched off before sending",
+                    "bot switched off while sending"
+                    if res.attempted
+                    else "bot switched off before sending",
                 )
                 self._log(ctx, outcome)
                 await asyncio.shield(self._count(day, outcome))
@@ -1205,8 +1475,9 @@ class BotEngine:
                 await self._count(day, outcome)
             raise
         finally:
+            self._waiting.pop(id(ctx), None)
             if res is not None:
-                await self._settle(ctx, res, test=False)
+                await self._to_the_end(self._settle(ctx, res, test=False))
 
     async def _answer(
         self,
@@ -1233,6 +1504,15 @@ class BotEngine:
             self._log(ctx, outcome)
             return outcome
 
+        if cmd.name in ASKS_OUTSIDE:
+            trouble = await self._wait_for_radio(ctx)
+            blocked = self.gate_now(ctx)
+            if blocked or trouble:
+                outcome.decision, outcome.reason = blocked or (policy.ERROR, trouble or "")
+                self._log(ctx, outcome)
+                return outcome
+            res.outside = True
+
         reply, meta, note = await self._build(
             s,
             ctx,
@@ -1253,10 +1533,6 @@ class BotEngine:
             return outcome
 
         sent, blocked = await self._send_parts(ctx, parts, res)
-        if res.fallback and sent:
-            # A lookup answer stood in for the failed model and went out: the
-            # ask stays counted (otherwise _settle gives it back).
-            res.llm_day, res.fallback = None, False
         if blocked:
             outcome.decision, outcome.reason = blocked
         elif sent < len(parts):
@@ -1270,15 +1546,34 @@ class BotEngine:
         self._log(ctx, outcome)
         return outcome
 
-    def gate_now(self, ctx: Context) -> tuple[str, str] | None:
-        """Full authorization with the CURRENT settings, right before a transmission.
+    async def _wait_for_radio(self, ctx: Context) -> str | None:
+        """Give a radio that is (re)starting a moment. Why it still cannot send, or None."""
+        for _ in range(RADIO_WAIT_SECONDS):
+            if self.radio_trouble() is None or self.gate_now(ctx):
+                break
+            await self.sleep(1)
+        trouble = self.radio_trouble()
+        if trouble or self.gate_now(ctx):
+            return trouble
+        return await self.channels_unread(ctx)
+
+    def gate_now(self, ctx: Context, s: BotSettings | None = None) -> tuple[str, str] | None:
+        """Full authorization with the CURRENT settings (or ``s``), right before a transmission.
 
         Same rules as :meth:`decide` (switches, read-only, command on,
         conversation on, ban list, allow-lists, quiet hours) but takes no rate
         slot. Runs before each part, once the radio lock is held, and before
         each core DM retry or echo resend of a bot reply.
         """
-        s = self.settings
+        if ctx.refused is not None:
+            return ctx.refused
+        s = s or self.settings
+        if (
+            ctx.is_dm
+            and ctx.own_radio is not None
+            and not self.still_own(ctx.own_radio, ctx.sender_key)
+        ):
+            ctx.own_radio = None  # removed, or another radio by now: a stranger's rules apply
         if self.bots_disabled():
             return (policy.DISABLED, "bots turned off before sending")
         if s is None or not s.enabled:
@@ -1287,6 +1582,8 @@ class BotEngine:
             return (policy.DISABLED, "greeting new people turned off before sending")
         if self.read_only():
             return (policy.READ_ONLY, "radio is read-only (listen only)")
+        if not ctx.is_dm and not name_round_trips(self.radio_name()):
+            return (policy.DISABLED, RADIO_NAME_BLOCK)
         cmd = self.command_for(ctx, s)
         if cmd is None or not registry.is_on(s.commands, cmd.name):
             name = cmd.name if cmd else "?"
@@ -1373,7 +1670,6 @@ class BotEngine:
         # later fast one. The wait happens outside the send lock, so a reply
         # held back by its own channel's gap never delays another channel.
         await self._acquire_send_slot(ctx)
-        fallback_day: str | None = None
         try:
             # Reply gaps count from when the first part actually went out
             # (after any wait for the radio), never from before that wait.
@@ -1392,34 +1688,46 @@ class BotEngine:
                 if staged is not None:
                     # A game's bet and winnings are saved only now that every
                     # gate passed (the games lock still held: no double spend).
-                    blocked = await staged.save()
+                    saving = asyncio.ensure_future(staged.save())
+                    stopped = await self._until_done(saving)
+                    staged.saved = saving.exception() is None and saving.result() is None
+                    if stopped is not None:  # nothing is sent any more
+                        if staged.saved:
+                            await self._to_the_end(staged.undo())
+                        raise stopped
+                    blocked = saving.result()
                     if blocked:
                         return sent, blocked
-                    staged.saved = True
-                # Shielded: switching the bot off cancels this reply, but never
-                # cuts a radio command in half. A send still waiting for the
-                # radio lock is refused by GatedRadio instead.
-                if res is not None:
-                    res.attempted = True
-                    if res.fallback and sent == 0:
-                        # From here the lookup answer may go out, so it stays
-                        # counted even if the reply is cancelled mid-send;
-                        # a refusal before anything was sent undoes this.
-                        fallback_day, res.llm_day, res.fallback = res.llm_day, None, False
+                # Switching the bot off cancels this reply, but never cuts a radio
+                # command in half. A send still waiting for the radio lock is
+                # refused by GatedRadio instead. Either way the reply first learns
+                # what became of the part, so that what it took (a rate slot, an
+                # AI question, coins) is kept or given back by that.
                 task = asyncio.ensure_future(self.send(ctx, part))
                 self._send_tasks.add(task)
                 task.add_done_callback(self._send_done)
+                stopped = await self._until_done(task)
+                if res is not None and sent == 0 and not _refused_send(task):
+                    res.attempted = True  # it went out, or may have
+                    if res.answered:
+                        res.llm_day = None  # so the ask stays counted
                 try:
-                    await asyncio.shield(task)
-                except SendBlocked as exc:
-                    # Refused before the radio sent anything.
-                    if res is not None and sent == 0:
-                        res.attempted = False
-                        if fallback_day is not None:
-                            res.llm_day, res.fallback = fallback_day, True
-                        if staged is not None and staged.saved:
-                            await staged.undo()  # the radio refused it: as if never played
-                    return sent, (exc.decision, exc.reason)
+                    task.result()
+                except (SendBlocked, NotSent) as exc:
+                    # It ended before the radio sent anything: as if never played.
+                    if staged is not None and staged.saved:
+                        await self._to_the_end(staged.undo())
+                    if isinstance(exc, SendBlocked):
+                        return sent, (exc.decision, exc.reason)
+                    if res is not None and res.outside:
+                        # The radio was lost while the answer was made, or refused the
+                        # region. The sites and the AI service were asked, so the limits on
+                        # asking them still count it.
+                        res.attempted = True
+                        if res.answered:
+                            res.llm_day = None
+                    logger.warning("Othex bot reply not sent: %s", exc.detail)
+                    return sent, None
                 except Exception as exc:  # noqa: BLE001
                     detail = getattr(exc, "detail", None) or type(exc).__name__
                     logger.warning("Othex bot send failed: %s", detail)
@@ -1427,13 +1735,42 @@ class BotEngine:
                     if sent == 0:  # the radio may have sent it anyway
                         self._note_reply_tx(ctx, self.clock())
                     return sent, None
-                self._last_tx = self.clock()
-                if sent == 0:
-                    self._note_reply_tx(ctx, self.clock())
-                sent += 1
+                else:
+                    self._last_tx = self.clock()
+                    if sent == 0:
+                        self._note_reply_tx(ctx, self.clock())
+                        if res is not None and res.asked is not None:
+                            self._remember(ctx, *res.asked)
+                    sent += 1
+                finally:
+                    if stopped is not None:
+                        raise stopped
         finally:
             self._send_lock.release()
         return sent, None
+
+    @staticmethod
+    async def _until_done(task: asyncio.Task) -> asyncio.CancelledError | None:
+        """Wait for ``task`` to end, however it ends. A cancellation of the waiting reply
+        does not cut the wait short; it is returned, to be raised afterwards."""
+        stopped = None
+        while not task.done():
+            try:
+                await asyncio.wait({task})
+            except asyncio.CancelledError as exc:
+                stopped = exc
+        return stopped
+
+    async def _to_the_end(self, work: Awaitable[Any]) -> Any:
+        """Do ``work`` as a whole, however often the reply is cancelled meanwhile: what it
+        gives back (coins, an AI question, a rate slot) is never given back halfway."""
+        task = asyncio.ensure_future(work)
+        stopped = await self._until_done(task)
+        if stopped is None:
+            return task.result()
+        if not task.cancelled() and task.exception() is not None:
+            logger.warning("Othex bot clean-up failed: %s", type(task.exception()).__name__)
+        raise stopped
 
     def _send_done(self, task: asyncio.Task) -> None:
         self._send_tasks.discard(task)
@@ -1441,6 +1778,17 @@ class BotEngine:
             task.exception()  # retrieved here; the awaiting reply logs it if still waiting
 
     # ---- core send --------------------------------------------------
+    def _part_blocked(self, ctx: Context, text: str) -> tuple[str, str] | None:
+        """The gate for one part: also refused when the radio got a longer name after the
+        reply was split, because the end of the text would be cut off."""
+        blocked = self.gate_now(ctx)
+        if blocked:
+            return blocked
+        pre = prefix_bytes(self.radio_name(), is_channel=not ctx.is_dm)
+        if blen(text) + pre > MAX_PAYLOAD_BYTES:
+            return (policy.DISABLED, "the reply no longer fits behind the radio's new name")
+        return None
+
     async def _core_send(self, ctx: Context, text: str) -> None:
         """Send one part through the core app's send services (not its HTTP routes).
 
@@ -1448,10 +1796,27 @@ class BotEngine:
         retry sleep as parameters, so the bot passes a :class:`GatedRadio`, a
         tracked scheduler and a sleep that re-checks authorization: the core app's
         own DM retries and channel echo resend obey the same gate.
+
+        :class:`NotSent` when it fails before the radio got anything to transmit (it is not
+        connected, still starting, the chat is gone).
         """
+        from app.services.radio_runtime import radio_runtime
+
+        radio = GatedRadio(radio_runtime, lambda: self._part_blocked(ctx, text))
+        try:
+            await self._send_with(radio, ctx, text)
+        except SendBlocked:
+            raise
+        except Exception as exc:
+            if radio.tried:
+                raise
+            raise NotSent(str(getattr(exc, "detail", None) or type(exc).__name__)) from exc
+
+    async def _send_with(self, radio: GatedRadio, ctx: Context, text: str) -> None:
         from fastapi import HTTPException
 
         from app.event_handlers import track_pending_ack
+        from app.othex.radios import manager as radios
         from app.repository import (
             AmbiguousPublicKeyPrefixError,
             ChannelRepository,
@@ -1463,11 +1828,10 @@ class BotEngine:
             send_channel_message_to_channel,
             send_direct_message_to_contact,
         )
-        from app.services.radio_runtime import radio_runtime
         from app.websocket import broadcast_error, broadcast_event
 
-        radio_runtime.require_connected()
-        radio = GatedRadio(radio_runtime, lambda: self.gate_now(ctx))
+        radio.require_connected()
+        self._sending.add(radio)
         if ctx.is_dm:
             try:
                 contact = await ContactRepository.get_by_key_or_prefix(ctx.sender_key or "")
@@ -1477,6 +1841,7 @@ class BotEngine:
                 raise HTTPException(status_code=404, detail="contact with a full key not found")
             await send_direct_message_to_contact(
                 contact=contact,
+                othex_contact=lambda: radios.contact_now(contact, radios.primary_id),
                 text=text,
                 radio_manager=radio,
                 broadcast_fn=broadcast_event,
@@ -1597,7 +1962,7 @@ class BotEngine:
         ask_on = s.commands.get("ask", False)
         llm_note = ""
         # Holds only the LLM reservation (a dry run takes no rate slot).
-        res = _Reservation(at=0.0, prev=(None, None, None))
+        res = _Reservation(at=0.0)
         try:
             async with self._decide_lock:
                 outcome = await self.decide(s, ctx, cmd, dry_run=True)
@@ -1624,7 +1989,7 @@ class BotEngine:
                 res=res,
             )
         finally:
-            await self._settle(ctx, res, test=True)
+            await self._to_the_end(self._settle(ctx, res, test=True))
         if note:
             outcome.note = note
         if llm_note:
@@ -1654,6 +2019,40 @@ def _outcome_dict(outcome: Outcome, *, would_transmit: bool) -> dict:
         "limit": outcome.limit,
         "note": outcome.note,
     }
+
+
+async def _own_radios() -> list[dict]:
+    """The profile's other radios (not the bot's own), online or not."""
+    from app.othex import radio_store
+
+    try:
+        rows = await radio_store.list_radios()
+    except Exception:  # noqa: BLE001
+        logger.debug("Othex bot could not read the list of radios")
+        return []
+    main = {(r["pubkey"] or "").lower() for r in rows if r["is_primary"]}
+    return [
+        {"id": r["id"], "pubkey": r["pubkey"].lower(), "name": r["name"]}
+        for r in rows
+        if not r["is_primary"] and r["pubkey"] and r["pubkey"].lower() not in main
+    ]
+
+
+def _still_own(radio_id: int, pubkey: str | None) -> bool:
+    from app.othex import radio_store
+
+    return radio_store.still_own(radio_id, pubkey)
+
+
+async def _heard_paths(message_id: int) -> list[dict]:
+    """How the bot's own radio heard a message that another of the user's radios sent."""
+    from app.othex import radio_store
+
+    try:
+        rows = (await radio_store.heard_for_messages([message_id]))[message_id]
+    except Exception:  # noqa: BLE001
+        return []
+    return [r for r in rows if r["is_primary"] and r["kind"] != "sent"]
 
 
 def _same_name(a: str | None, b: str | None) -> bool:

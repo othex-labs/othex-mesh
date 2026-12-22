@@ -7,6 +7,7 @@ import logging
 from typing import Any
 
 from app.fanout.base import FanoutModule
+from app.safe_log import describe, where  # Othex
 
 logger = logging.getLogger(__name__)
 _DISPATCH_TIMEOUT_SECONDS = 30.0
@@ -15,12 +16,10 @@ _DISPATCH_TIMEOUT_SECONDS = 30.0
 _MODULE_TYPES: dict[str, type] = {}
 
 
-def _format_error_detail(exc: Exception) -> str:
-    """Return a short operator-facing error string."""
-    message = str(exc).strip()
-    if message:
-        return f"{type(exc).__name__}: {message}"
-    return type(exc).__name__
+def _log_failure(what: str, exc: Exception) -> None:
+    """Othex: an error of an integration in the log, without the exception's own text: it
+    can quote an address or a header with a password in it."""
+    logger.error("%s: %s (%s, %s)", what, describe(exc), type(exc).__name__, where(exc))
 
 
 def _register_module_types() -> None:
@@ -171,8 +170,8 @@ class FanoutManager:
                 "Started fanout module %s (type=%s)", cfg.get("name", config_id), config_type
             )
         except Exception as exc:
-            logger.exception("Failed to start fanout module %s", config_id)
-            self._set_module_error(config_id, _format_error_detail(exc))
+            _log_failure(f"Failed to start fanout module {config_id}", exc)
+            self._set_module_error(config_id, describe(exc))
 
     async def reload_config(self, config_id: str) -> None:
         """Stop old module (if any) and start updated config."""
@@ -194,8 +193,8 @@ class FanoutManager:
             module, _ = entry
             try:
                 await module.stop()
-            except Exception:
-                logger.exception("Error stopping fanout module %s", config_id)
+            except Exception as exc:
+                _log_failure(f"Error stopping fanout module {config_id}", exc)
         self._clear_module_error(config_id)
 
     async def _dispatch_matching(
@@ -238,8 +237,8 @@ class FanoutManager:
             )
             await self._restart_module(config_id, module)
         except Exception as exc:
-            self._set_module_error(config_id, _format_error_detail(exc))
-            logger.exception("Fanout %s %s error", config_id, log_label)
+            self._set_module_error(config_id, describe(exc))
+            _log_failure(f"Fanout {config_id} {log_label} error", exc)
 
     async def _restart_module(self, config_id: str, module: FanoutModule) -> None:
         """Restart a timed-out module if it is still the active instance."""
@@ -251,8 +250,8 @@ class FanoutManager:
             try:
                 await module.stop()
                 await module.start()
-            except Exception:
-                logger.exception("Failed to restart timed-out fanout module %s", config_id)
+            except Exception as exc:
+                _log_failure(f"Failed to restart timed-out fanout module {config_id}", exc)
                 self._modules.pop(config_id, None)
                 self._set_module_error(
                     config_id,
@@ -309,8 +308,8 @@ class FanoutManager:
         for config_id, (module, _) in list(self._modules.items()):
             try:
                 await module.stop()
-            except Exception:
-                logger.exception("Error stopping fanout module %s", config_id)
+            except Exception as exc:
+                _log_failure(f"Error stopping fanout module {config_id}", exc)
         self._modules.clear()
         self._restart_locks.clear()
         self._module_errors.clear()

@@ -27,6 +27,10 @@ class AppSettingsRepository:
     already-held lock and must NEVER call ``db.tx()`` or ``db.readonly()``.
     """
 
+    # Othex: how often the automatic resend was switched off since the server started, so
+    # copies waiting at that moment stay stopped when it is switched on again
+    auto_resend_switch_offs = 0
+
     @staticmethod
     async def _get_in_conn(conn: aiosqlite.Connection) -> AppSettings:
         """Load settings using an already-acquired connection.
@@ -296,7 +300,10 @@ class AppSettingsRepository:
                 telemetry_interval_hours=telemetry_interval_hours,
                 telemetry_routed_hourly=telemetry_routed_hourly,
             )
-            return await AppSettingsRepository._get_in_conn(conn)
+            saved = await AppSettingsRepository._get_in_conn(conn)
+        if auto_resend_channel is False:
+            AppSettingsRepository.auto_resend_switch_offs += 1
+        return saved
 
     @staticmethod
     async def toggle_blocked_key(key: str) -> AppSettings:

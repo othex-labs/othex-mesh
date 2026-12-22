@@ -105,6 +105,8 @@ export interface BotStatus {
   revision?: string;
   protect_radio?: boolean;
   channels_off_radio?: string[];
+  /** The profile's other radios: they may message the bot even with DMs off. */
+  own_radios?: number;
   paused?: { active: boolean; until: number; reason: string };
   quiet?: { active: boolean; next_change_at: number | null; next_quiet: boolean | null };
   server_timezone?: string;

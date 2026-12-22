@@ -3,8 +3,10 @@
 
 export const READ_STATE_EVENT = 'othex_read_state';
 export const CHANNEL_SLOTS_EVENT = 'othex_channel_slots';
+/** A radio learned or lost a way to `public_key` (null: maybe to any contact). */
+export const ROUTES_EVENT = 'othex_routes';
 
-const KNOWN = new Set([READ_STATE_EVENT, CHANNEL_SLOTS_EVENT]);
+const KNOWN = new Set([READ_STATE_EVENT, CHANNEL_SLOTS_EVENT, ROUTES_EVENT]);
 
 export interface ReadStateEvent {
   type: 'channel' | 'contact' | 'all';

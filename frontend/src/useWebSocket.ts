@@ -1,7 +1,7 @@
 import { useEffect, useRef, useCallback } from 'react';
 import type { Channel, HealthStatus, Contact, Message, MessagePath, RawPacket } from './types';
 import { parseWsEvent } from './wsEvents';
-import { refreshRadios } from './othex/radioChoice'; // Othex
+import { refreshRadiosAfterChange } from './othex/radioChoice'; // Othex
 import { invalidateHeard } from './othex/HeardBy'; // Othex
 import {
   applyAnalyzerSwitchEvent,
@@ -215,7 +215,7 @@ export function useWebSocket(options: UseWebSocketOptions) {
             break;
           case 'unknown':
             if (msg.rawType === 'othex_radio') {
-              void refreshRadios(); // Othex: a radio came online or went away
+              void refreshRadiosAfterChange(); // Othex: a radio or the default radio changed
               break;
             }
             if (msg.rawType && isDeletedEvent(msg.rawType)) {

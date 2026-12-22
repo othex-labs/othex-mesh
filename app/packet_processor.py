@@ -489,7 +489,7 @@ async def _process_group_text(
             continue
 
         # Successfully decrypted!
-        logger.debug("Decrypted GroupText for channel %s: %s", channel.name, decrypted.message[:50])
+        logger.debug("Decrypted GroupText for channel %s", channel.name)
 
         # Create message (or add path to existing if duplicate)
         # This handles both new messages and echoes of our own outgoing messages
@@ -775,10 +775,9 @@ async def _process_direct_message(
                     )
 
             logger.debug(
-                "Decrypted DM %s contact %s: %s",
+                "Decrypted DM %s contact %s",
                 "to" if effective_outgoing else "from",
                 contact.name or contact.public_key[:12],
-                result.message[:50] if result.message else "",
             )
 
             # Create message (or add path to existing if duplicate)
@@ -867,6 +866,10 @@ async def _process_path_packet(
             result.returned_path_hash_mode,
             updated_at=timestamp,
         )
+
+        from app.othex.radios import routes_changed  # Othex: open chats on Auto ask again
+
+        routes_changed(contact.public_key)
 
         if result.extra_type == PayloadType.ACK and len(result.extra) >= 4:
             ack_code = result.extra[:4].hex()

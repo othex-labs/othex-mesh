@@ -47,7 +47,15 @@ from app.othex.bot.lookup import (
     quote_ask,
     rough_miles,
 )
-from app.othex.bot.weather import _US_ZIP, GEOCODE_URL, US_STATES, pick_place, split_state
+from app.othex.bot.weather import (
+    _US_ZIP,
+    GEOCODE_URL,
+    US_STATES,
+    ZIP_URL,
+    pick_place,
+    split_state,
+    zip_place,
+)
 
 REPLY_CHARS = 135
 DATA = Path(__file__).with_name("data")
@@ -65,14 +73,19 @@ def clear_cache() -> None:
 
 
 async def _fetch(
-    look: Any, url: str, params: dict | None = None, *, max_bytes: int = API_MAX_BYTES
+    look: Any,
+    url: str,
+    params: dict | None = None,
+    *,
+    max_bytes: int = API_MAX_BYTES,
+    fresh: bool = False,
 ) -> tuple[int, str]:
     """GET one API through the ask's lookups (fixed hosts, https only), with a
-    short in-memory cache of good (200) replies."""
+    short in-memory cache of good (200) replies (``fresh``: ask again anyway)."""
     key = (url, tuple(sorted((params or {}).items())))
     now = time.monotonic()
     hit = _CACHE.get(key)
-    if hit and hit[0] > now:
+    if hit and hit[0] > now and not fresh:
         return 200, hit[1]
     status, text = await look.lk.get_api(url, params=params, max_bytes=max_bytes)
     if status == 200:
@@ -238,6 +251,32 @@ def _here(look: Any) -> Place:
     return DEFAULT_PLACE
 
 
+async def _zip(look: Any, code: str) -> list[dict]:
+    """A US ZIP code Open-Meteo has no place for: zippopotam.us, and the time zone there."""
+    status, text = await _fetch(look, ZIP_URL + code)
+    if status == 404:
+        return []
+    if status != 200:
+        raise FetchError(f"HTTP {status}")
+    found = zip_place(_json(text))
+    if found is None:
+        return []
+    params = {
+        "latitude": f"{found['latitude']:.4f}",
+        "longitude": f"{found['longitude']:.4f}",
+        "timezone": "auto",
+    }
+    for again in (False, True):
+        try:
+            zone = await _get_json(look, FORECAST_URL, params, fresh=again)
+        except Exception:  # noqa: BLE001 - the place is good without it, but not for tides
+            continue
+        if isinstance(zone, dict) and _named_zone(zone.get("timezone")) is not None:
+            found["timezone"] = zone["timezone"]
+            break
+    return [found]
+
+
 async def _place(look: Any, text: str) -> Place | None:
     """The place a user named (Open-Meteo geocoding, Florida first), our own
     radio for none, or None when there is no such place."""
@@ -259,6 +298,8 @@ async def _place(look: Any, text: str) -> Place | None:
         and isinstance(r.get("latitude"), (int, float))
         and isinstance(r.get("longitude"), (int, float))
     ]
+    if not results and _US_ZIP.match(text):
+        results = await _zip(look, text[:5])
     if not results:
         return None
     pick = pick_place(results, state)
@@ -271,7 +312,9 @@ async def _place(look: Any, text: str) -> Place | None:
     else:
         country = clean_text(str(pick.get("country") or ""), 30)
         label = f"{name}, {country}" if country else name
-    tz = str(pick.get("timezone") or "") or None
+    tz = pick.get("timezone")
+    if _named_zone(tz) is None:
+        tz = None
     return Place(label, float(pick["latitude"]), float(pick["longitude"]), tz)
 
 
@@ -279,13 +322,19 @@ def _no_place(text: str) -> str:
     return f"Can't find a place called {clean_text(text, 40)}."
 
 
+def _named_zone(name: Any) -> ZoneInfo | None:
+    """The time zone of that name; None when there is no such zone."""
+    if not isinstance(name, str) or not name:
+        return None
+    try:
+        return ZoneInfo(name)
+    except (KeyError, ValueError, OSError):  # OSError: "America" is a folder of zones
+        return None
+
+
 def _tz(look: Any, place: Place | None = None) -> tzinfo:
-    if place is not None and place.tz:
-        try:
-            return ZoneInfo(place.tz)
-        except (KeyError, ValueError):
-            pass
-    return getattr(look, "tz", None) or ZoneInfo(DEFAULT_TZ)
+    zone = _named_zone(place.tz) if place is not None else None
+    return zone or getattr(look, "tz", None) or ZoneInfo(DEFAULT_TZ)
 
 
 # ---------------------------------------------------------------- tides
@@ -329,6 +378,9 @@ async def _tide(look: Any, arg: str) -> str:
     station, km = nearest_station(place.lat, place.lon)
     if km > TIDE_RANGE_MI * KM_PER_MI:
         return f"No NOAA tide station within {TIDE_RANGE_MI} mi of {place.label}."
+    if place.tz is None and not place.here:
+        # NOAA answers in the station's local time: which tides are still to come?
+        raise FetchError("no time zone for the place")
     now = datetime.fromtimestamp(look.now, _tz(look, place)).replace(tzinfo=None)
     data = await _get_json(
         look,

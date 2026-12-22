@@ -10,6 +10,7 @@ import logging
 import httpx
 
 from app.fanout.base import FanoutModule
+from app.safe_log import describe  # Othex
 
 logger = logging.getLogger(__name__)
 
@@ -65,14 +66,14 @@ class WebhookModule(FanoutModule):
         except httpx.HTTPStatusError as exc:
             self._set_last_error(f"HTTP {exc.response.status_code}")
             logger.warning(
-                "Webhook %s returned %s for %s",
+                "Webhook %s returned %s",
                 self.config_id,
                 exc.response.status_code,
-                url,
             )
-        except httpx.RequestError as exc:
-            self._set_last_error(str(exc))
-            logger.warning("Webhook %s request error: %s", self.config_id, exc)
+        except (httpx.RequestError, httpx.InvalidURL, UnicodeError) as exc:
+            # Othex: not the exception's text, it can quote a header or the URL
+            self._set_last_error(describe(exc))
+            logger.warning("Webhook %s request error: %s", self.config_id, describe(exc))
 
     @property
     def status(self) -> str:

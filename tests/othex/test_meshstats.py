@@ -322,6 +322,19 @@ async def test_repeater_activity_and_gone_quiet(st, test_db):
     assert GAUGE not in {r["public_key"] for r in body["repeaters"]}  # not a repeater
 
 
+async def test_a_favorite_repeaters_own_quiet_time_counts_in_the_list(st, test_db):
+    await four_adverts()
+    await nodemeta.save_meta(R1, True, None, 900)  # last heard 1000 s ago
+    await nodemeta.save_meta(R2, True, None, 900)
+    await nodemeta.save_meta(R2, False, None)  # no longer a favorite: automatic again
+    async with client() as c:
+        body = (await c.get("/api/othex/repeaters/activity")).json()
+    swell, kelp = body["repeaters"]
+    assert swell["public_key"] == R1 and swell["quiet_after_s"] == 900 and swell["quiet"] is True
+    assert kelp["public_key"] == R2 and kelp["quiet_after_s"] != 900 and kelp["quiet"] is False
+    assert body["quiet"] == 1
+
+
 # -------------------------------------------------------------------- watch
 
 

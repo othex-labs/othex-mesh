@@ -28,6 +28,8 @@ export interface RadioConfigUpdate {
   lon?: number;
   tx_power?: number;
   radio?: RadioSettings;
+  /** Othex: written only while the radio still has these parameters. */
+  radio_before?: RadioSettings;
   path_hash_mode?: number;
   advert_location_source?: 'off' | 'current';
   multi_acks_enabled?: boolean;

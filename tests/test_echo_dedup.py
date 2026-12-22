@@ -20,8 +20,8 @@ from app.repository import (
 
 # Shared test constants
 CHANNEL_KEY = "ABC123DEF456ABC123DEF456ABC12345"
-CONTACT_PUB = "a1b2c3d3ba9f5fa8705b9845fe11cc6f01d1d49caaf4d122ac7121663c5beec7"
-OUR_PUB = "FACE123334789E2B81519AFDBC39A3C9EB7EA3457AD367D3243597A484847E46"
+CONTACT_PUB = "a1b2c398b5c6496b8f6bce0ba97985b6c2984da323cdadc9be1f1da4f38ab51a"
+OUR_PUB = "FACE12D20C016F133926DFAB973439982BDB601A18A59ED24152EE0ABB338830"
 SENDER_TIMESTAMP = 1700000000
 
 
@@ -773,7 +773,7 @@ class TestDirectMessageDirectionDetection:
 
     # Contact whose first byte matches ours ("fa...")
     SAME_BYTE_CONTACT_PUB = (
-        "fa" + "b2c3d3ba9f5fa8705b9845fe11cc6f01d1d49caaf4d122ac7121663c5beec7"[2:]
+        "fa" + "b2c398b5c6496b8f6bce0ba97985b6c2984da323cdadc9be1f1da4f38ab51a"[2:]
     )
 
     @pytest.mark.asyncio
@@ -996,8 +996,8 @@ class TestDirectMessageDirectionDetection:
         """
         from app.packet_processor import _process_direct_message
 
-        our_pub = "AAAA09479CF6FD6733CF052769E7C229CB86CA7F81E82439F9E4EB832CA7F8DC"
-        contact_pub = "AAAA2A563964F9B66E25E81FE6931B0E72AF585AEF79F43C1364DB4F6F882F07"
+        our_pub = "AAAAEB13E97CFE16FC9149AB67082090D822E6CEB99EFAFC9C76F12A074014E6"
+        contact_pub = "AAAA3C8E757559E276940DD831C0219AE10C4A4B44B97EF492859478B823F56C"
         our_pub_bytes = bytes.fromhex(our_pub)
         first_byte = "aa"
 
@@ -1066,8 +1066,8 @@ class TestDirectMessageDirectionDetection:
         """Ambiguous direction with no matching outgoing message stores as incoming."""
         from app.packet_processor import _process_direct_message
 
-        our_pub = "AAAA09479CF6FD6733CF052769E7C229CB86CA7F81E82439F9E4EB832CA7F8DC"
-        contact_pub = "AAAA2A563964F9B66E25E81FE6931B0E72AF585AEF79F43C1364DB4F6F882F07"
+        our_pub = "AAAAEB13E97CFE16FC9149AB67082090D822E6CEB99EFAFC9C76F12A074014E6"
+        contact_pub = "AAAA3C8E757559E276940DD831C0219AE10C4A4B44B97EF492859478B823F56C"
         our_pub_bytes = bytes.fromhex(our_pub)
         first_byte = "aa"
 

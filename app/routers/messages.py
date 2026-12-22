@@ -115,8 +115,11 @@ async def send_direct_message(request: SendDirectMessageRequest) -> Message:
             detail="Cannot send to an unresolved prefix-only contact until a full key is known",
         )
 
+    from app.othex.radios import manager as othex_radios
+
     return await send_direct_message_to_contact(
         contact=db_contact,
+        othex_contact=lambda: othex_radios.contact_now(db_contact, othex_radios.primary_id),
         text=request.text,
         radio_manager=radio_manager,
         broadcast_fn=broadcast_event,
@@ -124,6 +127,7 @@ async def send_direct_message(request: SendDirectMessageRequest) -> Message:
         now_fn=time.time,
         message_repository=MessageRepository,
         contact_repository=ContactRepository,
+        othex_whole=not request._may_be_cut,
     )
 
 
@@ -173,6 +177,7 @@ async def send_channel_message(request: SendChannelMessageRequest) -> Message:
         temp_radio_slot=TEMP_RADIO_SLOT,
         flood_scope_override=flood_scope_override,
         message_repository=MessageRepository,
+        othex_whole=not request._may_be_cut,
     )
 
 
@@ -233,4 +238,6 @@ async def resend_channel_message(
         now_fn=time.time,
         temp_radio_slot=TEMP_RADIO_SLOT,
         message_repository=MessageRepository,
+        # Othex: only from the radio that sent it (an exact copy has its own check for that)
+        othex_sender=msg.sender_key if new_timestamp else None,
     )

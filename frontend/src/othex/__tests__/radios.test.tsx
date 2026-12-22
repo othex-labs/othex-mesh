@@ -1,5 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 
 import { api } from '../../api';
 import { HeardBy, heardByText, invalidateHeard, resetHeardCache, type HeardRow } from '../HeardBy';
@@ -8,14 +16,18 @@ import { getOthexRoute, resetOthexNavForTests } from '../navStore';
 import RadiosPage, { lastSeenText, shortKey } from '../pages/RadiosPage';
 import {
   composerSenderName,
+  composerShortestName,
   getChosenRadio,
   othexRadioSendTarget,
+  reloadRadioPick,
   resetRadioChoice,
   setChosenRadio,
   setRadiosState,
+  subscribeRadios,
   type OthexRadio,
   type OthexRadiosState,
 } from '../radioChoice';
+import { useRadioChangedElsewhere } from '../useRadios';
 
 const KEY_A = 'a1'.repeat(32);
 const KEY_B = 'b2'.repeat(32);
@@ -74,7 +86,7 @@ describe('radio choice and send routing', () => {
 
   it('leaves single-radio sends on the core route', async () => {
     setRadiosState(profileState([radio({})]));
-    expect(othexRadioSendTarget()).toBeNull();
+    await expect(othexRadioSendTarget()).resolves.toBeNull();
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ id: 1 }));
     vi.stubGlobal('fetch', fetchMock);
     await api.sendChannelMessage('00'.repeat(16), 'hello');
@@ -87,7 +99,10 @@ describe('radio choice and send routing', () => {
 
   it('routes through the Othex send route with the picked radio', async () => {
     setRadiosState(TWO());
-    expect(othexRadioSendTarget()).toEqual({ radioId: null });
+    await expect(othexRadioSendTarget()).resolves.toEqual({
+      radioId: null,
+      followDefault: true,
+    });
     const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ id: 2 }));
     vi.stubGlobal('fetch', fetchMock);
 
@@ -97,12 +112,102 @@ describe('radio choice and send routing', () => {
       destination: KEY_B,
       text: 'hi',
       radio_id: null,
+      follow_default: true,
     });
 
     setChosenRadio(2);
     await api.sendChannelMessage('11'.repeat(16), 'yo');
     expect(fetchMock.mock.calls[1][0]).toBe('./api/othex/radios/send/channel');
-    expect(JSON.parse(fetchMock.mock.calls[1][1].body).radio_id).toBe(2);
+    expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({
+      channel_key: '11'.repeat(16),
+      text: 'yo',
+      radio_id: 2,
+    });
+    setChosenRadio(null); // Auto picked here: not the default
+    await api.sendDirectMessage(KEY_B, 'hi');
+    expect(JSON.parse(fetchMock.mock.calls[2][1].body)).toEqual({
+      destination: KEY_B,
+      text: 'hi',
+      radio_id: null,
+    });
+  });
+
+  it('never names the default it knows: another device may have changed it since', async () => {
+    setRadiosState({ ...TWO(), default_radio_id: 1 });
+    expect(getChosenRadio()).toBe(1);
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ id: 2 }));
+    vi.stubGlobal('fetch', fetchMock);
+    await api.sendDirectMessage(KEY_B, 'hi');
+    await api.sendChannelMessage('11'.repeat(16), 'yo');
+    for (const [, init] of fetchMock.mock.calls) {
+      expect(JSON.parse(init.body)).toMatchObject({ radio_id: null, follow_default: true });
+    }
+  });
+
+  it('waits for the radio list right after opening, so the default is never skipped', async () => {
+    const fetchMock = vi.fn((url: string) =>
+      Promise.resolve(
+        jsonResponse(url === './api/othex/radios' ? { ...TWO(), default_radio_id: 2 } : { id: 3 })
+      )
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    await api.sendChannelMessage('11'.repeat(16), 'yo');
+    const [url, init] = fetchMock.mock.calls[1] as unknown as [string, { body: string }];
+    expect(url).toBe('./api/othex/radios/send/channel');
+    expect(JSON.parse(init.body)).toMatchObject({ radio_id: null, follow_default: true });
+    expect(getChosenRadio()).toBe(2);
+  });
+
+  it('sends nothing when the list cannot be loaded', async () => {
+    const fetchMock = vi.fn().mockRejectedValue(new TypeError('offline'));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(api.sendDirectMessage(KEY_B, 'hi')).rejects.toThrow(/nothing was sent/);
+    expect(fetchMock.mock.calls.map((c) => c[0])).toEqual(['./api/othex/radios']);
+  });
+
+  it('a list that never comes does not hold a send up for good', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchMock = vi.fn(
+        (_url: string, init?: RequestInit) =>
+          new Promise((_, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+          })
+      );
+      vi.stubGlobal('fetch', fetchMock);
+      const sent = expect(api.sendDirectMessage(KEY_B, 'hi')).rejects.toThrow(/nothing was sent/);
+      await vi.advanceTimersByTimeAsync(10_000);
+      await sent;
+      const again = expect(api.sendDirectMessage(KEY_B, 'hi')).rejects.toThrow(/nothing was sent/);
+      expect(fetchMock).toHaveBeenCalledTimes(2); // a new try, not the one that hung
+      await vi.advanceTimersByTimeAsync(10_000);
+      await again;
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('asks again soon while a radio is starting', async () => {
+    vi.useFakeTimers();
+    try {
+      const starting = TWO();
+      starting.radios[1] = { ...starting.radios[1], online: true, ready: false };
+      let answer = starting;
+      const fetchMock = vi.fn(() => Promise.resolve(jsonResponse(answer)));
+      vi.stubGlobal('fetch', fetchMock);
+      const stop = subscribeRadios(() => undefined);
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      answer = TWO();
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('resends a channel message through the radio that sent it', async () => {
@@ -121,8 +226,130 @@ describe('radio choice and send routing', () => {
     expect(composerSenderName(profileState([radio({})]), null, 'Rowan')).toBe('Rowan');
     expect(composerSenderName(TWO(), 1, 'Rowan')).toBe('Rowan');
     expect(composerSenderName(TWO(), 2, 'Rowan')).toBe('Rowan truck');
-    // automatic: the longest name, whichever radio ends up sending
-    expect(composerSenderName(TWO(), null, 'Rowan')).toBe('Rowan truck');
+    expect(composerShortestName(TWO(), 2, 'Rowan')).toBe('Rowan truck');
+  });
+
+  it('budgets on Auto for the radios that can send now, and blocks for no other', () => {
+    const second = (change: Partial<OthexRadio>) => {
+      const state = TWO();
+      state.radios[1] = { ...state.radios[1], ...change };
+      return state;
+    };
+    const names = (s: OthexRadiosState) => [
+      composerSenderName(s, null, 'Rowan'),
+      composerShortestName(s, null, 'Rowan'),
+    ];
+    expect(names(second({ online: true }))).toEqual(['Rowan truck', 'Rowan']);
+    expect(names(second({ online: false }))).toEqual(['Rowan', 'Rowan']);
+    expect(names(second({ online: true, name: 'Ro' }))).toEqual(['Rowan', 'Ro']);
+    expect(names(second({ online: false, name: 'Ro' }))).toEqual(['Rowan', 'Ro']);
+    // not known yet: it may have none
+    expect(names(second({ online: true, name: null }))).toEqual(['Rowan', '']);
+    // switched off: it never sends
+    expect(names(second({ enabled: false, online: false, name: 'R' }))).toEqual(['Rowan', 'Rowan']);
+  });
+
+  it('blocks for no longer name than the one the radio may have now', () => {
+    // renamed on another device: the list and the settings of this page differ for a moment
+    const one = profileState([radio({ name: 'Ro' })]);
+    expect(composerShortestName(one, null, 'Rowan of the hill')).toBe('Ro');
+    expect(composerShortestName(one, null, undefined)).toBe('Ro');
+    const old = profileState([radio({ name: 'Rowan of the hill' })]);
+    expect(composerShortestName(old, null, 'Ro')).toBe('Ro');
+    expect(composerShortestName(TWO(), 1, 'Ro')).toBe('Ro');
+    expect(composerShortestName(null, null, 'Rowan')).toBe('Rowan');
+  });
+
+  it('reads the settings again when the main radio got a new name elsewhere', () => {
+    vi.useFakeTimers();
+    try {
+      const readAgain = vi.fn();
+      const reads = (seconds: number) => {
+        readAgain.mockClear();
+        act(() => void vi.advanceTimersByTime(seconds * 1000));
+        return readAgain.mock.calls.length;
+      };
+      const listed = (name: string | null) =>
+        act(() => setRadiosState(profileState([radio({ name })])));
+      const { rerender, unmount } = renderHook(
+        ({ name }) =>
+          useRadioChangedElsewhere(
+            name === undefined ? null : { name, public_key: KEY_A.toUpperCase() },
+            readAgain
+          ),
+        { initialProps: { name: 'Rowan' as string | undefined } }
+      );
+      listed('Rowan');
+      listed(null);
+      expect(reads(60)).toBe(0);
+      listed('Ro');
+      listed('Ro');
+      expect(reads(1)).toBe(1);
+      rerender({ name: 'Ro' }); // read
+      expect(reads(60)).toBe(0);
+      // renamed on this page: the settings know it first
+      rerender({ name: 'Robin' });
+      listed('Robin');
+      expect(reads(60)).toBe(0);
+
+      // a read that fails, or was answered before the change, is tried again, not for ever
+      listed('Rob');
+      expect(reads(1)).toBe(1);
+      expect(reads(4)).toBe(1);
+      expect(reads(600)).toBe(1);
+      readAgain.mockClear();
+      for (let poll = 1; poll <= 2; poll++) {
+        listed('Rob'); // a new list, and they still differ: once more with each
+        expect(readAgain).toHaveBeenCalledTimes(poll);
+        act(() => void vi.advanceTimersByTime(60_000));
+      }
+      expect(readAgain).toHaveBeenCalledTimes(2);
+
+      // the list came in before the settings, which were read before the change
+      rerender({ name: undefined });
+      listed('Wren');
+      expect(reads(60)).toBe(0);
+      rerender({ name: 'Rob' });
+      expect(reads(1)).toBe(1);
+      unmount();
+      expect(reads(60)).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('reads the settings again when the main radio has another public key in the list', () => {
+    vi.useFakeTimers();
+    try {
+      const readAgain = vi.fn();
+      const listed = (pubkey: string | null) =>
+        act(() => setRadiosState(profileState([radio({ pubkey })])));
+      const { rerender } = renderHook(
+        ({ public_key }) => useRadioChangedElsewhere({ name: 'Rowan', public_key }, readAgain),
+        { initialProps: { public_key: KEY_A } }
+      );
+      listed(KEY_A);
+      listed(null);
+      act(() => void vi.advanceTimersByTime(60_000));
+      expect(readAgain).not.toHaveBeenCalled();
+      listed(KEY_B); // its key was replaced on another device
+      act(() => void vi.advanceTimersByTime(1000));
+      expect(readAgain).toHaveBeenCalledTimes(1);
+      rerender({ public_key: KEY_B });
+      act(() => void vi.advanceTimersByTime(60_000));
+      expect(readAgain).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('budgets for no name when the radio has none, and says so when it is not known', () => {
+    const named = (name: string | null) => {
+      const state = TWO();
+      return { ...state, radios: state.radios.map((r) => (r.id === 2 ? { ...r, name } : r)) };
+    };
+    expect(composerSenderName(named(''), 2, 'Rowan')).toBe('');
+    expect(composerSenderName(named(null), 2, 'Rowan')).toBeUndefined();
   });
 
   it('drops a pick when that radio is removed', () => {
@@ -130,6 +357,21 @@ describe('radio choice and send routing', () => {
     setChosenRadio(2);
     setRadiosState(profileState([radio({})]));
     expect(getChosenRadio()).toBeNull();
+    reloadRadioPick(); // nor after a refresh
+    expect(getChosenRadio()).toBeNull();
+    setRadiosState(TWO());
+    expect(getChosenRadio()).toBeNull();
+  });
+
+  it('keeps the pick another tab made when the radio of this tab is removed', () => {
+    const three = [...TWO().radios, radio({ id: 3, label: 'Attic radio', is_primary: false })];
+    setRadiosState(profileState(three));
+    setChosenRadio(2);
+    window.localStorage.setItem('othex-send-radio', '3'); // the other tab
+    setRadiosState(profileState(three.filter((r) => r.id !== 2)));
+    expect(getChosenRadio()).toBeNull(); // this tab follows the default
+    reloadRadioPick();
+    expect(getChosenRadio()).toBe(3);
   });
 });
 
@@ -234,10 +476,10 @@ describe('HeardBy', () => {
     );
     render(<HeardBy messageId={5} outgoing={false} type="CHAN" />);
     const heardBy = await screen.findByRole('button', { name: 'heard by Main radio +2' });
-    // A 24 px line item with a 44 px tap target (10 px ::after above and below).
+    // A 24 px line item; its ::after adds 10 px of tap target below, none above (the hops button).
     expect(heardBy.className).toContain('min-h-6');
     expect(heardBy.className).toContain('relative');
-    expect(heardBy.className).toContain('after:-inset-y-2.5');
+    expect(heardBy.className).toContain('after:-bottom-2.5 after:top-0');
     expect(heardBy.className).toContain("after:content-['']");
     fireEvent.click(heardBy);
     const sheet = await screen.findByTestId('heard-by-sheet');
@@ -329,7 +571,7 @@ describe('RadiosPage', () => {
     vi.stubGlobal('fetch', fetchMock);
 
     const { container } = render(<RadiosPage />);
-    expect(await screen.findByText('Truck radio')).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Rename Truck radio' })).toBeInTheDocument();
     expect(screen.getByLabelText('Profile name')).toHaveValue('Rowan');
     expect(screen.getAllByText('a1a1a1a1…a1a1')).toHaveLength(1);
     expect(screen.getAllByRole('button', { name: 'Copy public key' })).toHaveLength(2);
@@ -338,11 +580,11 @@ describe('RadiosPage', () => {
     expect(screen.getByText('Offline')).toBeInTheDocument();
     // the main radio has no Remove button
     expect(screen.getAllByRole('button', { name: 'Remove' })).toHaveLength(1);
-    // 1.2.0: "main" is its own badge (never cut with the name); its card opens Radio controls
+    // "main" is its own badge (never cut with the name); every card opens its Radio controls
     expect(screen.getAllByTestId('othex-radio-main-badge')).toHaveLength(1);
     expect(screen.getByTestId('othex-radio-main-badge')).toHaveTextContent('main');
-    fireEvent.click(screen.getByRole('button', { name: 'Radio controls' }));
-    expect(getOthexRoute()).toEqual({ page: 'radio' });
+    fireEvent.click(screen.getByRole('button', { name: 'Radio controls for Main radio' }));
+    expect(getOthexRoute()).toEqual({ page: 'radio', arg: '1' });
     resetOthexNavForTests();
     expect(container.innerHTML).not.toMatch(/font-(semibold|bold|extrabold|black)/);
 
@@ -387,7 +629,7 @@ describe('RadiosPage', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
     render(<RadiosPage />);
-    await screen.findByText('Truck radio');
+    await screen.findByRole('button', { name: 'Rename Truck radio' });
     fireEvent.change(screen.getByLabelText('Name in this list'), { target: { value: 'Copy' } });
     fireEvent.change(screen.getByLabelText('Address'), { target: { value: '192.0.2.10' } });
     fireEvent.change(screen.getByLabelText('Port'), { target: { value: '5000' } });

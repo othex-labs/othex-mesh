@@ -146,7 +146,8 @@ class TestRunPostConnectSetup:
         ):
             await run_post_connect_setup(radio_manager)
 
-        mock_register_handlers.assert_called_once_with(replacement_mc)
+        mock_register_handlers.assert_called_once()
+        assert mock_register_handlers.call_args.args[0] is replacement_mc
         mock_export_key.assert_awaited_once_with(replacement_mc)
         mock_sync_time.assert_awaited_once_with(replacement_mc)
         replacement_mc.start_auto_message_fetching.assert_awaited_once()

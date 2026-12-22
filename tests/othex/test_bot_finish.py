@@ -197,7 +197,7 @@ class TestKeyNames:
         class KeyMesh:
             nodes = [Heard(key, key, 2, 1000, 2, None, None)]
 
-            async def find(self, name, limit=5):
+            async def find_any(self, names, starts, limit=5, marks=""):
                 return self.nodes
 
             async def counts_since(self, since):
@@ -221,7 +221,7 @@ class TestKeyNames:
 
 
 class _NoOneMesh:
-    async def find(self, name, limit=5):
+    async def find_any(self, names, starts, limit=5, marks=""):
         return []
 
     def __getattr__(self, name):
@@ -539,13 +539,22 @@ class TestGeneralWho:
         key = "ab" * 32
 
         class OneMesh:
-            async def find(self, name, limit=5):
+            async def find_any(self, names, starts, limit=5, marks=""):
                 return [Heard("Buckaroo Banzai", key, 1, 1000, 0, None, None)]
 
         lk, api, _ = lookups()
         look = lk.session(mesh=OneMesh(), now=2000)
         await look.presearch("who is Buckaroo Banzai")
         assert look.used == ["mesh_info"] and look.local_only and api.requests == []
+
+
+ZIP_ORLANDO = {
+    "place name": "Orlando",
+    "longitude": "-81.3727",
+    "latitude": "28.5399",
+    "state": "Florida",
+    "state abbreviation": "FL",
+}
 
 
 class TestWeatherPlaces:
@@ -590,6 +599,37 @@ class TestWeatherPlaces:
         text = await wx.lookup(place)
         assert seen[0]["countryCode"] == "US" and seen[0]["name"] == "33602"
         assert text.startswith("Tampa, Florida")
+
+    @pytest.mark.parametrize(
+        ("status", "body", "starts"),
+        [
+            (200, {"places": [ZIP_ORLANDO]}, "Orlando, Florida: 70F"),
+            (404, {}, "weather: no place called 32801"),
+            (200, {"places": [ZIP_ORLANDO | {"latitude": "x"}]}, "weather: no place called"),
+            (200, ["odd"], "weather: no place called"),
+            (503, {}, "weather: not available right now"),
+        ],
+    )
+    async def test_a_zip_code_the_geocoder_lacks(self, status, body, starts, caplog):
+        from app.othex.bot.weather import WeatherClient
+
+        asked = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            asked.append(request.url)
+            if "geocoding" in request.url.host:
+                return httpx.Response(200, json={"generationtime_ms": 0.1})
+            if request.url.host == "api.zippopotam.us":
+                assert request.url.path == "/us/32801"
+                return httpx.Response(status, json=body)
+            return httpx.Response(200, json={"current": {"temperature_2m": 70.2}})
+
+        wx = WeatherClient(transport=httpx.MockTransport(handler))
+        with caplog.at_level("INFO"):
+            assert (await wx.lookup("32801")).startswith(starts)
+        assert "https://api.zippopotam.us " in caplog.text and "32801" not in caplog.text
+        if len(asked) == 3:
+            assert asked[2].params["latitude"] == "28.5399"
 
     async def test_a_florida_place_wins(self):
         seen = []

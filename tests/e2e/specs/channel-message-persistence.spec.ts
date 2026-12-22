@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { messageRow } from '../helpers/sidebar';
 import {
   createChannel,
   deleteChannel,
@@ -35,7 +36,7 @@ test.describe('Channel message persistence across delete/re-add', () => {
     await page.goto('/');
     await expect(page.getByRole('status', { name: 'Radio OK' })).toBeVisible();
     await page.getByText(channelName, { exact: true }).first().click();
-    await expect(page.getByText(testMessage)).toBeVisible({ timeout: 15_000 });
+    await expect(messageRow(page, testMessage)).toBeVisible({ timeout: 15_000 });
 
     // Delete channel via API (only removes channels row, messages remain)
     await deleteChannel(channelKey);
@@ -55,6 +56,6 @@ test.describe('Channel message persistence across delete/re-add', () => {
     await page.getByText(channelName, { exact: true }).first().click();
 
     // Verify original message is still visible as outgoing
-    await expect(page.getByText(testMessage)).toBeVisible({ timeout: 15_000 });
+    await expect(messageRow(page, testMessage)).toBeVisible({ timeout: 15_000 });
   });
 });

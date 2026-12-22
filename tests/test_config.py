@@ -4,6 +4,10 @@ These tests verify transport mutual exclusivity, BLE PIN requirement,
 and connection_type derivation.
 """
 
+import os
+import subprocess
+import sys
+
 import pytest
 from pydantic import ValidationError
 
@@ -118,6 +122,22 @@ class TestBasicAuthConfiguration:
                 basic_auth_username="",
                 basic_auth_password="secret",
             )
+
+    def test_a_login_name_with_a_colon_is_refused(self):
+        """Basic auth splits at the first colon, so nobody could sign in with it."""
+        with pytest.raises(ValidationError, match="cannot contain a colon"):
+            Settings(basic_auth_username="mesh:one", basic_auth_password="a:b")
+        assert Settings(basic_auth_username="mesh", basic_auth_password="a:b").basic_auth_enabled
+
+    @pytest.mark.parametrize("name", ["mesh:one", ""])
+    def test_a_start_that_fails_never_shows_the_password(self, name):
+        login = {"USERNAME": name, "PASSWORD": "sentinel-pass-1"}
+        env = {**os.environ, **{f"MESHCORE_BASIC_AUTH_{k}": v for k, v in login.items()}}
+        done = subprocess.run(
+            [sys.executable, "-c", "import app.config"], env=env, capture_output=True, text=True
+        )
+        assert done.returncode != 0 and "MESHCORE_BASIC_AUTH_USERNAME" in done.stderr
+        assert "sentinel" not in done.stdout + done.stderr
 
 
 class TestExperimentalAliases:

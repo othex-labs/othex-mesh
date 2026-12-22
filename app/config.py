@@ -10,7 +10,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
     # Othex: kept name: every install sets its settings as MESHCORE_* (CONTRIBUTING.md, "Names that stay").
-    model_config = SettingsConfigDict(env_prefix="MESHCORE_")
+    # Othex: a wrong setting stops the app with an error in the log: never with the passwords in it.
+    model_config = SettingsConfigDict(env_prefix="MESHCORE_", hide_input_in_errors=True)
 
     serial_port: str = ""  # Empty string triggers auto-detection
     serial_baudrate: int = 115200
@@ -63,6 +64,8 @@ class Settings(BaseSettings):
                 "MESHCORE_BASIC_AUTH_USERNAME and MESHCORE_BASIC_AUTH_PASSWORD "
                 "must be set together."
             )
+        if ":" in self.basic_auth_username:  # Othex: a browser could never sign in with it
+            raise ValueError("MESHCORE_BASIC_AUTH_USERNAME cannot contain a colon (:).")
         return self
 
     @property
@@ -162,7 +165,15 @@ class _RepeatSquelch(logging.Filter):
 
 
 def setup_logging() -> None:
-    """Configure logging for the application."""
+    """Configure logging for the application.
+
+    Othex: only the app's own loggers follow a DEBUG setting. At DEBUG libraries log what
+    passes through them whole: the headers of a browser that connects (its sign-in), web
+    requests with their tokens, the values of database writes.
+    """
+    level = logging.getLevelNamesMapping()[settings.log_level]
+    others = logging.getLevelName(max(logging.INFO, level))
+    own = settings.log_level if level < logging.INFO else "NOTSET"
     logging.config.dictConfig(
         {
             "version": 1,
@@ -190,22 +201,24 @@ def setup_logging() -> None:
                 },
             },
             "root": {
-                "level": settings.log_level,
+                "level": others,
                 "handlers": ["default"],
             },
             "loggers": {
+                "app": {"level": own},
+                "othex": {"level": own},
                 "uvicorn": {
-                    "level": settings.log_level,
+                    "level": others,
                     "handlers": ["default"],
                     "propagate": False,
                 },
                 "uvicorn.error": {
-                    "level": settings.log_level,
+                    "level": others,
                     "handlers": ["default"],
                     "propagate": False,
                 },
                 "uvicorn.access": {
-                    "level": settings.log_level,
+                    "level": others,
                     "handlers": ["uvicorn_access"],
                     "propagate": False,
                 },

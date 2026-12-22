@@ -45,7 +45,7 @@ body:
     attributes:
       label: Othex Mesh version
       description: It may already be in a newer release.
-      placeholder: "1.2.0"
+      placeholder: "1.2.1"
 
   - type: textarea
     id: more

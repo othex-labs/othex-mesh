@@ -28,6 +28,8 @@ from datetime import datetime
 
 import httpx
 
+from app.othex.bot.gatednet import gate
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_ANSWER_MAX_CHARS = 135
@@ -305,6 +307,8 @@ class LlmClient:
         run_tool: ToolRunner | None = None,
         budget: float | None = None,
         deadline: float | None = None,
+        stop: Callable[[], bool] | None = None,
+        on_tokens: Callable[[int, int], None] | None = None,
     ) -> LlmResult:
         """Ask one question. ``history`` is the sender's previous (question,
         answer), at most one turn, so "and tomorrow?" can follow up.
@@ -316,6 +320,10 @@ class LlmClient:
         request; ``budget`` (default ``timeout``) bounds the whole exchange.
         ``deadline`` (an absolute ``loop.time()``) overrides ``budget``: the
         key-file read, every request and every tool round end by then.
+        ``stop`` is asked before each request, and again before it is connected and
+        sent: true ends it there, unanswered.
+        ``on_tokens`` hears the tokens (in, out) of each request as soon as it is answered,
+        for a caller that is cancelled before the last one.
         """
         loop = asyncio.get_running_loop()
         if deadline is None:
@@ -359,18 +367,37 @@ class LlmClient:
         tokens_in = tokens_out = 0
         rejected = False
         tools_used: list[str] = []
+
+        def parsed(data: object) -> LlmResult:
+            nonlocal tokens_in, tokens_out
+            answer = _parse(data)
+            tokens_in += answer.tokens_in
+            tokens_out += answer.tokens_out
+            if on_tokens is not None:
+                on_tokens(answer.tokens_in, answer.tokens_out)
+            return answer
+
+        def still_wanted() -> None:
+            if stop is not None and stop():
+                raise _Stopped
+
+        async def post(client: httpx.AsyncClient) -> httpx.Response:
+            still_wanted()
+            return await client.post(url, json=body, headers=headers)
+
         try:
             # One deadline for the whole exchange, retries and tool rounds
             # included (the httpx timeout applies to each network step).
             async with asyncio.timeout_at(deadline):
                 async with httpx.AsyncClient(timeout=timeout, transport=self._transport) as client:
+                    gate(client, still_wanted)
                     for round_no in range(MAX_TOOL_ROUNDS + 1):
                         if "tools" in body and round_no == MAX_TOOL_ROUNDS:
                             body["tool_choice"] = "none"  # the last round must answer
-                        resp = await client.post(url, json=body, headers=headers)
+                        resp = await post(client)
                         if resp.status_code == 400 and "thinking" in body:
                             body.pop("thinking")
-                            resp = await client.post(url, json=body, headers=headers)
+                            resp = await post(client)
                         if resp.status_code in (400, 404, 422) and "tools" in body:
                             # This model or provider refuses tools: the pre-search
                             # results in the question are all it gets.
@@ -378,7 +405,7 @@ class LlmClient:
                             body.pop("tool_choice", None)
                             rejected = True
                             body["messages"] = messages = _without_tool_turns(messages)
-                            resp = await client.post(url, json=body, headers=headers)
+                            resp = await post(client)
                         if resp.status_code != 200:
                             result = LlmResult(
                                 ok=False,
@@ -387,9 +414,7 @@ class LlmClient:
                             )
                             break
                         data = resp.json()
-                        result = _parse(data)
-                        tokens_in += result.tokens_in
-                        tokens_out += result.tokens_out
+                        result = parsed(data)
                         calls = _tool_calls(data) if "tools" in body else []
                         if not calls or round_no == MAX_TOOL_ROUNDS:
                             if calls:
@@ -423,16 +448,16 @@ class LlmClient:
                         body.pop("tools")
                         body.pop("tool_choice", None)
                         body["messages"] = _answer_now(messages)
-                        resp = await client.post(url, json=body, headers=headers)
+                        resp = await post(client)
                         if resp.status_code == 200:
                             data = resp.json()
-                            forced = _parse(data)
-                            tokens_in += forced.tokens_in
-                            tokens_out += forced.tokens_out
+                            forced = parsed(data)
                             if forced.ok and not _tool_calls(data):
                                 result = forced
         except (httpx.TimeoutException, TimeoutError):
             result = LlmResult(ok=False, error="timeout")
+        except _Stopped:
+            result = LlmResult(ok=False, error=SWITCHED_OFF)
         except Exception as exc:  # noqa: BLE001 - fail soft
             result = LlmResult(ok=False, error=type(exc).__name__)
         result.tokens_in, result.tokens_out = tokens_in, tokens_out
@@ -563,6 +588,11 @@ _THINK_CLOSE = re.compile(r"</think(?:ing)?>", re.I)
 
 UNFINISHED_THINKING = "unfinished thinking"
 INCOMPLETE_ANSWER = "incomplete answer"
+SWITCHED_OFF = "switched off before the model was asked"
+
+
+class _Stopped(Exception):
+    """``stop`` said so before a request."""
 
 
 # Tool-call markup some models write into the content instead of tool_calls.

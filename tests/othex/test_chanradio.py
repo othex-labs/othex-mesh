@@ -906,3 +906,17 @@ async def test_second_radio_put_clear_and_dismissed_sync(second):
     assert len(slot_writes(fl.radio)) == 2
     assert fl.radio.transmitted == []
     assert readonly.open_slot_write_allowances() == 0
+
+
+@pytest.mark.parametrize("what", ["put-on-radio/plan", "put-on-radio", "clear-from-radio"])
+async def test_an_id_no_radio_can_have_is_refused(main, what):
+    body = {"slot": 4, "device": "ab" * 32, "name": "#test"}
+    async with client() as c:
+        for bad in (0, -1, 2**63, 10**30):
+            r = await c.post(
+                f"/api/othex/channels/{TEST_KEY}/{what}", json={**body, "radio_id": bad}
+            )
+            assert r.status_code == 422, (bad, r.text)
+        r = await c.get(f"/api/othex/channels/radio-slots?radio_id={2**63}")
+        assert r.status_code == 422
+    assert slot_writes(main.radio) == []

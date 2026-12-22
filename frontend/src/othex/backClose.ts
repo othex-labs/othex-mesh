@@ -78,6 +78,17 @@ export function pushBackLayer(close: () => void): () => void {
 }
 
 /**
+ * One page back. A sheet or dialog that closed a moment ago can still have its
+ * entry on top (see RELEASE_DELAY_MS); that one has the same address, so a plain
+ * back would stay on the page. It is stepped over.
+ */
+export function goBackOnePage(): void {
+  const token = stateToken();
+  const leftover = token !== undefined && !stack.some((layer) => layer.token === token);
+  window.history.go(leftover ? -2 : -1);
+}
+
+/**
  * A navigation out of the open sheet or dialog (a destination in it).
  *
  * The layer's history entry is taken over by the navigation's first push (it

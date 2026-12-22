@@ -5,7 +5,7 @@ Notes for anyone, person or coding assistant, changing Othex Mesh. The full cont
 - Repository: https://github.com/othex-labs/othex-mesh
 - Issues: https://github.com/othex-labs/othex-mesh/issues
 - Discussions: https://github.com/othex-labs/othex-mesh/discussions
-- CI: the All Quality and CodeQL workflows in [.github/workflows](.github/workflows) run on every push and pull request.
+- CI: the All Quality and CodeQL workflows in [.github/workflows](.github/workflows) check the code. All Quality runs on every push and pull request, CodeQL on pull requests to `main`, pushes to `main` and once a week.
 
 ## Layout
 
@@ -24,7 +24,7 @@ Notes for anyone, person or coding assistant, changing Othex Mesh. The full cont
 
 ```bash
 uv sync --dev
-uv run uvicorn app.main:app --reload      # server on :8000
+MESHCORE_RADIO_READ_ONLY=true uv run uvicorn app.main:app --reload   # server on :8000, listens only (still takes waiting messages off the radio)
 cd frontend && npm ci && npm run dev      # web app with hot reload
 ```
 
@@ -52,7 +52,7 @@ cd frontend && npm run lint && npm run format:check && npm run test:run && npm r
 
 - The radio stays safe: nothing changes a radio's contacts, channels or settings unless the user asked in the UI. Read-only and protected-radio modes keep holding.
 - No unprompted radio traffic. The bot only answers someone who asked.
-- Tests never reach the network or a real radio; use the fakes.
+- The pytest and Vitest suites never reach another computer or a real radio (some tests use sockets on `127.0.0.1`); use the fakes. Only the Playwright suite in `tests/e2e/` uses real radios, and it runs only when somebody starts it.
 - No secrets or real data in code, tests, docs or screenshots: fictional names, places and keys only.
 - Mark a small change to a core file with `# Othex:` or `// Othex:` and a short reason, so it is easy to find.
 - Some old names stay on purpose because installs, browsers and other tools already depend on them. Keep them; the list is in [CONTRIBUTING.md](CONTRIBUTING.md#names-that-stay).

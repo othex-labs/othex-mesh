@@ -638,6 +638,29 @@ class MessageRepository:
         return MessageRepository._row_to_message(row)
 
     @staticmethod
+    async def echo_resend_facts(message_id: int, *, analyzer: bool) -> dict[str, Any] | None:
+        """Othex: what the automatic resend depends on, all read at the same moment.
+        None when the message is gone. ``analyzer``: count what the lookups found too."""
+        seen = "(SELECT observers FROM othex_mesh_heard WHERE message_id = m.id)"
+        async with db.readonly() as conn:
+            async with conn.execute(
+                "SELECT m.acked, EXISTS (SELECT 1 FROM channels c WHERE c.key = m.conversation_key) "
+                "AS has_channel, (SELECT auto_resend_channel FROM app_settings WHERE id = 1) "
+                f"AS enabled, {seen if analyzer else 'NULL'} AS analyzer "
+                "FROM messages m WHERE m.id = ?",
+                (message_id,),
+            ) as cursor:
+                row = await cursor.fetchone()
+        if row is None:
+            return None
+        return {
+            "acked": row["acked"] or 0,
+            "has_channel": bool(row["has_channel"]),
+            "enabled": bool(row["enabled"]),
+            "analyzer": row["analyzer"] or 0,
+        }
+
+    @staticmethod
     async def delete_by_id(message_id: int) -> None:
         """Delete a message row by ID."""
         async with db.tx() as conn:

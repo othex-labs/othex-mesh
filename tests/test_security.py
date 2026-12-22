@@ -96,3 +96,28 @@ def test_websocket_handshake_is_allowed_with_valid_basic_auth_credentials():
     with TestClient(app) as client:
         with client.websocket_connect("/ws", headers=_auth_header("mesh", "secret")) as websocket:
             assert websocket.receive_json() == {"ok": True}
+
+
+@pytest.mark.parametrize("wrong", [None, "user", "password"])
+def test_a_login_with_other_letters_works(wrong):
+    """Neither a login that is right nor a wrong one may end in a server error."""
+    app = _build_app(username="Zoë", password="pä$$ 🔑")
+    header = _auth_header(
+        "Zoé" if wrong == "user" else "Zoë", "pa$$" if wrong == "password" else "pä$$ 🔑"
+    )
+    with TestClient(app) as client:
+        assert client.get("/protected", headers=header).status_code == (401 if wrong else 200)
+        if wrong:
+            with pytest.raises(WebSocketDenialResponse) as denied:
+                with client.websocket_connect("/ws", headers=header):
+                    pass
+            assert denied.value.status_code == 401
+        else:
+            with client.websocket_connect("/ws", headers=header) as ws:
+                assert ws.receive_json() == {"ok": True}
+
+
+def test_other_letters_against_a_plain_login_are_refused():
+    app = _build_app(username="mesh", password="secret")
+    with TestClient(app) as client:
+        assert client.get("/protected", headers=_auth_header("mésh", "secrét")).status_code == 401

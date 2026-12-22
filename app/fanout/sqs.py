@@ -13,6 +13,7 @@ import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 
 from app.fanout.base import FanoutModule
+from app.safe_log import describe, where  # Othex
 
 logger = logging.getLogger(__name__)
 
@@ -148,11 +149,17 @@ class SqsModule(FanoutModule):
             await asyncio.to_thread(partial(self._client.send_message, **request_kwargs))
             self._set_last_error(None)
         except (ClientError, BotoCoreError) as exc:
-            self._set_last_error(str(exc))
-            logger.warning("SQS %s send error: %s", self.config_id, exc)
+            # Othex: not the exception's text, it can quote the address or a key
+            self._set_last_error(describe(exc))
+            logger.warning("SQS %s send error: %s", self.config_id, describe(exc))
         except Exception as exc:
-            self._set_last_error(str(exc))
-            logger.exception("Unexpected SQS send error for %s", self.config_id)
+            self._set_last_error(describe(exc))
+            logger.error(
+                "Unexpected SQS send error for %s: %s (%s)",
+                self.config_id,
+                describe(exc),
+                where(exc),
+            )
 
     @property
     def status(self) -> str:

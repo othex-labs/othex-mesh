@@ -105,3 +105,28 @@ export const PROTECTED_INACTIVE = 'Inactive while the radio is protected.';
 export function Hint({ children }: { children: ReactNode }) {
   return <p className="text-xs text-muted-foreground">{children}</p>;
 }
+
+/** The last read of the settings failed. The ones shown may be old: saves wait for a read. */
+export function UnreadNote({
+  reason,
+  shown,
+  onRetry,
+}: {
+  reason: string;
+  /** Are settings from an earlier read on the page? */
+  shown: boolean;
+  onRetry: () => void;
+}) {
+  return (
+    <div className="space-y-2" role="status" data-testid="othex-settings-unread">
+      <p className="break-words text-sm text-muted-foreground">
+        {reason}
+        {shown &&
+          ' The settings below may be old, so they cannot be changed until the radio is read again.'}
+      </p>
+      <Button variant="secondary" className="min-h-[44px] font-normal" onClick={onRetry}>
+        Read again
+      </Button>
+    </div>
+  );
+}

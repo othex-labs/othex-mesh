@@ -1054,7 +1054,7 @@ export default function BotPage() {
               <SubHead>Where it answers</SubHead>
               <SwitchRow
                 name="Direct messages"
-                hint="Answer commands sent straight to this radio."
+                hint="Answer commands sent straight to this radio. Your own other radios can always message the bot, even with this off."
                 checked={draft.dm_enabled}
                 onCheckedChange={(v) => void autosave('rules', { dm_enabled: v })}
               />

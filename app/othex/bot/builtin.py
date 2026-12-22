@@ -145,7 +145,7 @@ async def _help(call: CommandCall) -> str | list[str]:
     aliases=("wx",),
 )
 async def _weather(call: CommandCall) -> str:
-    return await call.engine.weather.lookup(call.cmd.arg, call.settings.weather_units)
+    return await call.engine.look_up_weather(call.settings, call.ctx, call.cmd.arg, test=call.test)
 
 
 @command(
@@ -171,7 +171,9 @@ async def _ask(call: CommandCall):
             call.room,
         ), None
     if getattr(call.cmd, "direct", ""):
-        return await call.engine._direct(call.settings, call.ctx, call.cmd, test=call.test)
+        return await call.engine._direct(
+            call.settings, call.ctx, call.cmd, test=call.test, res=call.res
+        )
     if not call.use_llm or call.llm_day is None:
         return "(the LLM was not called; tick 'use LLM' to try it)", None
     return await call.engine._ask(

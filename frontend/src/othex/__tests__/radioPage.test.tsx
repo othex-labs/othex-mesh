@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 const h = vi.hoisted(() => ({ shell: null as unknown }));
 
@@ -243,7 +243,9 @@ describe('RadioPage', () => {
     expect(within(dialog).getByText(/Save radio parameters on Acme Ridge\?/)).toBeInTheDocument();
     expect(within(dialog).getByText(/TX power 17 → 22 dBm/)).toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole('button', { name: 'Write settings' }));
-    await waitFor(() => expect(shell.settingsProps.onSave).toHaveBeenCalledWith({ tx_power: 22 }));
+    await waitFor(() =>
+      expect(shell.settingsProps.onSave).toHaveBeenCalledWith({ tx_power: 22 }, CONFIG.public_key)
+    );
   });
 
   it('refuses a TX power above the radio limit without asking', async () => {
@@ -335,6 +337,48 @@ describe('RadioPage', () => {
     expect(posts(fetchMock)[1][1]).toMatchObject({ location: 'off', device: CONFIG.public_key });
   });
 
+  it('never takes over another radio that answers after a refused advert', async () => {
+    const other = { ...CONFIG, name: 'Acme Valley', public_key: 'cd'.repeat(32) };
+    const fetchMock = stubServer({
+      route: (url) => {
+        if (url.endsWith('/radio/advertise'))
+          return { status: 409, body: { detail: 'A different radio is connected' } };
+        if (url.endsWith('/api/radio/config')) return { body: other };
+        return undefined;
+      },
+    });
+    render(<RadioPage />);
+    await ready();
+    openSection('Announce');
+    for (let tries = 1; tries <= 2; tries += 1) {
+      fireEvent.click(screen.getByRole('button', { name: 'Flood advert' }));
+      const dialog = await screen.findByRole('dialog');
+      expect(dialog).toHaveTextContent('Acme Ridge');
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Send advert' }));
+      expect(await screen.findByText(/Nothing was sent\. Reload the page/)).toBeInTheDocument();
+      expect(posts(fetchMock)).toHaveLength(tries);
+      expect(posts(fetchMock)[tries - 1][1]).toMatchObject({ device: CONFIG.public_key });
+    }
+  });
+
+  it('saves the region only to the radio it confirmed', async () => {
+    stubServer();
+    const shell = h.shell as ReturnType<typeof makeShell>;
+    render(<RadioPage />);
+    await ready();
+    openSection('Messaging');
+    fireEvent.change(screen.getByLabelText(/^Flood scope/), { target: { value: 'West' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Write settings' }));
+    await waitFor(() =>
+      expect(shell.settingsProps.onSaveAppSettings).toHaveBeenCalledWith(
+        { flood_scope: 'West' },
+        CONFIG.public_key
+      )
+    );
+  });
+
   it('replaces the private key only on the radio it confirmed, and cancel sends nothing', async () => {
     const fetchMock = stubServer({
       route: (url) =>
@@ -360,7 +404,7 @@ describe('RadioPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Set private key and reboot' }));
     dialog = await screen.findByRole('dialog');
     fireEvent.click(within(dialog).getByRole('button', { name: 'Replace key and reboot' }));
-    expect(await screen.findByText(/Key set\. The radio is rebooting/)).toBeInTheDocument();
+    expect(await screen.findByText(/Key set\. Reboot requested/)).toBeInTheDocument();
     expect(posts(fetchMock)).toEqual([
       [
         './api/othex/radio/private-key/replace',
@@ -370,6 +414,34 @@ describe('RadioPage', () => {
     // one bound call: no unbound core key write or separate reboot
     expect(shell.settingsProps.onSetPrivateKey).not.toHaveBeenCalled();
     expect(shell.settingsProps.onReboot).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['taken', { body: { status: 'ok', rebooting: true } }, /Key set\. Reboot requested/],
+    ['not confirmed', { status: 502, body: { detail: 'No answer.' } }, /No answer\./],
+  ])('shows who the radio is after a new private key: %s', async (_name, answer, said) => {
+    stubServer({ route: (url) => (url.endsWith('/private-key/replace') ? answer : undefined) });
+    const next = makeShell();
+    next.settingsProps.config = { ...CONFIG, public_key: 'cd'.repeat(32) };
+    const shell = h.shell as ReturnType<typeof makeShell>;
+    const onReadConfig = vi.fn(async () => {
+      h.shell = next;
+      view.rerender(<RadioPage />);
+    });
+    h.shell = { ...shell, settingsProps: { ...shell.settingsProps, onReadConfig } };
+    const view = render(<RadioPage />);
+    await ready();
+    openSection('Identity');
+    fireEvent.change(screen.getByLabelText('Set a private key'), {
+      target: { value: 'cd'.repeat(64) },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Set private key and reboot' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Replace key and reboot' }));
+    expect(await screen.findByText('cd'.repeat(32))).toBeInTheDocument();
+    expect(screen.queryByText(CONFIG.public_key)).not.toBeInTheDocument();
+    expect(screen.getByText(said)).toBeInTheDocument();
+    expect(onReadConfig).toHaveBeenCalledTimes(1);
   });
 
   it('offers Reboot on its own after a save, behind a confirm', async () => {
@@ -389,6 +461,7 @@ describe('RadioPage', () => {
     dialog = await screen.findByRole('dialog');
     fireEvent.click(within(dialog).getByRole('button', { name: 'Reboot' }));
     await waitFor(() => expect(shell.settingsProps.onReboot).toHaveBeenCalledTimes(1));
+    expect(shell.settingsProps.onReboot).toHaveBeenCalledWith(CONFIG.public_key);
     // with an unsaved change the same button saves first
     fireEvent.change(screen.getByLabelText('TX power (dBm)'), { target: { value: '20' } });
     expect(screen.getByRole('button', { name: 'Save and reboot' })).toBeEnabled();
@@ -413,6 +486,57 @@ describe('RadioPage', () => {
     expect(shell.settingsProps.onSave).not.toHaveBeenCalled();
   });
 
+  it('sends the parameters the change was made from, for a last look by the server', async () => {
+    stubServer();
+    const shell = h.shell as ReturnType<typeof makeShell>;
+    render(<RadioPage />);
+    await ready();
+    openSection('Radio parameters');
+    fireEvent.change(screen.getByLabelText('Coding rate'), { target: { value: '8' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Write settings' }));
+    await waitFor(() =>
+      expect(shell.settingsProps.onSave).toHaveBeenCalledWith(
+        { radio: { ...CONFIG.radio, cr: 8 }, radio_before: CONFIG.radio },
+        CONFIG.public_key
+      )
+    );
+  });
+
+  it('locks the main radio too while its settings were not read', async () => {
+    stubServer();
+    const shell = h.shell as ReturnType<typeof makeShell>;
+    const onReadConfig = vi.fn().mockResolvedValue(undefined);
+    h.shell = {
+      ...shell,
+      settingsProps: { ...shell.settingsProps, configError: 'No answer.', onReadConfig },
+    };
+    render(<RadioPage />);
+    await ready();
+    openSection('Location');
+    fireEvent.change(screen.getByLabelText('Latitude'), { target: { value: '39' } });
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    const note = screen.getByTestId('othex-settings-unread');
+    expect(note).toHaveTextContent('No answer. The settings below may be old');
+    fireEvent.click(within(note).getByRole('button', { name: 'Read again' }));
+    expect(onReadConfig).toHaveBeenCalledTimes(1);
+  });
+
+  it('offers Read again when the very first read of the settings failed', async () => {
+    stubServer();
+    const shell = h.shell as ReturnType<typeof makeShell>;
+    const onReadConfig = vi.fn().mockResolvedValue(undefined);
+    const props = { ...shell.settingsProps, config: null, configError: 'No answer.', onReadConfig };
+    h.shell = { ...shell, settingsProps: props };
+    render(<RadioPage />);
+    const note = await screen.findByTestId('othex-settings-unread');
+    expect(note).toHaveTextContent('No answer.');
+    expect(note).not.toHaveTextContent('may be old');
+    fireEvent.click(within(note).getByRole('button', { name: 'Read again' }));
+    expect(onReadConfig).toHaveBeenCalledTimes(1);
+  });
+
   it('writes only the coordinate that changed', async () => {
     stubServer();
     const shell = h.shell as ReturnType<typeof makeShell>;
@@ -423,7 +547,9 @@ describe('RadioPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     const dialog = await screen.findByRole('dialog');
     fireEvent.click(within(dialog).getByRole('button', { name: 'Write settings' }));
-    await waitFor(() => expect(shell.settingsProps.onSave).toHaveBeenCalledWith({ lat: 39 }));
+    await waitFor(() =>
+      expect(shell.settingsProps.onSave).toHaveBeenCalledWith({ lat: 39 }, CONFIG.public_key)
+    );
   });
 
   it('keeps an unsaved edit in one section when another section saves', async () => {
@@ -446,6 +572,19 @@ describe('RadioPage', () => {
     await waitFor(() => expect(screen.getByLabelText('Latitude')).toHaveValue(39));
     openSection('Identity');
     expect(screen.getByLabelText('Radio name')).toHaveValue('Acme Hill');
+  });
+
+  it('drops what was typed for one radio when another one answers', async () => {
+    stubServer();
+    const shell = h.shell as ReturnType<typeof makeShell>;
+    const { rerender } = render(<RadioPage />);
+    await ready();
+    openSection('Identity');
+    fireEvent.change(screen.getByLabelText('Radio name'), { target: { value: 'Acme Hill' } });
+    shell.settingsProps.config = { ...CONFIG, name: 'Acme Valley', public_key: 'cd'.repeat(32) };
+    h.shell = { ...shell, settingsProps: { ...shell.settingsProps } };
+    rerender(<RadioPage />);
+    await waitFor(() => expect(screen.getByLabelText('Radio name')).toHaveValue('Acme Valley'));
   });
 
   it('shows channel keys and the private key only after a confirm, bound to this radio', async () => {
@@ -498,7 +637,53 @@ describe('RadioPage', () => {
     dialog = await screen.findByRole('dialog');
     fireEvent.click(within(dialog).getByRole('button', { name: 'Show channel keys' }));
     expect(await screen.findByRole('button', { name: 'Copy link for #hike' })).toBeInTheDocument();
-    expect(posts(fetchMock)).toEqual([['./api/othex/radio/backup/export', { confirm: true }]]);
+    expect(posts(fetchMock)).toEqual([
+      ['./api/othex/radio/backup/export', { confirm: true, device: CONFIG.public_key }],
+    ]);
+  });
+
+  describe('when another radio connects', () => {
+    /** The page as it is once the main radio is another one. */
+    function swapRadio(view: ReturnType<typeof render>) {
+      const next = makeShell();
+      next.settingsProps.config = { ...CONFIG, name: 'Acme Valley', public_key: 'cd'.repeat(32) };
+      h.shell = next;
+      view.rerender(<RadioPage />);
+    }
+
+    it('forgets a private key typed for the one before', async () => {
+      stubServer();
+      const view = render(<RadioPage />);
+      await ready();
+      openSection('Identity');
+      const field = () => screen.getByLabelText<HTMLInputElement>(/private key/i);
+      fireEvent.change(field(), { target: { value: '12'.repeat(64) } });
+      expect(field().value).toBe('12'.repeat(64));
+      swapRadio(view);
+      expect(field().value).toBe('');
+    });
+
+    it('drops a location asked for before', async () => {
+      stubServer();
+      const answers: PositionCallback[] = [];
+      const position = { coords: { latitude: 40.5, longitude: -90.5 } } as GeolocationPosition;
+      vi.stubGlobal('navigator', {
+        ...navigator,
+        geolocation: { getCurrentPosition: (ok: PositionCallback) => answers.push(ok) },
+      });
+      const view = render(<RadioPage />);
+      await ready();
+      openSection('Location');
+      const lat = () => screen.getByLabelText<HTMLInputElement>('Latitude').value;
+      const ask = () => fireEvent.click(screen.getByRole('button', { name: /location$/ }));
+      ask();
+      swapRadio(view);
+      act(() => answers[0](position));
+      expect(lat()).toBe('38.6');
+      ask();
+      act(() => answers[1](position));
+      expect(lat()).toBe('40.500000');
+    });
   });
 });
 
@@ -608,6 +793,19 @@ describe('RadioPage auto-add contacts', () => {
     ]);
     // the radio's answer is what the group shows now
     expect(sw('Companions')).toHaveAttribute('aria-checked', 'true');
+  });
+
+  it('never saves the values of one radio on another', async () => {
+    const fetchMock = autoaddServer({ ...READ, device: 'cd'.repeat(32) });
+    render(<RadioPage />);
+    await ready();
+    openSection('Auto-add contacts');
+    await screen.findByText(/What the radio does with a node it hears for the first time/);
+    fireEvent.click(sw('Companions'));
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText(/A different radio is connected now/)).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(posts(fetchMock)).toEqual([]);
   });
 
   it('sends nothing when the confirm is cancelled', async () => {

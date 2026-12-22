@@ -1,13 +1,14 @@
 import asyncio
 import logging
+import math
 import random
 import time
 from contextlib import suppress
-from typing import Literal, TypeAlias
+from typing import Annotated, Any, Literal, TypeAlias
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query, Response
 from meshcore import EventType
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from app.models import (
     CONTACT_TYPE_REPEATER,
@@ -37,8 +38,14 @@ from app.services.radio_commands import (
     KeystoreRefreshError,
     PathHashModeUnsupportedError,
     RadioCommandRejectedError,
+    RadioNotConfirmedError,
+    RadioParamsChangedError,
     apply_radio_config_update,
+    holds_unread,
     import_private_key_and_refresh_keystore,
+    path_hash_read_again,
+    read_private_key,
+    read_unread,
 )
 from app.services.radio_runtime import radio_runtime as radio_manager
 from app.websocket import broadcast_event, broadcast_health
@@ -46,6 +53,8 @@ from app.websocket import broadcast_event, broadcast_health
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/radio", tags=["radio"])
 
+# Othex: the public key of the radio a write was confirmed for. A page always sends it.
+ConfirmedDevice = Annotated[str | None, Query(max_length=128)]
 AdvertLocationSource = Literal["off", "current"]
 RadioAdvertMode = Literal["flood", "zero_hop"]
 DiscoveryNodeType: TypeAlias = Literal["repeater", "sensor"]
@@ -120,12 +129,23 @@ class RadioConfigResponse(BaseModel):
     )
 
 
+def _in_radio_units(value: float) -> bool:
+    """Othex: the radio takes MHz and kHz as a whole number of thousandths, at least one."""
+    nearest = round(value, 3)  # a client's own sum may be off in the last bits
+    return 0.001 <= value < 4_000_000 and math.isclose(value, nearest, rel_tol=1e-12)
+
+
 class RadioConfigUpdate(BaseModel):
     name: str | None = None
-    lat: float | None = None
-    lon: float | None = None
-    tx_power: int | None = Field(default=None, description="Transmit power in dBm")
+    # Othex: what the radio's protocol cannot carry is refused before anything is written
+    lat: float | None = Field(default=None, ge=-90, le=90)
+    lon: float | None = Field(default=None, ge=-180, le=180)
+    tx_power: int | None = Field(default=None, ge=0, le=255, description="Transmit power in dBm")
     radio: RadioSettings | None = None
+    radio_before: RadioSettings | None = Field(
+        default=None,
+        description="Othex: write only while the radio still has these parameters (else 409)",
+    )
     path_hash_mode: int | None = Field(
         default=None,
         ge=0,
@@ -149,6 +169,28 @@ class RadioConfigUpdate(BaseModel):
     telemetry_mode_env: int | None = Field(
         default=None, ge=0, le=2, description="Environment sensor sharing mode"
     )
+
+    @field_validator("radio")
+    @classmethod
+    def _radio_can_take_it(cls, v: RadioSettings | None) -> RadioSettings | None:
+        """Othex: what the radio can hold exactly, and one byte each for the rest."""
+        if v is None:
+            return v
+        if not (_in_radio_units(v.freq) and _in_radio_units(v.bw)):
+            raise ValueError(
+                "Frequency (MHz) and bandwidth (kHz) go from 0.001 up, with at most three decimals"
+            )
+        if not (0 <= v.sf <= 255 and 0 <= v.cr <= 255):
+            raise ValueError("Spreading factor and coding rate go from 0 to 255")
+        return v
+
+    @field_validator("radio_before")
+    @classmethod
+    def _a_radio_could_have_said_it(cls, v: RadioSettings | None) -> RadioSettings | None:
+        """Othex: only compared, never written. 0 is what the page has when a radio told nothing."""
+        if v is not None and not (0 <= v.freq < 4_000_000 and 0 <= v.bw < 4_000_000):
+            raise ValueError("The radio parameters read before are out of range")
+        return v
 
 
 class PrivateKeyUpdate(BaseModel):
@@ -357,11 +399,36 @@ async def _resolve_trace_hops(
     return trace_nodes, requested_hashes
 
 
+def check_confirmed_device(mc: Any, device: str | None) -> None:
+    """Othex: with the radio held, is it still the one the write was confirmed for? (409)"""
+    from app.othex.chanradio import device_of
+    from app.othex.radioinfo import CHANGED_DETAIL
+
+    if device is not None and device_of(mc) != device.strip().lower():
+        raise HTTPException(status_code=409, detail=CHANGED_DETAIL)
+
+
+# Othex: shown instead of values from before the save
+SETTINGS_UNREAD_DETAIL = (
+    "The radio did not confirm the last save and does not answer now, so its settings are "
+    "not certain. Try again."
+)
+
+
 @router.get("/config", response_model=RadioConfigResponse)
 async def get_radio_config() -> RadioConfigResponse:
     """Get the current radio configuration."""
     mc = radio_manager.require_connected()
+    if holds_unread(mc, radio_manager):  # Othex: a save was not confirmed; ask, do not guess
+        async with radio_manager.radio_operation("read_radio_config") as mc:
+            if not await read_unread(mc, radio_manager):
+                raise HTTPException(status_code=502, detail=SETTINGS_UNREAD_DETAIL)
+            return _config_of(mc)
+    return _config_of(mc)
 
+
+def _config_of(mc: Any) -> RadioConfigResponse:
+    """The settings as the radio last reported them."""
     info = mc.self_info
     if not info:
         raise HTTPException(status_code=423, detail="Radio info not available")
@@ -393,29 +460,55 @@ async def get_radio_config() -> RadioConfigResponse:
 
 
 @router.patch("/config", response_model=RadioConfigResponse)
-async def update_radio_config(update: RadioConfigUpdate) -> RadioConfigResponse:
-    """Update radio configuration. Only provided fields will be updated."""
+async def update_radio_config(
+    update: RadioConfigUpdate, device: ConfirmedDevice = None
+) -> RadioConfigResponse:
+    """Update radio configuration. Only provided fields will be updated.
+
+    Othex: with ``device`` nothing is written unless that radio is the one connected.
+    """
     radio_manager.require_connected()
 
-    async with radio_manager.radio_operation("update_radio_config") as mc:
+    # Othex: the other open pages count the new name too
+    from app.othex.radios import telling_a_new_name
+
+    async with radio_manager.radio_operation("update_radio_config") as mc, telling_a_new_name(mc):
+        check_confirmed_device(mc, device)
         try:
-            await apply_radio_config_update(
+            path_hash_confirmed = await apply_radio_config_update(
                 mc,
                 update,
                 path_hash_mode_supported=radio_manager.path_hash_mode_supported,
                 set_path_hash_mode=lambda mode: setattr(radio_manager, "path_hash_mode", mode),
                 sync_radio_time_fn=sync_radio_time,
+                check_radio=lambda: check_confirmed_device(mc, device),
             )
         except PathHashModeUnsupportedError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except RadioCommandRejectedError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except RadioParamsChangedError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except RadioNotConfirmedError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+        check_confirmed_device(mc, device)
+        # Othex: an earlier path hash change may still be open; never answer with a guess
+        path_hash_confirmed = path_hash_confirmed and await path_hash_read_again(mc, radio_manager)
+        now, held = _config_of(mc), dict(mc.self_info or {})
 
-    return await get_radio_config()
+    # Othex: what the radio reports back counts, as on the other radios
+    from app.othex.radio_controls import NOT_CONFIRMED, not_taken
+
+    missing = not_taken(update, now, held)
+    if not path_hash_confirmed:
+        missing.append("path hash size")
+    if missing:
+        raise HTTPException(status_code=502, detail=NOT_CONFIRMED.format(fields=", ".join(missing)))
+    return now
 
 
 @router.get("/private-key")
-async def get_private_key() -> dict:
+async def get_private_key(response: Response) -> dict:
     """Return the in-memory private key (exported from radio on startup).
 
     Gated behind MESHCORE_ENABLE_LOCAL_PRIVATE_KEY_EXPORT=true.
@@ -429,6 +522,10 @@ async def get_private_key() -> dict:
             detail="Private key export is disabled (set MESHCORE_ENABLE_LOCAL_PRIVATE_KEY_EXPORT=true)",
         )
 
+    # Othex: while a radio starts, the key held may still be the one of the radio before it
+    if radio_manager.is_connected or radio_manager.is_setup_in_progress:
+        radio_manager.require_connected()
+    response.headers["Cache-Control"] = "no-store"
     key = ks_get()
     if key is None:
         raise HTTPException(
@@ -439,19 +536,20 @@ async def get_private_key() -> dict:
 
 
 @router.put("/private-key")
-async def set_private_key(update: PrivateKeyUpdate) -> dict:
+async def set_private_key(update: PrivateKeyUpdate, device: ConfirmedDevice = None) -> dict:
     """Set the radio's private key. This is write-only."""
     radio_manager.require_connected()
 
     try:
-        key_bytes = bytes.fromhex(update.private_key)
-    except ValueError:
-        raise HTTPException(status_code=400, detail="Invalid hex string for private key") from None
+        key_bytes = read_private_key(update.private_key)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
 
     logger.info("Importing private key")
     async with radio_manager.radio_operation("import_private_key") as mc:
         from app.keystore import export_and_store_private_key
 
+        check_confirmed_device(mc, device)
         try:
             await import_private_key_and_refresh_keystore(
                 mc,
@@ -460,6 +558,8 @@ async def set_private_key(update: PrivateKeyUpdate) -> dict:
             )
         except (RadioCommandRejectedError, KeystoreRefreshError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+        except RadioNotConfirmedError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
 
     return {"status": "ok"}
 
@@ -480,6 +580,7 @@ async def send_advertisement(request: RadioAdvertiseRequest | None = None) -> di
 
     logger.info("Sending %s advertisement", mode.replace("_", "-"))
     async with radio_manager.radio_operation("manual_advertisement") as mc:
+        radio_manager.require_connected()  # Othex: it may have connected anew while this waited
         success = await do_send_advertisement(mc, force=True, mode=mode)
 
     if not success:
@@ -786,21 +887,31 @@ async def disconnect_radio() -> dict:
 
 
 @router.post("/reboot")
-async def reboot_radio() -> dict:
+async def reboot_radio(device: ConfirmedDevice = None) -> dict:
     """Reboot the radio, or reconnect if not currently connected.
 
     If connected: sends reboot command, connection will temporarily drop and auto-reconnect.
     If not connected: attempts to reconnect (same as /reconnect endpoint).
+
+    Othex: with ``device`` only that radio is rebooted; without a connection to it
+    nothing happens (409), so a paused connection stays paused.
     """
     if radio_manager.is_connected:
+        radio_manager.require_connected()  # Othex: 423 until its start-up is through
         logger.info("Rebooting radio")
         async with radio_manager.radio_operation("reboot_radio") as mc:
+            radio_manager.require_connected()  # it may have connected anew while this waited
+            check_confirmed_device(mc, device)
             await mc.commands.reboot()
         return {
             "status": "ok",
             "message": "Reboot command sent. Radio will reconnect automatically.",
         }
 
+    if device is not None:
+        raise HTTPException(
+            status_code=409, detail="The radio is not connected any more. Nothing was sent."
+        )
     logger.info("Radio not connected, attempting reconnect")
     return await _attempt_reconnect()
 

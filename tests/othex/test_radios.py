@@ -27,6 +27,7 @@ link = importlib.import_module("othex_radio_link")
 fake = importlib.import_module("fake_radio")
 
 from app.othex import hooks, radio_store, radios, radios_api, readonly  # noqa: E402
+from app.repository import ContactRepository, MessageRepository  # noqa: E402
 
 # ----------------------------------------------------------------- helpers
 
@@ -281,9 +282,118 @@ async def test_add_radio_validation(profile):
             "/api/othex/radios", json={"label": "X", "transport": "tcp", "address": "10.0.0.9"}
         )
         assert no_port.status_code == 422
+        where = {"transport": "tcp", "address": "10.0.0.9", "port": 5000}
+        assert (
+            await client.post("/api/othex/radios", json={"label": "  ", **where})
+        ).status_code == 422
+        # nothing anybody can see
+        unseen = ("  ", "\u200b\u2060", "\u2800", "\u3164 \u115f\u1160\uffa0", "\ufe0f\u034f\u00ad")
+        for bad in unseen:
+            for field in ("label", "address"):
+                r = await client.post("/api/othex/radios", json={"label": "Y", **where, field: bad})
+                assert r.status_code == 422
+        r = await client.post("/api/othex/radios", json={"label": "Y", **where, "address": "  "})
+        assert r.status_code == 422
+        path = f"/api/othex/radios/{ok.json()['id']}"
+        for name in ("\u26f0\ufe0f", "\u5c71", "7"):  # a symbol, a letter or a number is enough
+            assert (await client.patch(path, json={"label": name})).status_code == 200
+        hidden = [{field: bad} for bad in unseen for field in ("label", "address")]
+        for change in (*hidden, {"label": ""}, {"address": ""}):
+            assert (await client.patch(path, json=change)).status_code == 422
+        same = await client.patch(path, json={"address": " 127.0.0.1 "})
+        assert same.status_code == 200 and same.json()["address"] == "127.0.0.1"
+        for field in ("label", "transport", "address", "enabled"):
+            assert (await client.patch(path, json={field: None})).status_code == 422
+        assert (await client.patch(path, json={"label": "  "})).status_code == 422
+        named = await client.patch(path, json={"label": " Boat "})
+        assert named.status_code == 200 and named.json()["label"] == "Boat"
+        assert named.json()["address"] == "127.0.0.1" and named.json()["enabled"] is True
         prof = await client.patch("/api/othex/profile", json={"name": "Rowan"})
         assert prof.status_code == 200
         assert (await client.get("/api/othex/profile")).json()["name"] == "Rowan"
+
+
+async def test_a_radio_removed_during_a_save_is_no_server_error(profile, monkeypatch):
+    fl = await profile.new_link(7)
+    rid = await add_ready(profile, "Truck", fl)
+    stopping, go_on = asyncio.Event(), asyncio.Event()
+    stop = profile.links[rid].stop
+
+    async def slow_stop():
+        stopping.set()
+        await go_on.wait()
+        await stop()
+
+    monkeypatch.setattr(profile.links[rid], "stop", slow_stop)
+    async with api_client() as client:
+        removal = asyncio.create_task(client.delete(f"/api/othex/radios/{rid}"))
+        await stopping.wait()
+        save = asyncio.create_task(
+            client.patch(f"/api/othex/radios/{rid}", json={"address": "192.0.2.77"})
+        )
+        await asyncio.sleep(0.05)
+        go_on.set()
+        assert (await removal).status_code == 200
+        res = await save
+    assert res.status_code == 404
+    assert res.json()["detail"] == "No such radio in this profile"
+
+
+@pytest.mark.parametrize("first", [{"address": "192.0.2.77"}, {"enabled": True}])
+async def test_two_saves_at_once_keep_both(profile, monkeypatch, first):
+    """The first one is still being checked when another page saves a new port."""
+    row = await radio_store.add_radio("Truck", "tcp", "192.0.2.7", 5000, False)
+    path = f"/api/othex/radios/{row['id']}"
+    checking, go_on = asyncio.Event(), asyncio.Event()
+    validate = radios_api._validate_source
+
+    async def slow(*args, **kw):
+        if not checking.is_set():
+            checking.set()
+            await go_on.wait()
+        await validate(*args, **kw)
+
+    monkeypatch.setattr(radios_api, "_validate_source", slow)
+    monkeypatch.setattr(profile, "_start_link", AsyncMock())
+    async with api_client() as client:
+        one = asyncio.create_task(client.patch(path, json=first))
+        await checking.wait()
+        two = asyncio.create_task(client.patch(path, json={"port": 6000}))
+        await asyncio.sleep(0.05)
+        go_on.set()
+        assert [(await one).status_code, (await two).status_code] == [200, 200]
+    saved = await radio_store.get_radio(row["id"])
+    assert saved["port"] == 6000
+    assert all(saved[k] == v for k, v in first.items())
+
+
+async def test_a_connection_is_added_once(profile, monkeypatch):
+    monkeypatch.setattr(profile, "_start_link", AsyncMock())
+    body = {"label": "Truck", "transport": "tcp", "address": "192.0.2.7", "port": 5000}
+    async with api_client() as client:
+        both = await asyncio.gather(*(client.post("/api/othex/radios", json=body) for _ in "ab"))
+    assert sorted(r.status_code for r in both) == [200, 409]
+
+
+async def test_open_pages_hear_of_a_new_key_and_a_new_default(profile, monkeypatch):
+    row = await radio_store.add_radio("Truck", "tcp", "192.0.2.7", 5000, False)
+    await radios.note_identity(row["id"], "aa" * 32, "Truck", 1000)
+    told = []
+    monkeypatch.setattr(radios, "_broadcast", told.append)
+    await radios.note_identity(row["id"], "aa" * 32, "Truck", 1001)
+    assert told == []
+    await radios.note_identity(row["id"], "bb" * 32, "Truck", 1002)
+    assert told == [{"id": row["id"], "pubkey": "bb" * 32}]
+    async with api_client() as client:
+        for radio_id in (row["id"], None):
+            told.clear()
+            await client.patch("/api/othex/radios/default", json={"radio_id": radio_id})
+            assert told == [{"default_radio_id": radio_id}]
+        told.clear()
+        assert (
+            await client.patch("/api/othex/radios/default", json={"radio_id": 999})
+        ).status_code == 404
+        assert told == []
 
 
 async def test_read_only_guard_covers_secondaries(profile, monkeypatch):
@@ -750,6 +860,140 @@ async def test_secondary_on_the_main_radio_connection_is_not_started(test_db, mo
         assert status["online"] is False and status["last_error"] == radios.SAME_AS_PRIMARY
     finally:
         await mgr.stop()
+
+
+async def test_the_port_found_for_the_main_radio_is_taken(profile, monkeypatch, tmp_path):
+    """No port is set for the main radio: the one it was found on is its connection."""
+    from app.radio import radio_manager
+
+    port, by_id = tmp_path / "ttyX0", tmp_path / "by-id"
+    port.touch()
+    try:
+        by_id.symlink_to(port)  # what /dev/serial/by-id has
+    except OSError:  # Windows without the right to make links
+        by_id = port
+    monkeypatch.setattr(radios, "primary_connection", lambda: ("serial", None, None))
+    await radio_store.ensure_primary("serial", None, None)
+    old = await radio_store.add_radio("Bench", "serial", str(by_id), None, False)
+    monkeypatch.setattr(radio_manager, "othex_serial_port", str(port))
+    monkeypatch.setattr(radio_manager, "_meshcore", object())
+    async with api_client() as client:
+        new = {"label": "Truck", "transport": "serial", "address": str(by_id)}
+        res = await client.post("/api/othex/radios", json=new)
+        assert res.status_code == 409 and "already in the list" in res.json()["detail"]
+        res = await client.patch(f"/api/othex/radios/{old['id']}", json={"enabled": True})
+        assert res.status_code == 409
+    status = await profile.update(old["id"], enabled=True)
+    assert status["last_error"] == radios.SAME_AS_PRIMARY
+    assert profile.links[old["id"]]._task is None
+
+
+async def test_an_address_with_control_characters(profile):
+    from app.radio import same_serial_port
+
+    async with api_client() as client:
+        for address in ("/dev/ttyX1\0", "/dev/tty\nX1", "\n/dev/ttyX1", "/dev/ttyX1\t"):
+            new = {"label": "Truck", "transport": "serial", "address": address}
+            assert (await client.post("/api/othex/radios", json=new)).status_code == 422
+    assert not same_serial_port("/dev/ttyX1\0", "/dev/ttyX1")  # one stored before that check
+
+
+async def test_the_ports_of_the_other_radios(profile):
+    await radio_store.ensure_primary("serial", "/dev/ttyX0", None)
+    await radio_store.add_radio("Truck", "serial", "/dev/ttyX1", None, True)
+    await radio_store.add_radio("Bench", "serial", "/dev/ttyX2", None, False)  # switched off
+    await radio_store.add_radio("Hill", "tcp", "192.0.2.7", 5000, True)
+    assert await radios.other_serial_ports() == ["/dev/ttyX1"]
+
+
+async def _search_ports(monkeypatch, responds):
+    """The main radio is looked for on /dev/ttyX0 and /dev/ttyX1; ``responds`` tries one."""
+    from app import radio
+
+    monkeypatch.setattr(radio.settings, "serial_port", "")
+    monkeypatch.setattr(radio, "detect_serial_devices", lambda: ["/dev/ttyX0", "/dev/ttyX1"])
+    monkeypatch.setattr(radio, "test_serial_device", responds)
+    monkeypatch.setattr(radio.radio_manager, "_meshcore", None)
+    monkeypatch.setattr(radio.radio_manager, "othex_serial_port", None)
+    monkeypatch.setattr(radios, "primary_connection", lambda: ("serial", None, None))
+    await radio_store.ensure_primary("serial", None, None)
+    await radio.radio_manager._connect_serial()
+
+
+async def test_a_radio_added_while_the_main_one_is_searched(profile, monkeypatch):
+    """Its port is not opened, and the one that is being tried cannot be added."""
+    from app.radio import radio_manager
+
+    tried, answers = [], []
+
+    async def responds(port, _baudrate):
+        tried.append(port)
+        async with api_client() as client:
+            for address in ("/dev/ttyX0", "/dev/ttyX1"):
+                new = {"label": f"On {address}", "transport": "serial", "address": address}
+                answers.append(await client.post("/api/othex/radios", json=new))
+        return False
+
+    with pytest.raises(RuntimeError, match=r"Not tried, in My radios: /dev/ttyX1\."):
+        await _search_ports(monkeypatch, responds)
+    assert tried == ["/dev/ttyX0"]
+    assert [r.status_code for r in answers] == [409, 200]
+    assert "looking for the main radio" in answers[0].json()["detail"]
+    assert radio_manager.othex_serial_port is None  # it can be added now
+    async with api_client() as client:
+        new = {"label": "Truck", "transport": "serial", "address": "/dev/ttyX0"}
+        assert (await client.post("/api/othex/radios", json=new)).status_code == 200
+
+
+async def test_a_found_port_stays_taken_until_it_is_open(profile, monkeypatch):
+    from app import radio
+
+    answers = []
+
+    async def responds(_port, _baudrate):
+        return True
+
+    async def create(**_kwargs):
+        async with api_client() as client:
+            new = {"label": "Truck", "transport": "serial", "address": "/dev/ttyX0"}
+            answers.append((await client.post("/api/othex/radios", json=new)).status_code)
+        raise OSError("gone")
+
+    monkeypatch.setattr(radio.MeshCore, "create_serial", create)
+    with pytest.raises(OSError, match="gone"):
+        await _search_ports(monkeypatch, responds)
+    assert answers == [409]
+    assert radio.radio_manager.othex_serial_port is None
+
+
+async def test_a_found_port_is_free_again_when_no_radio_answers(profile, monkeypatch):
+    from app import radio
+
+    async def responds(_port, _baudrate):
+        return True
+
+    monkeypatch.setattr(radio.MeshCore, "create_serial", AsyncMock(return_value=None))
+    monkeypatch.setattr(radio.radio_manager, "_last_connected", False)
+    with pytest.raises(radio.RadioSilentError):
+        await _search_ports(monkeypatch, responds)
+    assert radio.radio_manager.othex_serial_port is None
+    assert not radio.radio_manager._last_connected and not radios.main_radio_is_searched()
+
+
+async def test_no_port_is_tried_when_the_other_radios_are_not_known(profile, monkeypatch):
+    tried = []
+
+    async def responds(port, _baudrate):
+        tried.append(port)
+        return True
+
+    async def broken():
+        raise OSError("disk")
+
+    monkeypatch.setattr(radio_store, "list_radios", broken)
+    with pytest.raises(RuntimeError, match="My radios could not be read"):
+        await _search_ports(monkeypatch, responds)
+    assert tried == []
 
 
 async def test_heard_rows_keep_hop_count_and_migrate(profile, test_db):
@@ -1704,3 +1948,166 @@ async def test_a_message_taken_off_a_radio_that_left_is_stored(profile, monkeypa
     ids = await until(lambda: message_ids(test_db, "handed over last"), 10, "stored")
     assert (await _message(ids[0])).conversation_key == key
     assert seen == [True]  # kept by the radio: not heard just now
+
+
+async def _swap_while_waiting(link, new_key, start):
+    """Start a request while the radio is busy; another radio is there when it is free."""
+    async with link.op_lock:
+        task = asyncio.create_task(start())
+        await asyncio.sleep(0.1)
+        assert not task.done()
+        link.mc.self_info["public_key"] = new_key
+    return await task
+
+
+async def test_resend_refuses_a_radio_that_took_its_place_meanwhile(profile, test_db):
+    a_link = await profile.new_link(7, read_only=False)
+    a = await add_ready(profile, "Truck", a_link)
+    key = fake.hashtag_key("#test").hex().upper()
+    msg = await radios_api.send_channel(
+        radios_api.RadioSendChannel(channel_key=key, text="who sent", radio_id=a)
+    )
+    transmitted = len(a_link.radio.transmitted)
+    for again in (False, True):
+        profile.links[a].mc.self_info["public_key"] = a_link.radio.pub.hex()
+        with pytest.raises(HTTPException) as exc:
+            await _swap_while_waiting(
+                profile.links[a],
+                "ee" * 32,
+                lambda again=again: radios_api.resend_channel(msg.id, new_timestamp=again),
+            )
+        assert exc.value.status_code == 409 and exc.value.detail == radios_api.IDENTITY_CHANGED
+    assert len(a_link.radio.transmitted) == transmitted
+
+
+async def test_the_sender_is_the_radio_that_sent(profile, test_db, monkeypatch):
+    """Not the one that is connected by the time it is written down."""
+    fl = await profile.new_link(7, read_only=False)
+    a = await add_ready(profile, "Truck", fl)
+    monkeypatch.setattr(profile, "connected_pubkey", lambda _rid: "ee" * 32)
+    key = fake.hashtag_key("#test").hex().upper()
+    msg = await radios_api.send_channel(
+        radios_api.RadioSendChannel(channel_key=key, text="who sent", radio_id=a)
+    )
+    sent = await radio_store.sent_record(msg.id)
+    assert sent["radio_pubkey"] == fl.radio.pub.hex()
+    ada = "ad" * 32
+    await ContactRepository.upsert({"public_key": ada, "name": "Ada", "type": 1})
+    dm = await radios_api.send_direct(
+        radios_api.RadioSendDirect(destination=ada, text="hi", radio_id=a)
+    )
+    sent = await radio_store.sent_record(dm.id)
+    assert sent["radio_pubkey"] == fl.radio.pub.hex()
+
+
+async def test_resend_without_a_sent_record_goes_by_the_message(profile, test_db, monkeypatch):
+    """The main radio's own route keeps no such record: the message says who sent it."""
+    fl = await profile.new_link(7, read_only=False)
+    a = await add_ready(profile, "Truck", fl)
+    key = fake.hashtag_key("#test").hex().upper()
+    msg = await radios_api.send_channel(
+        radios_api.RadioSendChannel(channel_key=key, text="who sent", radio_id=a)
+    )
+    async with test_db.tx() as conn:
+        await conn.execute("DELETE FROM othex_message_heard WHERE message_id = ?", (msg.id,))
+        await conn.execute("UPDATE messages SET sender_key = ? WHERE id = ?", ("ee" * 32, msg.id))
+    runtime = profile.runtime_for(a)
+    monkeypatch.setattr(profile, "_primary_runtime", lambda: runtime)
+    profile.primary_id = a  # the only radio there is
+    before = len(fl.radio.transmitted)
+    with pytest.raises(HTTPException) as exc:
+        await radios_api.resend_channel(msg.id, new_timestamp=True)
+    assert exc.value.status_code == 409 and exc.value.detail == radios_api.IDENTITY_CHANGED
+    assert len(fl.radio.transmitted) == before
+
+
+async def test_another_radio_in_its_place_makes_open_chats_ask_again(profile, monkeypatch):
+    """What the one before could reach is forgotten, so Auto may pick another radio."""
+    told = []
+    monkeypatch.setattr(radios, "routes_changed", told.append)
+    a = await add_ready(profile, "Truck", await profile.new_link(7, read_only=False))
+    fresh = await radio_store.add_radio("Base", "tcp", "127.0.0.1", 5999, False)
+    told.clear()
+    await radios.note_identity(fresh["id"], "aa" * 32, "Base", 1000)  # the first there
+    await radios.note_identity(fresh["id"], "aa" * 32, "Base 2", 1001)  # a new name
+    assert told == []
+    await radios.note_identity(fresh["id"], "bb" * 32, "Base", 1002)
+    assert told == [None]
+    await radios.note_identity(a, "cc" * 32, "Truck", 1003)
+    assert told == [None, None]
+
+
+async def test_new_ways_to_a_contact_are_told(profile, test_db, monkeypatch):
+    """An open chat on Auto shows who sends: it must hear when that changes."""
+    from app import websocket
+
+    told = []
+    monkeypatch.setattr(
+        websocket,
+        "broadcast_event",
+        lambda kind, data, **_kw: told.append(data["public_key"]) if kind == "othex_routes" else 0,
+    )
+    a = await add_ready(profile, "Truck", await profile.new_link(7, read_only=False))
+    assert None in told  # its contacts were read
+    ada = "ad" * 32
+    await ContactRepository.upsert({"public_key": ada, "name": "Ada", "type": 1})
+    mids = [
+        await MessageRepository.create(
+            msg_type=kind,
+            text="hi",
+            conversation_key=ck,
+            sender_timestamp=n,
+            received_at=n,
+        )
+        for n, (kind, ck) in enumerate((("PRIV", ada), ("CHAN", "AB" * 16)), start=1000)
+    ]
+    told.clear()
+    assert await radios.record_heard(mids[0], a, "received")
+    assert told == [ada]
+    assert not await radios.record_heard(mids[0], a, "received")
+    await radios.record_heard(mids[1], a, "heard")
+    assert told == [ada]
+
+
+async def test_a_radio_without_a_name_is_told_as_that(profile, test_db):
+    """The message box counts the name the radio puts in front: none is not "unknown"."""
+    a = await add_ready(profile, "Truck", await profile.new_link(7, read_only=False))
+    mc = profile.links[a].mc
+    mc.self_info["name"] = ""
+    assert (await profile.status_of(a))["name"] == ""  # right after the rename
+    await profile.links[a].keep_identity()
+    assert (await radio_store.get_radio(a))["name"] == ""  # and when it is off
+    await radio_store.set_identity(a, mc.self_info["public_key"], None, 2_000_000_000)
+    assert (await radio_store.get_radio(a))["name"] == ""  # it did not say this time
+
+
+async def test_a_direct_message_that_would_be_cut_is_refused(profile, test_db):
+    fl = await profile.new_link(7, read_only=False)
+    a = await add_ready(profile, "Truck", fl)
+    before = len(fl.radio.transmitted)
+    to = {"destination": fl.radio.chatters[0].pub.hex(), "radio_id": a}
+    with pytest.raises(HTTPException) as exc:
+        await radios_api.send_direct(radios_api.RadioSendDirect(text="x" * 157, **to))
+    assert exc.value.status_code == 422 and "1 byte too long" in exc.value.detail
+    assert len(fl.radio.transmitted) == before
+    sent = await radios_api.send_direct(radios_api.RadioSendDirect(text="x" * 156, **to))
+    assert len(sent.text) == 156 and len(fl.radio.transmitted) == before + 1
+
+
+async def test_another_radio_that_starts_again_is_left_alone(profile, test_db):
+    """It connected anew while a request waited for it."""
+    from app.radio import RadioOperationBusyError
+
+    fl = await profile.new_link(7, read_only=False)
+    link = profile.links[await add_ready(profile, "Truck", fl)]
+    link.ready = False
+    try:
+        with pytest.raises(HTTPException, match="still starting") as exc:
+            async with link.runtime.radio_operation("reboot"):
+                pytest.fail("the radio was handed out")
+        assert exc.value.status_code == 423
+        with pytest.raises(RadioOperationBusyError):
+            async with link.runtime.radio_operation("battery", blocking=False):
+                pytest.fail("the radio was handed out")
+    finally:
+        link.ready = True

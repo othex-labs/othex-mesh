@@ -518,7 +518,11 @@ def _quiet(last: int | None, gap: float | None, now: int, after: int | None = No
 
 
 async def _repeaters_activity(days: int) -> dict:
+    from app.othex import nodemeta
+
     now = _now()
+    # a favorite's own quiet time counts here as it does in the watch list
+    after = {m["public_key"]: m["quiet_after"] for m in await nodemeta.list_meta() if m["favorite"]}
     names = await contact_names()
     keys = {k for k, c in names.items() if c.get("type") == CONTACT_TYPE_REPEATER}
     for (k, m), _s in (await today()).items():
@@ -545,7 +549,7 @@ async def _repeaters_activity(days: int) -> dict:
                 "snr_trend": [
                     {"day": d, "snr": m["snr"]["p50"]} for d, m in per_day.items() if m.get("snr")
                 ],
-                **_quiet(last_active(per_day), gap, now),
+                **_quiet(last_active(per_day), gap, now, after.get(k)),
             }
         )
     items.sort(key=lambda i: (-i["carried"], -i["last_hop"], i["public_key"]))
@@ -660,7 +664,9 @@ async def _unrolled(
         # Whole days only (from a day start to today's): their own numbers.
         for d, k, m, n, p50, lo, hi, avg in await asyncio.to_thread(meshobs.rollup_rows, day_rows):
             if k in wanted and d < meshobs.day_of(today_start):
-                days[(d, k, m)] = _stat((n, p50, lo, hi, avg))
+                stat = _stat((n, p50, lo, hi, avg))
+                if stat is not None:
+                    days[(d, k, m)] = stat
     if done and seen and seen.isdigit():
         rows += await meshobs.obs_after_id(int(seen), meshobs.day_bounds(done)[1], match, params)
     for r in rows:

@@ -1,7 +1,7 @@
 """End-to-end tests for the packet processing pipeline.
 
 These tests verify the full flow from raw packet arrival through to
-WebSocket broadcast, using real packet data and a real database.
+WebSocket broadcast, using whole packets and a real database.
 
 The fixtures in fixtures/websocket_events.json define the contract
 between backend and frontend - both sides test against the same data.
@@ -38,11 +38,11 @@ with open(FIXTURES_PATH, encoding="utf-8") as f:
 
 
 PATH_TEST_OUR_PRIV = bytes.fromhex(
-    "58BA1940E97099CBB4357C62CE9C7F4B245C94C90D722E67201B989F9FEACF7B"
-    "77ACADDB84438514022BDB0FC3140C2501859BE1772AC7B8C7E41DC0F40490A1"
+    "B0B36F918BA89016C99689B0CFFFAAB50FD0CAD5C722D13BED0B544011F09C46"
+    "A279FEF24CE02ABE179C203856AA50D7C2CE7AEB44A33ABA9D3D65BEF13C974B"
 )
 PATH_TEST_CONTACT_PUB = bytes.fromhex(
-    "a1b2c3d3ba9f5fa8705b9845fe11cc6f01d1d49caaf4d122ac7121663c5beec7"
+    "a1b2c398b5c6496b8f6bce0ba97985b6c2984da323cdadc9be1f1da4f38ab51a"
 )
 PATH_TEST_OUR_PUB = derive_public_key(PATH_TEST_OUR_PRIV)
 
@@ -113,8 +113,8 @@ class TestChannelMessagePipeline:
         )
         assert len(messages) == 1
         msg = messages[0]
-        assert "Flightless🥝:" in msg.text
-        assert "hashtag room is essentially public" in msg.text
+        assert "Rowan Node🥝:" in msg.text
+        assert "can read this hashtag room" in msg.text
 
         # Verify WebSocket broadcast format matches fixture
         message_broadcasts = [b for b in broadcasts if b["type"] == "message"]
@@ -136,7 +136,7 @@ class TestChannelMessagePipeline:
 
         fixture = FIXTURES["duplicate_channel_message"]
         packet_bytes = bytes.fromhex(fixture["raw_packet_hex"])
-        channel_key_hex = "7ABA109EDCF304A84433CB71D0F3AB73"
+        channel_key_hex = "6503913E7467E195E3E044B7A8D2F7F5"
 
         # Create the channel in DB first
         await ChannelRepository.upsert(
@@ -1124,15 +1124,15 @@ class TestRawPacketStorage:
 class TestCreateDMMessageFromDecrypted:
     """Test the DM message creation function for direct message decryption."""
 
-    # Test data from real MeshCore DM example
+    # Synthetic keys and packets (test_synthetic_data.py)
     FACE12_PRIV = (
-        "58BA1940E97099CBB4357C62CE9C7F4B245C94C90D722E67201B989F9FEACF7B"
-        "77ACADDB84438514022BDB0FC3140C2501859BE1772AC7B8C7E41DC0F40490A1"
+        "B0B36F918BA89016C99689B0CFFFAAB50FD0CAD5C722D13BED0B544011F09C46"
+        "A279FEF24CE02ABE179C203856AA50D7C2CE7AEB44A33ABA9D3D65BEF13C974B"
     )
     # FACE12 public key - derived via scalar × basepoint, NOT the last 32 bytes!
     # The last 32 bytes (77AC...) are the signing prefix, not the public key.
-    FACE12_PUB = "FACE123334789E2B81519AFDBC39A3C9EB7EA3457AD367D3243597A484847E46"
-    A1B2C3_PUB = "a1b2c3d3ba9f5fa8705b9845fe11cc6f01d1d49caaf4d122ac7121663c5beec7"
+    FACE12_PUB = "FACE12D20C016F133926DFAB973439982BDB601A18A59ED24152EE0ABB338830"
+    A1B2C3_PUB = "a1b2c398b5c6496b8f6bce0ba97985b6c2984da323cdadc9be1f1da4f38ab51a"
 
     @pytest.mark.asyncio
     async def test_creates_dm_message_and_broadcasts(self, test_db, captured_broadcasts):
@@ -1451,15 +1451,15 @@ class TestDMDecryptionFunction:
 
     # Same test data
     FACE12_PRIV = bytes.fromhex(
-        "58BA1940E97099CBB4357C62CE9C7F4B245C94C90D722E67201B989F9FEACF7B"
-        "77ACADDB84438514022BDB0FC3140C2501859BE1772AC7B8C7E41DC0F40490A1"
+        "B0B36F918BA89016C99689B0CFFFAAB50FD0CAD5C722D13BED0B544011F09C46"
+        "A279FEF24CE02ABE179C203856AA50D7C2CE7AEB44A33ABA9D3D65BEF13C974B"
     )
     # FACE12 public key - derived via scalar × basepoint, NOT the last 32 bytes!
     # The last 32 bytes (77AC...) are the signing prefix, not the public key.
-    FACE12_PUB = bytes.fromhex("FACE123334789E2B81519AFDBC39A3C9EB7EA3457AD367D3243597A484847E46")
-    A1B2C3_PUB = bytes.fromhex("a1b2c3d3ba9f5fa8705b9845fe11cc6f01d1d49caaf4d122ac7121663c5beec7")
+    FACE12_PUB = bytes.fromhex("FACE12D20C016F133926DFAB973439982BDB601A18A59ED24152EE0ABB338830")
+    A1B2C3_PUB = bytes.fromhex("a1b2c398b5c6496b8f6bce0ba97985b6c2984da323cdadc9be1f1da4f38ab51a")
     FULL_PACKET = bytes.fromhex(
-        "0900FAA1295471ADB44A98B13CA528A4B5C4FBC29B4DA3CED477519B2FBD8FD5467C31E5D58B"
+        "0900FAA12E6144835FA73A54D964DF328B81F8172A01E8F9BA32AB9EBE38D00C45F08C8462CE"
     )
     EXPECTED_MESSAGE = "Hello there, Mr. Face!"
 
@@ -1524,11 +1524,11 @@ class TestRepeaterMessageFiltering:
     """
 
     # A repeater contact
-    REPEATER_PUB = "a1b2c3d3ba9f5fa8705b9845fe11cc6f01d1d49caaf4d122ac7121663c5beec7"
+    REPEATER_PUB = "a1b2c398b5c6496b8f6bce0ba97985b6c2984da323cdadc9be1f1da4f38ab51a"
     # A normal client contact
-    CLIENT_PUB = "b2c3d4e4cb0a6fb9816ca956ff22dd7f12e2e5adbbf5e233bd8232774d6cffe8"
+    CLIENT_PUB = "b2c3d4e43f2f052a2db1b13c67f334be3416834cb0033f55780f73c3bb43dbda"
     # Our public key
-    OUR_PUB = "FACE123334789E2B81519AFDBC39A3C9EB7EA3457AD367D3243597A484847E46"
+    OUR_PUB = "FACE12D20C016F133926DFAB973439982BDB601A18A59ED24152EE0ABB338830"
 
     @pytest.mark.asyncio
     async def test_repeater_message_not_stored(self, test_db, captured_broadcasts):
@@ -1593,7 +1593,7 @@ class TestRepeaterMessageFiltering:
         from app.packet_processor import create_dm_message_from_decrypted
         from app.repository import ContactRepository, MessageRepository, RawPacketRepository
 
-        room_pub = "c3d4e5f6cb0a6fb9816ca956ff22dd7f12e2e5adbbf5e233bd8232774d6cffee"
+        room_pub = "c3d4e5f6561f7d3710b1657fba4f7f983a8147813a5fc94ca9ce8cc04571f425"
 
         await ContactRepository.upsert(
             {
@@ -1698,12 +1698,12 @@ class TestProcessDirectMessageDispatch:
     """
 
     # Our public key starts with 0xFA
-    OUR_PUB_HEX = "FACE123334789E2B81519AFDBC39A3C9EB7EA3457AD367D3243597A484847E46"
+    OUR_PUB_HEX = "FACE12D20C016F133926DFAB973439982BDB601A18A59ED24152EE0ABB338830"
     OUR_PUB = bytes.fromhex(OUR_PUB_HEX)
     OUR_PRIV = bytes(64)  # Dummy 64-byte private key (mocked, never actually used for crypto)
 
     # Contact whose public key starts with 0xA1
-    CONTACT_PUB_HEX = "a1b2c3d3ba9f5fa8705b9845fe11cc6f01d1d49caaf4d122ac7121663c5beec7"
+    CONTACT_PUB_HEX = "a1b2c398b5c6496b8f6bce0ba97985b6c2984da323cdadc9be1f1da4f38ab51a"
     CONTACT_PUB = bytes.fromhex(CONTACT_PUB_HEX)
 
     def _make_packet_info(
@@ -2293,14 +2293,14 @@ class TestRunHistoricalDmDecryption:
     Uses real DB for raw packet storage, mocks try_decrypt_dm and parse_packet.
     """
 
-    OUR_PUB_HEX = "FACE123334789E2B81519AFDBC39A3C9EB7EA3457AD367D3243597A484847E46"
+    OUR_PUB_HEX = "FACE12D20C016F133926DFAB973439982BDB601A18A59ED24152EE0ABB338830"
     OUR_PUB = bytes.fromhex(OUR_PUB_HEX)
     OUR_PRIV = bytes.fromhex(
-        "58BA1940E97099CBB4357C62CE9C7F4B245C94C90D722E67201B989F9FEACF7B"
-        "77ACADDB84438514022BDB0FC3140C2501859BE1772AC7B8C7E41DC0F40490A1"
+        "B0B36F918BA89016C99689B0CFFFAAB50FD0CAD5C722D13BED0B544011F09C46"
+        "A279FEF24CE02ABE179C203856AA50D7C2CE7AEB44A33ABA9D3D65BEF13C974B"
     )
 
-    CONTACT_PUB_HEX = "a1b2c3d3ba9f5fa8705b9845fe11cc6f01d1d49caaf4d122ac7121663c5beec7"
+    CONTACT_PUB_HEX = "a1b2c398b5c6496b8f6bce0ba97985b6c2984da323cdadc9be1f1da4f38ab51a"
     CONTACT_PUB = bytes.fromhex(CONTACT_PUB_HEX)
 
     def _make_text_message_bytes(self, unique_suffix: bytes = b"") -> bytes:

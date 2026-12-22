@@ -2,12 +2,19 @@
 // the composer (Send button, reason line, radio line). The text always stays
 // editable; only Send waits.
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { useCapabilities, useServerReachable } from '../capabilities';
 import { useChannelSlotEvents, useChannelSlots, type RadioSlotMap } from '../channelRadio';
-import { hasManyRadios, type OthexRadio, type OthexRadiosState } from '../radioChoice';
+import {
+  hasManyRadios,
+  isStarting,
+  refreshRadiosAfterChange,
+  type OthexRadio,
+  type OthexRadiosState,
+} from '../radioChoice';
 import { useChosenRadio, useRadios } from '../useRadios';
+import { onOthexChatEvent, ROUTES_EVENT } from './chatEvents';
 
 export type SendBlockKind =
   | 'server'
@@ -77,12 +84,30 @@ export function sendBlock(input: SendCapabilityInput): SendBlock | null {
     return { kind: 'listen-only', reason: 'Listen only: sending is off on the server.' };
   }
   const picked = chosenRadio(input.radios, input.chosen);
+  if (picked && isStarting(picked)) {
+    return {
+      kind: 'chosen-offline',
+      reason: `${picked.label} is still starting. Send waits for it.`,
+    };
+  }
   if (picked && !picked.online) {
     return {
       kind: 'chosen-offline',
       reason: picked.connecting
         ? `${picked.label} is connecting. Send waits for it.`
         : `${picked.label} is offline.`,
+    };
+  }
+  // A single radio is never picked, so it is looked at here too
+  const all = input.radios?.radios ?? [];
+  const starting = all.filter(isStarting);
+  if (!picked && starting.length > 0 && all.every((r) => !r.online || isStarting(r))) {
+    return {
+      kind: 'radio-offline',
+      reason:
+        starting.length === 1
+          ? `${starting[0].label} is still starting. Send waits for it.`
+          : 'The radios are still starting. Send waits for them.',
     };
   }
   const anyOnline = input.radioConnected || !!input.radios?.radios.some((r) => r.online);
@@ -136,24 +161,56 @@ export function sendingRadioLine(
   if (!radios || !hasManyRadios(radios)) return null;
   const picked = chosenRadio(radios, chosen);
   if (picked) {
-    const status = picked.online ? 'ready' : picked.connecting ? 'connecting' : 'offline';
-    return { label: `${picked.label} · ${status}`, status, ready: picked.online };
+    const status = isStarting(picked)
+      ? 'starting'
+      : picked.online
+        ? 'ready'
+        : picked.connecting
+          ? 'connecting'
+          : 'offline';
+    return { label: `${picked.label} · ${status}`, status, ready: status === 'ready' };
   }
-  const online = radios.radios.filter((r) => r.online).length;
+  const online = radios.radios.filter((r) => r.online && !isStarting(r)).length;
   const count = online > 0 ? `${online} of ${radios.radios.length} ready` : 'none ready';
   const next =
     online > 0 && pick?.radio_id != null
-      ? (pick.label ?? radios.radios.find((r) => r.id === pick.radio_id)?.label ?? null)
+      ? (radios.radios.find((r) => r.id === pick.radio_id)?.label ?? pick.label ?? null)
       : null;
   const status = next ? `${next} sends · ${count}` : count;
   return { label: `Best radio (auto) · ${status}`, status, ready: online > 0 };
 }
 
+/** One message can bring several route changes: ask once for them. */
+const ROUTES_SETTLE_MS = 300;
+
+/** Counts changes of the ways to this contact (null: none is watched). */
+function useRouteEvents(contact: string | null): number {
+  const [count, setCount] = useState(0);
+  useEffect(() => {
+    if (contact === null) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const stop = onOthexChatEvent(ROUTES_EVENT, (data) => {
+      const key = (data as { public_key?: unknown } | null)?.public_key;
+      if (typeof key === 'string' && key.toLowerCase() !== contact.toLowerCase()) return;
+      timer ??= setTimeout(() => {
+        timer = undefined;
+        setCount((n) => n + 1);
+      }, ROUTES_SETTLE_MS);
+    });
+    return () => {
+      stop();
+      clearTimeout(timer);
+    };
+  }, [contact]);
+  return count;
+}
+
 /**
  * Which radio auto would use for this conversation, asked of the server while
  * several radios are set up and none is picked. Asks again when the conversation,
- * the online radios or the slots change, on any radio (not only the one whose map
- * is shown); a failed ask just leaves it unknown.
+ * the radios that can send, the slots or the ways to the contact change, on any radio (not
+ * only the one whose map is shown), and with each new list of the radios (every half minute);
+ * a failed ask just leaves it unknown.
  */
 export function usePickedRadio(
   conversation: { type: string; id: string } | null,
@@ -165,42 +222,62 @@ export function usePickedRadio(
     conversation && chosen === null && radios && hasManyRadios(radios)
       ? pickUrl(conversation.type, conversation.id)
       : null;
-  const onlineKey = radios
+  const readyKey = radios
     ? radios.radios
-        .filter((r) => r.online)
+        .filter((r) => r.online && !isStarting(r))
         .map((r) => r.id)
         .join(',')
     : '';
   const slotsKey = slotMap ? Object.keys(slotMap.slots).sort().join(',') : '';
   const slotEvents = useChannelSlotEvents();
-  const [answer, setAnswer] = useState<{ url: string; pick: RadioPick } | null>(null);
+  const routeEvents = useRouteEvents(
+    url && conversation?.type === 'contact' ? conversation.id : null
+  );
+  const [answer, setAnswer] = useState<{
+    url: string;
+    readyKey: string;
+    pick: RadioPick;
+  } | null>(null);
   useEffect(() => {
     if (!url) return;
     let live = true;
     fetch(url, { headers: { Accept: 'application/json' } })
       .then((res) => (res.ok ? (res.json() as Promise<RadioPick>) : null))
       .then((pick) => {
-        if (live && pick) setAnswer({ url, pick });
+        if (live) setAnswer(pick && { url, readyKey, pick });
       })
-      .catch(() => {});
+      .catch(() => {
+        if (live) setAnswer(null); // an older answer may be wrong by now
+      });
     return () => {
       live = false;
     };
-  }, [url, onlineKey, slotsKey, slotEvents]);
-  return url && answer?.url === url ? answer.pick : null;
+    // the radios themselves: what each one hears best changes without an event
+  }, [url, radios, readyKey, slotsKey, slotEvents, routeEvents]);
+  // An answer from before a radio came or went says nothing about the ones there now.
+  return url && answer?.url === url && answer.readyKey === readyKey ? answer.pick : null;
 }
 
 /** Send block for the open conversation, from the shared radio, slot and link state. */
 export function useSendBlock(
   conversation: { type: string; id: string } | null,
   radioConnected: boolean,
-  pick: RadioPick | null = null
+  pick: RadioPick | null = null,
+  radioInitializing = false
 ): SendBlock | null {
   const radios = useRadios();
   const chosen = useChosenRadio();
   const slotMap = useChannelSlots();
   const serverReachable = useServerReachable();
   const { readOnly } = useCapabilities();
+  // The main radio's link is told by the health event, its start-up by the list
+  const link = `${radioConnected} ${radioInitializing}`;
+  const linkSeen = useRef(link);
+  useEffect(() => {
+    if (linkSeen.current === link) return;
+    linkSeen.current = link;
+    void refreshRadiosAfterChange();
+  }, [link]);
   if (!conversation) return null;
   return sendBlock({
     serverReachable,

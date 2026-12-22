@@ -12,6 +12,8 @@ import asyncio
 import contextlib
 import logging
 import time
+from collections.abc import Coroutine
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -22,6 +24,25 @@ HANDLED = 30.0  # and storing them, while the database is busy
 QUIET = 0.02  # no event for this long, twice in a row: everything was handed over
 DISCONNECT = 15.0
 CLOSE = 5.0
+PORT = 2.0  # and a serial port, to write what it still has
+
+
+async def to_the_end(work: Coroutine[Any, Any, Any]) -> Any:
+    """Finish ``work`` also when this is cancelled meanwhile, however often: a connect that
+    ran out of time is cancelled again when its radio is switched off. Goes on with the
+    cancel after that. For letting go of a port or socket, which nobody else would."""
+    task = asyncio.ensure_future(work)
+    cancelled: asyncio.CancelledError | None = None
+    while not task.done():
+        try:
+            await asyncio.wait({task})
+        except asyncio.CancelledError as exc:
+            cancelled = exc
+    if cancelled is not None:
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            task.result()
+        raise cancelled
+    return task.result()
 
 
 class Asks:
@@ -85,7 +106,7 @@ def note_asks() -> None:
 async def settle(mc) -> None:
     """Let the library hand over all that is already in: what the port or socket gave it
     is decoded a moment later, and only then becomes an event."""
-    dispatcher = getattr(mc, "dispatcher", None)
+    dispatcher: Any = getattr(mc, "dispatcher", None)
     queue, task = getattr(dispatcher, "queue", None), getattr(dispatcher, "_task", None)
     if not isinstance(queue, asyncio.Queue) or not isinstance(task, asyncio.Task):
         return
@@ -113,19 +134,62 @@ async def _handled(mc) -> None:
         await asyncio.wait(busy, timeout=HANDLED)
 
 
+async def _port_closed(transport) -> None:
+    with contextlib.suppress(TimeoutError):
+        async with asyncio.timeout(PORT):
+            while transport.serial is not None:
+                await asyncio.sleep(QUIET)
+
+
+def _give_up_writing(transport) -> None:
+    """What is still to be written is not taken: close the port without it."""
+    if transport.is_closing() and not transport._has_writer:
+        # The library has written all and waits for the driver to send it, then closes the
+        # port. A second close beside that one would fail: only stop the driver's waiting.
+        with contextlib.suppress(Exception):
+            transport.serial.reset_output_buffer()
+    else:
+        transport.abort()
+
+
+async def _shut(connection) -> None:
+    """Close the port or socket. A serial port is only closed a moment after the library says
+    so, once all is written; before that, nobody else can have it."""
+    from serial_asyncio_fast import SerialTransport
+
+    transport = getattr(connection, "transport", None)
+    try:
+        await connection.disconnect()
+    finally:
+        if isinstance(transport, SerialTransport):
+            try:
+                await _port_closed(transport)
+            finally:  # the library has forgotten it by now: nobody else would close it
+                if transport.serial is not None:
+                    _give_up_writing(transport)
+                    await _port_closed(transport)
+
+
+async def _shut_in_time(connection) -> None:
+    async with asyncio.timeout(CLOSE):
+        await _shut(connection)
+
+
 async def close_link(mc) -> None:
     """Close the port or socket, and hand over every message that came in before that.
 
     The link goes first and the library's dispatcher later: a message that arrives while
-    the dispatcher stops would be off the radio and nowhere else."""
-    with contextlib.suppress(Exception):
-        await _last_answer(mc)
-    await settle(mc)
-    with contextlib.suppress(Exception):
-        link = mc.connection_manager
-        link._is_connected = False  # no news of a lost link: this is on purpose
-        async with asyncio.timeout(CLOSE):
-            await link.connection.disconnect()
+    the dispatcher stops would be off the radio and nowhere else. The link is closed also when
+    this is cancelled, before the cancel goes on."""
+    try:
+        with contextlib.suppress(Exception):
+            await _last_answer(mc)
+        await settle(mc)
+    finally:
+        with contextlib.suppress(Exception):
+            link = mc.connection_manager
+            link._is_connected = False  # no news of a lost link: this is on purpose
+            await to_the_end(_shut_in_time(link.connection))
     await settle(mc)
     await _handled(mc)
 
@@ -144,5 +208,4 @@ async def disconnect(mc) -> None:
         # cancelled half-way, or the library was just restoring the link
         with contextlib.suppress(Exception):
             mc.connection_manager._is_connected = False
-            async with asyncio.timeout(CLOSE):
-                await mc.connection_manager.connection.disconnect()
+            await to_the_end(_shut_in_time(mc.connection_manager.connection))

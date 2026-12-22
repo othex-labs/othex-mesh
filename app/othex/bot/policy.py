@@ -47,12 +47,16 @@ class Context:
     room_post: bool = False
     # Set when only a secondary radio's own identity received this DM.
     secondary_radio: int | None = None
+    # The user's own other radio that sent this (its id in "My radios").
+    own_radio: int | None = None
     # Internal command for a message that is not typed as one (the first-contact
     # welcome answers a plain DM as "help"). The send gate uses this, too.
     command: str | None = None
     # A first-contact welcome (a plain DM answered as "help"): every send gate
     # also requires "Greet new people" to still be on.
     greeting: bool = False
+    # Why its reply stays unsent: something it needs was switched off while it waited.
+    refused: tuple[str, str] | None = None
 
     @property
     def user_id(self) -> str:
@@ -104,6 +108,8 @@ def channel_enabled(s: BotSettings, channel_key: str | None) -> bool:
 
 def where_enabled(s: BotSettings, ctx: Context) -> tuple[bool, str]:
     """Is the bot switched on for this conversation?"""
+    if ctx.is_dm and ctx.own_radio is not None:
+        return (True, "")  # the user's own radios reach the bot with DMs off, too
     if ctx.is_dm:
         return (s.dm_enabled, "" if s.dm_enabled else "direct messages are off")
     if channel_enabled(s, ctx.channel_key):
@@ -115,6 +121,8 @@ def access(s: BotSettings, ctx: Context) -> tuple[bool, str]:
     """Allow-list rules (after the ban list)."""
     if is_admin(s, ctx):
         return (True, "admin")
+    if ctx.is_dm and ctx.own_radio is not None:
+        return (True, "one of your own radios")
     if ctx.is_dm:
         if s.dm_open:
             return (True, "open DMs")
@@ -218,9 +226,11 @@ class RateState:
     """
 
     def __init__(self) -> None:
-        self.global_slots: list[float] = []  # sorted reserved reply times
-        self.last_user: dict[str, float] = {}
-        self.last_channel: dict[str, float] = {}
+        # Sorted reply times. All of them are kept for a while, not only the last: when a
+        # reply is given back, the gaps count from whichever others are left.
+        self.global_slots: list[float] = []
+        self.user_slots: dict[str, list[float]] = {}
+        self.channel_slots: dict[str, list[float]] = {}
         self.queued_users: set[str] = set()
         # Built replies waiting for their send-time gap (see the engine's
         # _acquire_send_slot): they share the MAX_QUEUED bound with the
@@ -252,8 +262,8 @@ class RateState:
         channel_wait = 0.0
         gap = 0.0
         if not admin:
-            last = self.last_user.get(ctx.user_id)
-            if last is not None and now - last < lim.per_user_seconds:
+            theirs = self.user_slots.get(ctx.user_id)
+            if theirs and now - theirs[-1] < lim.per_user_seconds:
                 return RateVerdict(RATE_LIMITED, f"per-user limit ({lim.per_user_seconds:g} s)")
             if ctx.channel_key and not ctx.is_dm:
                 rule = s.channels.get(ctx.channel_key.upper())
@@ -262,9 +272,9 @@ class RateState:
                     if rule and rule.limit_seconds is not None
                     else lim.per_channel_seconds
                 )
-                last = self.last_channel.get(ctx.channel_key.upper())
-                if last is not None:
-                    channel_wait = last + gap - now
+                here = self.channel_slots.get(ctx.channel_key.upper())
+                if here:
+                    channel_wait = here[-1] + gap - now
         # A channel gap queues like the global one (two people asking seconds
         # apart both get a reply), within the same queue limits. Only this
         # channel's own gap and the global gap to each reserved reply count:
@@ -284,47 +294,36 @@ class RateState:
             return RateVerdict(RATE_LIMITED, f"global limit ({lim.global_seconds:g} s)")
         return RateVerdict(REPLIED)
 
-    def snapshot(self, ctx: Context) -> tuple[float | None, float | None, float | None]:
-        """The slot values a :meth:`release` would put back."""
-        channel = ctx.channel_key.upper() if ctx.channel_key and not ctx.is_dm else None
-        return (
-            self.last_global,
-            self.last_user.get(ctx.user_id),
-            self.last_channel.get(channel) if channel else None,
-        )
-
-    def release(
-        self, ctx: Context, at: float, prev: tuple[float | None, float | None, float | None]
-    ) -> None:
-        """Undo a :meth:`commit` for a reply that never reached the radio.
-
-        Each slot is only put back if no later reservation replaced it.
-        """
-        prev_global, prev_user, prev_channel = prev
+    def release(self, ctx: Context, at: float) -> None:
+        """Undo a :meth:`commit` for a reply that never reached the radio."""
         if at in self.global_slots:
             self.global_slots.remove(at)
-            if not self.global_slots and prev_global is not None:
-                self.global_slots = [prev_global]
-        if self.last_user.get(ctx.user_id) == at:
-            if prev_user is None:
-                self.last_user.pop(ctx.user_id, None)
-            else:
-                self.last_user[ctx.user_id] = prev_user
-        if ctx.channel_key and not ctx.is_dm:
-            channel = ctx.channel_key.upper()
-            if self.last_channel.get(channel) == at:
-                if prev_channel is None:
-                    self.last_channel.pop(channel, None)
-                else:
-                    self.last_channel[channel] = prev_channel
+        for slots, who in self._own_slots(ctx):
+            times = slots.get(who, [])
+            if at in times:
+                times.remove(at)
+                if not times:
+                    del slots[who]
 
     def commit(self, s: BotSettings, ctx: Context, at: float) -> None:
         """Reserve the slot for a reply that will go out at ``at``."""
-        keep = at - max(s.limits.global_seconds, 600.0)
-        self.global_slots = sorted([t for t in self.global_slots if t > keep] + [at])
-        self.last_user[ctx.user_id] = at
-        if ctx.channel_key and not ctx.is_dm:
-            self.last_channel[ctx.channel_key.upper()] = at
-        if len(self.last_user) > 5000:
+        old = at - max(s.limits.global_seconds, 600.0)
+        self.global_slots = _with_time(self.global_slots, at, old)
+        for slots, who in self._own_slots(ctx):
+            slots[who] = _with_time(slots.get(who, []), at, old)
+        if len(self.user_slots) > 5000:
             cutoff = at - 86400
-            self.last_user = {k: v for k, v in self.last_user.items() if v > cutoff}
+            self.user_slots = {k: v for k, v in self.user_slots.items() if v[-1] > cutoff}
+
+    def _own_slots(self, ctx: Context) -> list[tuple[dict[str, list[float]], str]]:
+        own = [(self.user_slots, ctx.user_id)]
+        if ctx.channel_key and not ctx.is_dm:
+            own.append((self.channel_slots, ctx.channel_key.upper()))
+        return own
+
+
+def _with_time(times: list[float], at: float, old: float) -> list[float]:
+    """``times`` and ``at``, without the ones before ``old`` but for the newest of those:
+    it is the last reply again when all later ones are given back."""
+    past = [t for t in times if t <= old]
+    return sorted(past[-1:] + [t for t in times if t > old] + [at])

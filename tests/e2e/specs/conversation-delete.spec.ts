@@ -24,7 +24,8 @@ test.describe('Conversation deletion flow', () => {
     page.once('dialog', async (dialog) => {
       await dialog.accept();
     });
-    await page.getByTitle('Delete').click();
+    await page.getByRole('button', { name: 'Conversation details' }).click();
+    await page.getByRole('button', { name: 'Delete channel' }).click();
 
     await expect(page.getByText('Channel deleted')).toBeVisible();
     await expect(page.getByText(channelName, { exact: true })).not.toBeVisible();
@@ -50,7 +51,8 @@ test.describe('Conversation deletion flow', () => {
     page.once('dialog', async (dialog) => {
       await dialog.accept();
     });
-    await page.getByTitle('Delete').click();
+    await page.getByRole('button', { name: 'Conversation details' }).click();
+    await page.getByRole('button', { name: 'Delete channel' }).click();
 
     await expect(page.getByPlaceholder(/message\s+public/i)).toBeVisible({ timeout: 15_000 });
   });

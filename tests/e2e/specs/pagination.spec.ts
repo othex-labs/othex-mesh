@@ -23,7 +23,7 @@ test.describe('Message pagination ordering/dedup', () => {
     // Oldest message should not be in the initial page (limit 200)
     await expect(page.getByText('seed-0', { exact: true })).toHaveCount(0);
 
-    const list = page.locator('div.h-full.overflow-y-auto').first();
+    const list = page.locator('div.overflow-y-auto', { has: page.locator('[data-message-id]') }).last();
 
     // Scroll to top repeatedly until the oldest message renders.
     //

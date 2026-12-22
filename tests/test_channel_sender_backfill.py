@@ -8,7 +8,7 @@ from app.repository import ContactRepository, MessageRepository
 @pytest.mark.asyncio
 async def test_backfill_sets_sender_key_on_matching_messages(test_db):
     """Channel messages with a matching sender_name get sender_key backfilled."""
-    pub_key = "a1b2c3d3ba9f5fa8705b9845fe11cc6f01d1d49caaf4d122ac7121663c5beec7"
+    pub_key = "a1b2c398b5c6496b8f6bce0ba97985b6c2984da323cdadc9be1f1da4f38ab51a"
     channel_key = "AA" * 16
 
     # Store channel messages before the contact is known (sender_key=NULL)

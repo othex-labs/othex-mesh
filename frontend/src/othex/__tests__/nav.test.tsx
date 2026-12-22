@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 import type { Conversation } from '../../types';
 import {
   activeOthexNav,
   navigateOthex,
+  openRadioControls,
   OTHEX_MOBILE_PRIMARY,
   OTHEX_NAV_GROUPS,
   OTHEX_NAV_ITEMS,
@@ -485,6 +486,26 @@ describe('nav lists', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Network' }));
     expect(onSidebarOpenChange).toHaveBeenCalledWith(false);
     expect(getOthexRoute()).toEqual({ page: 'network' });
+  });
+
+  it('closes Settings before it opens the controls of a radio', async () => {
+    installHistoryBridge();
+    const closed: string[] = [];
+    const { shell } = fakeShell({
+      showSettings: true,
+      onCloseSettingsView: () => {
+        expect(getOthexRoute()).toBeNull(); // Settings would lie over the page
+        closed.push('settings');
+      },
+    });
+    function Harness() {
+      useOthexShell(shell);
+      return null;
+    }
+    render(<Harness />);
+    act(() => openRadioControls(3));
+    expect(closed).toEqual(['settings']);
+    await waitFor(() => expect(getOthexRoute()).toEqual({ page: 'radio', arg: '3' }));
   });
 
   it('sidebar shows the radio pages under a Radio title with short labels that fit', () => {

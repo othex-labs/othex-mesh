@@ -6,6 +6,7 @@ from typing import Any
 from meshcore import EventType
 from meshcore.packets import CommandType
 
+from app.othex import onair
 from app.region_scope import normalize_region_scope
 
 logger = logging.getLogger(__name__)
@@ -38,7 +39,32 @@ async def set_radio_flood_scope(mc, scope: str | None, *, fw_ver: int | None = N
       default scope. ``fw_ver=None`` (version unknown) is treated conservatively as
       unsupported so we never emit a frame the radio might reject.
     """
+    # Othex: what the radio took is noted on the connection (see app.othex.onair)
     normalized_scope = normalize_region_scope(scope)
+    before = onair.writing(mc, onair.REGION)
+    result = await _write_flood_scope(mc, normalized_scope, fw_ver)
+    if result is not None and getattr(result, "type", None) != EventType.ERROR:
+        onair.note(mc, onair.REGION, normalized_scope)
+    elif radio_said_no(result):
+        onair.note(mc, onair.REGION, before)
+    return result
+
+
+def not_taken(result: Any) -> Any | None:
+    """Othex: why a region or path write does not count as done; None when it does."""
+    if result is None:
+        return "no answer from the radio"
+    return result.payload if result.type == EventType.ERROR else None
+
+
+def radio_said_no(result: Any) -> bool:
+    """Othex: the radio itself said no (older firmware does), so nothing changed. Any
+    other error comes from the library: no answer, and the write may have arrived."""
+    payload = getattr(result, "payload", None)
+    return isinstance(payload, dict) and "error_code" in payload
+
+
+async def _write_flood_scope(mc, normalized_scope: str, fw_ver: int | None) -> Any:
     if normalized_scope:
         return await mc.commands.set_flood_scope(normalized_scope)
 

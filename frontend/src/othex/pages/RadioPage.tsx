@@ -1,19 +1,25 @@
 import { useState } from 'react';
 
+import { Button } from '../../components/ui/button';
 import type { Channel } from '../../types';
-import { useConfirm } from '../ConfirmDialog';
-import { useOthexShellContext } from '../nav';
+import { useConfirm, type ConfirmRequest } from '../ConfirmDialog';
+import { useOthexShellContext, type OthexShell } from '../nav';
 import { useOthexData, type RadioWriteStatus } from '../networkApi';
-import type { OthexRadio } from '../radioChoice';
+import { openOthexPage } from '../navStore';
+import { type OthexRadio } from '../radioChoice';
+import { PageRadioSwitcher } from '../RadioSwitcher';
 import { PageHeader, PageSkeleton, Section, SectionGroup } from '../ui';
-import { useRadios } from '../useRadios';
+import { useChosenRadio, useRadios } from '../useRadios';
 import { BackupSection } from '../radio/BackupSection';
 import { ConnectionSection, connectionSummary } from '../radio/ConnectionSection';
+import { UnreadNote } from '../radio/bits';
+import { ExtraRadioControls } from '../radio/ExtraRadioControls';
 import {
   radioApi,
   useRadioPageState,
   type AutoAddSettings,
   type ConnectionState,
+  type RadioPageState,
 } from '../radio/radioApi';
 import { autoAddSummary } from '../radio/radioFacts';
 import {
@@ -61,7 +67,7 @@ export function radioLockNote(status: RadioWriteStatus): string | null {
 
 /**
  * The name the page uses for the radio it controls. With several radios
- * online it says which one (these controls always act on the main radio).
+ * online it says which one (the main radio; other radios have their own controls).
  */
 export function radioDisplayName(
   configName: string | null | undefined,
@@ -91,19 +97,26 @@ export const SECTION_ORDER = [
   'connection',
 ] as const;
 
-export default function RadioPage() {
+/**
+ * Radio controls for one radio at a time. `arg` is the radio's id in the profile
+ * (#othex/radio/2); without it the page opens on the radio that sends, else the main one.
+ */
+export default function RadioPage({ arg }: { arg?: string }) {
   const shell = useOthexShellContext();
-  const s = shell?.settingsProps;
   const page = useRadioPageState();
-  const summary = useOthexData((signal) => radioApi.summary(false, signal), [], 60_000);
-  const radios = useRadios();
+  const list = useRadios();
+  const chosen = useChosenRadio();
   const { confirm, dialog } = useConfirm();
-  const { form, set, adopt } = useRadioForm(s?.config ?? null, s?.appSettings ?? null);
-  const [openId, setOpenId] = useState<string | null>(null);
-  const [conn, setConn] = useState<{ state: ConnectionState; at: number } | null>(null);
-  const [autoAdd, setAutoAdd] = useState<AutoAddSettings | null>(null);
 
-  if (!shell || !s) {
+  const wanted = arg ? Number(arg) : chosen;
+  const radios = list?.radios ?? [];
+  // An old link, or the radio was removed meanwhile: say so, never show another radio's controls
+  const gone = arg !== undefined && arg !== '' && !radios.some((r) => r.id === wanted);
+  const shown = gone
+    ? null
+    : (radios.find((r) => r.id === wanted) ?? radios.find((r) => r.is_primary) ?? null);
+
+  if (!shell || (wanted !== null && list === null)) {
     return <PageSkeleton label="Loading radio controls" header rows={6} className="p-4 md:p-6" />;
   }
 
@@ -111,38 +124,16 @@ export default function RadioPage() {
   const lockNote = radioLockNote(page.writeStatus);
   const locked = lockNote !== null;
   const protect = page.protect === true;
-  const radioName = radioDisplayName(s.config?.name, radios?.radios);
-  const connected = Boolean(s.health?.radio_connected);
-  // a pause/resume answer wins until the next summary read
-  const connection =
-    conn && conn.at >= (summary.updatedAt ?? 0) ? conn.state : (summary.data?.connection ?? null);
-  const channels: Channel[] = shell.sidebarProps.channels;
-  const contacts = shell.sidebarProps.contacts;
-
-  const ctx: RadioCtx | null =
-    s.config && form
-      ? {
-          form,
-          set,
-          adopt,
-          config: s.config,
-          app: s.appSettings,
-          s,
-          locked,
-          protect,
-          scheduler: page.scheduler ?? summary.data?.scheduler ?? null,
-          radioName,
-          connected,
-          confirm,
-        }
-      : null;
-
-  const waiting = <PageSkeleton label="Waiting for the radio settings" rows={3} />;
-  const slotsMap = summary.data?.slots;
 
   return (
     <div className="mx-auto max-w-3xl space-y-4 p-4 md:p-6" data-testid="othex-radio-page">
       <PageHeader title="Radio controls" summary="Every control asks before it sends." />
+
+      <PageRadioSwitcher
+        radios={radios}
+        value={shown?.id ?? null}
+        onChange={(id) => openOthexPage({ page: 'radio', arg: String(id) })}
+      />
 
       {protect && (
         <p className="text-sm text-muted-foreground" data-testid="othex-radio-protected">
@@ -161,12 +152,106 @@ export default function RadioPage() {
         </p>
       )}
 
+      {gone ? (
+        <div className="space-y-3 rounded-[10px] bg-card px-4 py-3" role="status">
+          <p className="text-sm">This radio is no longer in your profile.</p>
+          <Button variant="outline" onClick={() => openOthexPage({ page: 'radio' })}>
+            Open radio controls
+          </Button>
+        </div>
+      ) : shown && !shown.is_primary ? (
+        <ExtraRadioControls
+          key={shown.id}
+          radio={shown}
+          shell={shell}
+          locked={locked}
+          protect={protect}
+          confirm={confirm}
+        />
+      ) : (
+        <MainRadioControls
+          shell={shell}
+          page={page}
+          radios={radios}
+          locked={locked}
+          protect={protect}
+          confirm={confirm}
+        />
+      )}
+      {dialog}
+    </div>
+  );
+}
+
+function MainRadioControls({
+  shell,
+  page,
+  radios,
+  locked,
+  protect,
+  confirm,
+}: {
+  shell: OthexShell;
+  page: RadioPageState;
+  radios: OthexRadio[];
+  locked: boolean;
+  protect: boolean;
+  confirm: (req: ConfirmRequest) => Promise<boolean>;
+}) {
+  const s = shell.settingsProps;
+  const summary = useOthexData((signal) => radioApi.summary(false, signal), [], 60_000);
+  const { form, set, adopt } = useRadioForm(s.config ?? null, s.appSettings ?? null);
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [conn, setConn] = useState<{ state: ConnectionState; at: number } | null>(null);
+  const [autoAdd, setAutoAdd] = useState<AutoAddSettings | null>(null);
+
+  const radioName = radioDisplayName(s.config?.name, radios);
+  const connected = Boolean(s.health?.radio_connected);
+  // without settings from before it is a failed read only once the radio is set up
+  const readable = connected && (s.config !== null || !s.health?.radio_initializing);
+  const unread = readable ? s.configError : null;
+  // a pause/resume answer wins until the next summary read
+  const connection =
+    conn && conn.at >= (summary.updatedAt ?? 0) ? conn.state : (summary.data?.connection ?? null);
+  const channels: Channel[] = shell.sidebarProps.channels;
+  const contacts = shell.sidebarProps.contacts;
+
+  const ctx: RadioCtx | null =
+    s.config && form
+      ? {
+          form,
+          set,
+          adopt,
+          config: s.config,
+          app: s.appSettings,
+          s,
+          locked: locked || Boolean(unread),
+          protect,
+          scheduler: page.scheduler ?? summary.data?.scheduler ?? null,
+          radioName,
+          connected,
+          confirm,
+        }
+      : null;
+
+  const waiting = <PageSkeleton label="Waiting for the radio settings" rows={3} />;
+  const slotsMap = summary.data?.slots;
+
+  return (
+    <>
       <RadioSummaryCard
         config={s.config}
         health={s.health}
         summary={summary.data}
         radioName={radioName}
       />
+      {unread && (
+        <UnreadNote
+          reason={unread}
+          shown={s.config !== null}
+          onRetry={() => void s.onReadConfig?.()}
+        />
+      )}
 
       <SectionGroup openId={openId} onOpenChange={setOpenId}>
         <Section
@@ -242,7 +327,11 @@ export default function RadioPage() {
           {ctx ? <MessagingSection ctx={ctx} /> : waiting}
         </Section>
         <Section id="autoadd" title="Auto-add contacts" summary={autoAddSummary(autoAdd)}>
-          {ctx ? <AutoAddSection ctx={ctx} onRead={setAutoAdd} /> : waiting}
+          {ctx ? (
+            <AutoAddSection key={ctx.config.public_key} ctx={ctx} onRead={setAutoAdd} />
+          ) : (
+            waiting
+          )}
         </Section>
         <Section
           id="backup"
@@ -250,6 +339,7 @@ export default function RadioPage() {
           summary="Download what the radio holds, share link and QR"
         >
           <BackupSection
+            key={s.config?.public_key ?? ''}
             radioName={radioName}
             confirm={confirm}
             device={s.config?.public_key ?? null}
@@ -272,7 +362,6 @@ export default function RadioPage() {
           />
         </Section>
       </SectionGroup>
-      {dialog}
-    </div>
+    </>
   );
 }

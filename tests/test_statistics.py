@@ -329,13 +329,13 @@ class TestPathHashWidthStats:
             (
                 now,
                 bytes.fromhex(
-                    "1540cab3b15626481a5ba64247ab25766e410b026e0678a32da9f0c3946fae5b714cab170f"
+                    "1540cac00e327d7f0d741327899f1e5161de8c21080678a32da9f0c3946fae5b714cab170f"
                 ),
                 b"\x22" * 32,
             ),
             (
                 now,
-                bytes.fromhex("15833fa002860ccae0eed9ca78b9ab0775d477c1f6490a398bf4edc75240"),
+                bytes.fromhex("1583a10001b20002c30003ca4fd731bebe0a08e478a552ad2ae724e79010"),
                 b"\x33" * 32,
             ),
             (now, bytes.fromhex("09C1AABBCC"), b"\x44" * 32),

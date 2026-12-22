@@ -324,6 +324,17 @@ export function navigateOthex(id: OthexNavId, shell: OthexShell | null = shellRe
   }
 }
 
+/** Radio controls of one radio, closing Settings first: it lies over every page. */
+export function openRadioControls(id: number): void {
+  const shell = shellRef;
+  const go = () => {
+    shell?.onSidebarOpenChange(false);
+    openOthexPage({ page: 'radio', arg: String(id) });
+  };
+  if (shell?.showSettings) afterSettingsClose(shell.onCloseSettingsView, go);
+  else go();
+}
+
 /** Open a conversation-backed view (map, packets, a tool), closing Settings first. */
 export function openConversationView(
   conv: Conversation,

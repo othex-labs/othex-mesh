@@ -8,6 +8,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from app.fanout.base import FanoutModule, get_fanout_message_text
 from app.path_utils import split_path_hex
+from app.safe_log import describe  # Othex
 
 logger = logging.getLogger(__name__)
 
@@ -178,10 +179,13 @@ def _send_sync(urls_raw: str, body: str, *, preserve_identity: bool, markdown: b
         return False
 
     notifier = apprise_lib.Apprise()
-    for url in urls:
+    for number, url in enumerate(urls, 1):
         if preserve_identity:
             url = _normalize_discord_url(url)
-        notifier.add(url)
+        if not notifier.add(url):  # Othex: which one, without the address (its token)
+            logger.warning(
+                "Apprise address %d of %d is not valid and was left out", number, len(urls)
+            )
 
     body_fmt = NotifyFormat.MARKDOWN if markdown else NotifyFormat.TEXT
     return bool(notifier.notify(title="", body=body, body_format=body_fmt))
@@ -270,14 +274,14 @@ class AppriseModule(FanoutModule):
                     self.config_id,
                     attempt + 1,
                     _MAX_SEND_ATTEMPTS,
-                    exc,
+                    describe(exc),  # Othex: its text can quote the address with its token
                 )
             if attempt < _MAX_SEND_ATTEMPTS - 1:
                 await asyncio.sleep(_RETRY_DELAY_S)
 
         # All attempts exhausted
         if last_exc is not None:
-            self._set_last_error(str(last_exc))
+            self._set_last_error(describe(last_exc))
         else:
             self._set_last_error("Apprise notify returned failure")
 

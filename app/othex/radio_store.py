@@ -68,7 +68,15 @@ CREATE TABLE IF NOT EXISTS othex_radio_contacts (
     last_heard INTEGER,
     PRIMARY KEY (radio_id, public_key)
 );
+CREATE TABLE IF NOT EXISTS othex_settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
 """
+SEEN_WRITE_SECONDS = 30  # a radio seen again this soon is not written again
+DEFAULT_RADIO_KEY = "default_send_radio"
+NEW_SINCE_KEY = "radio_new_since:"  # + radio id: when another radio took its place
 
 _RADIO_COLUMNS = (
     "id, label, transport, address, port, pubkey, name, last_seen, enabled, is_primary, created_at"
@@ -221,6 +229,9 @@ async def ensure_profile_name(name: str) -> None:
     """Name the profile after the first node name seen; never overwrite."""
     if not name:
         return
+    async with db.readonly() as conn:
+        if await _scalar(conn, "SELECT 1 FROM othex_profile WHERE id = 1", ()):
+            return
     async with db.tx() as conn:
         async with conn.execute(
             "INSERT OR IGNORE INTO othex_profile (id, name, updated_at) VALUES (1, ?, ?)",
@@ -253,7 +264,9 @@ async def get_radio(radio_id: int) -> dict | None:
 async def ensure_primary(transport: str, address: str | None, port: int | None) -> int:
     """Create or refresh the row that mirrors the core app's own (primary) radio."""
     async with db.tx() as conn:
-        async with conn.execute("SELECT id FROM othex_radios WHERE is_primary = 1") as cur:
+        async with conn.execute(
+            "SELECT id, transport, address, port FROM othex_radios WHERE is_primary = 1"
+        ) as cur:
             row = await cur.fetchone()
         if row is None:
             async with conn.execute(
@@ -268,7 +281,21 @@ async def ensure_primary(transport: str, address: str | None, port: int | None) 
             (transport, address, port, row["id"]),
         ):
             pass
+        if (row["transport"], row["address"], row["port"]) != (transport, address, port):
+            await _forget_reach(conn, int(row["id"]))
         return int(row["id"])
+
+
+# The key each radio of the profile holds now, as far as this run has seen a change:
+# None once it was removed, "" while it is not known (moved to another connection).
+# Read without waiting, right before the bot transmits.
+_key_now: dict[int, str | None] = {}
+
+
+def still_own(radio_id: int, pubkey: str | None) -> bool:
+    """Is this radio, with this key, still in the profile?"""
+    key = (pubkey or "").lower()
+    return bool(key) and _key_now.get(radio_id, key) == key
 
 
 async def add_radio(
@@ -294,12 +321,65 @@ async def update_radio(radio_id: int, **fields: Any) -> dict | None:
         if "enabled" in sets:
             sets["enabled"] = int(bool(sets["enabled"]))
         cols = ", ".join(f"{k} = ?" for k in sets)
+        moved = bool({"transport", "address", "port"} & set(sets))
         async with db.tx() as conn:
             async with conn.execute(
                 f"UPDATE othex_radios SET {cols} WHERE id = ?", (*sets.values(), radio_id)
             ):
                 pass
+            if moved:  # with the new connection, or not at all
+                await _forget(conn, radio_id)
+        if moved:
+            _key_now[radio_id] = ""
     return await get_radio(radio_id)
+
+
+async def forget_identity(radio_id: int) -> None:
+    """Another radio may answer on this connection: its key and name count again (for the
+    bot, above all) once it has said who it is."""
+    async with db.tx() as conn:
+        await _forget(conn, radio_id)
+    _key_now[radio_id] = ""
+
+
+async def _forget(conn, radio_id: int) -> None:
+    async with conn.execute(
+        "UPDATE othex_radios SET pubkey = NULL, name = NULL WHERE id = ?", (radio_id,)
+    ):
+        pass
+    await _forget_reach(conn, radio_id)
+
+
+async def _forget_reach(conn, radio_id: int) -> None:
+    """Which contacts the radio before could reach says nothing about the one there now.
+    The heard-by rows stay as history; ``contact_freshness`` counts only newer ones.
+
+    Times are whole seconds. What the radio before heard in this very second is dated one
+    second back, so the first packet of the new one counts at once."""
+    async with conn.execute("DELETE FROM othex_radio_contacts WHERE radio_id = ?", (radio_id,)):
+        pass
+    now = int(time.time())
+    async with conn.execute(
+        "INSERT INTO othex_settings (key, value, updated_at) VALUES (?, ?, ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        (f"{NEW_SINCE_KEY}{radio_id}", str(now - 1), now),
+    ):
+        pass
+    async with conn.execute(
+        "UPDATE othex_message_heard SET heard_at = ? WHERE radio_id = ? AND heard_at >= ?",
+        (now - 1, radio_id, now),
+    ):
+        pass
+    # The routes in the core app's own contacts were learned by the main radio before: from
+    # another place they lead nowhere. The new one's are read from it right after this. A route
+    # that someone set by hand stays.
+    async with conn.execute(
+        "UPDATE contacts SET direct_path = NULL, direct_path_len = -1, "
+        "direct_path_hash_mode = -1, direct_path_updated_at = NULL WHERE direct_path_len >= 0 "
+        "AND EXISTS (SELECT 1 FROM othex_radios WHERE id = ? AND is_primary = 1)",
+        (radio_id,),
+    ):
+        pass
 
 
 async def delete_radio(radio_id: int) -> None:
@@ -311,16 +391,85 @@ async def delete_radio(radio_id: int) -> None:
             pass
         async with conn.execute("DELETE FROM othex_radio_contacts WHERE radio_id = ?", (radio_id,)):
             pass
-
-
-async def set_identity(radio_id: int, pubkey: str | None, name: str | None, seen_at: int) -> None:
-    async with db.tx() as conn:
         async with conn.execute(
-            "UPDATE othex_radios SET pubkey = COALESCE(?, pubkey), name = COALESCE(?, name), "
-            "last_seen = ? WHERE id = ?",
-            (pubkey.lower() if pubkey else None, name or None, seen_at, radio_id),
+            "DELETE FROM othex_settings WHERE key = ?", (f"{NEW_SINCE_KEY}{radio_id}",)
         ):
             pass
+    _key_now[radio_id] = None
+
+
+async def get_default_radio() -> int | None:
+    """The radio that sends unless another is picked; None: best radio (auto)."""
+    async with db.readonly() as conn:
+        return await _scalar(
+            conn,
+            "SELECT r.id FROM othex_settings s JOIN othex_radios r ON r.id = CAST(s.value AS INTEGER) "
+            "WHERE s.key = ?",
+            (DEFAULT_RADIO_KEY,),
+        )
+
+
+async def set_default_radio(radio_id: int | None) -> bool:
+    """False (nothing saved) when the profile has no such radio."""
+    async with db.tx() as conn:
+        if radio_id is None:
+            async with conn.execute(
+                "DELETE FROM othex_settings WHERE key = ?", (DEFAULT_RADIO_KEY,)
+            ):
+                return True
+        async with conn.execute(
+            "INSERT INTO othex_settings (key, value, updated_at) "
+            "SELECT ?, CAST(id AS TEXT), ? FROM othex_radios WHERE id = ? "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            (DEFAULT_RADIO_KEY, int(time.time()), radio_id),
+        ) as cur:
+            return cur.rowcount > 0
+
+
+async def set_identity(radio_id: int, pubkey: str | None, name: str | None, seen_at: int) -> bool:
+    """True when it took the place of another radio: what that one had learned is forgotten.
+
+    ``name``: "" is a radio without a name, None one that did not say it."""
+    replaced = False
+    if not await _identity_is(radio_id, pubkey, name, seen_at):
+        replaced = await _write_identity(radio_id, pubkey, name, seen_at)
+    if pubkey and _key_now.get(radio_id, "") is not None:  # not after a removal
+        _key_now[radio_id] = pubkey.lower()
+    return replaced
+
+
+async def _identity_is(radio_id: int, pubkey: str | None, name: str | None, seen_at: int) -> bool:
+    """Nothing to write: asked with every look at the radios and every pick for a DM."""
+    async with db.readonly() as conn:
+        async with conn.execute(
+            "SELECT pubkey, name, last_seen FROM othex_radios WHERE id = ?", (radio_id,)
+        ) as cur:
+            row = await cur.fetchone()
+    return (
+        row is not None
+        and (not pubkey or row["pubkey"] == pubkey.lower())
+        and (name is None or row["name"] == name)
+        and row["last_seen"] is not None
+        and abs(seen_at - row["last_seen"]) < SEEN_WRITE_SECONDS
+    )
+
+
+async def _write_identity(
+    radio_id: int, pubkey: str | None, name: str | None, seen_at: int
+) -> bool:
+    async with db.tx() as conn:
+        before = await _scalar(conn, "SELECT pubkey FROM othex_radios WHERE id = ?", (radio_id,))
+        another = bool(pubkey) and before != pubkey.lower()
+        if another and before:  # another radio answers there
+            await _forget_reach(conn, radio_id)
+        async with conn.execute(
+            "UPDATE othex_radios SET pubkey = COALESCE(?, pubkey), "
+            "name = COALESCE(?, CASE WHEN ? THEN NULL ELSE name END), "  # not the name of the
+            "last_seen = ? WHERE id = ?",  # radio before, when the new one has none
+            (pubkey.lower() if pubkey else None, name, another, seen_at, radio_id),
+        ):
+            pass
+    return another and bool(before)
 
 
 async def touch_last_seen(radio_id: int, seen_at: int) -> None:
@@ -544,16 +693,20 @@ async def contact_freshness(public_key: str, primary_id: int | None) -> dict[int
         async with conn.execute(
             "SELECT h.radio_id, MAX(h.heard_at) AS ts FROM othex_message_heard h "
             "JOIN messages m ON m.id = h.message_id "
+            "LEFT JOIN othex_settings s ON s.key = ? || h.radio_id "
             "WHERE m.type = 'PRIV' AND m.conversation_key = ? AND m.outgoing = 0 "
-            "AND h.kind = 'received' GROUP BY h.radio_id",
-            (key,),
+            "AND h.kind = 'received' AND h.heard_at > COALESCE(CAST(s.value AS INTEGER), 0) "
+            "GROUP BY h.radio_id",
+            (NEW_SINCE_KEY, key),
         ) as cur:
             for r in await cur.fetchall():
                 bump(r["radio_id"], r["ts"])
         if primary_id is not None:
             async with conn.execute(
-                "SELECT direct_path_len, direct_path_updated_at FROM contacts WHERE public_key = ?",
-                (key,),
+                "SELECT c.direct_path_len, c.direct_path_updated_at FROM contacts c "
+                "LEFT JOIN othex_settings s ON s.key = ? WHERE c.public_key = ? "
+                "AND c.direct_path_updated_at > COALESCE(CAST(s.value AS INTEGER), 0)",
+                (f"{NEW_SINCE_KEY}{primary_id}", key),
             ) as cur:
                 r = await cur.fetchone()
             if r is not None and r["direct_path_len"] is not None and r["direct_path_len"] >= 0:

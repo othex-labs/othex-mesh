@@ -7,7 +7,7 @@ import {
 } from '../utils/rawPacketStats';
 import type { RawPacket } from '../types';
 
-const TEXT_MESSAGE_PACKET = '09046F17C47ED00A13E16AB5B94B1CC2D1A5059C6E5A6253C60D';
+const TEXT_MESSAGE_PACKET = '090401020304D00A431D76BC1E5D35CBD53F31435BF75647EE09';
 
 function createSession(
   overrides: Partial<RawPacketStatsSessionState> = {}

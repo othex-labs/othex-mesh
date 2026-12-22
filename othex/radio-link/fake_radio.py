@@ -437,6 +437,20 @@ class FakeRadio:
             if len(f) >= 3:
                 self.autoadd["max_hops"] = min(f[2], 64)
             return self._ok()
+        if code == 8:
+            self.name = self.self_node.name = f[1:32].decode(errors="ignore").rstrip("\0")
+            return self._ok()
+        if code == 11 and len(f) >= 11:
+            freq, bw = struct.unpack("<II", f[1:9])
+            self.radio.update(freq=freq, bw=bw, sf=f[9], cr=f[10])
+            return self._ok()
+        if code == 12 and len(f) >= 2:
+            self.radio["tx"] = f[1]
+            return self._ok()
+        if code == 14 and len(f) >= 9:
+            lat, lon = struct.unpack("<ii", f[1:9])
+            self.self_node.lat, self.self_node.lon = lat / 1e6, lon / 1e6
+            return self._ok()
         if code == 38 and len(f) >= 2:
             self.other["manual_add"] = f[1]
             if len(f) >= 3:
@@ -446,8 +460,15 @@ class FakeRadio:
             if len(f) >= 5:
                 self.other["multi_acks"] = f[4]
             return self._ok()
+        if code == 61 and len(f) >= 3:
+            self.path_hash_mode = f[2]
+            return self._ok()
         if code == 64:
             return [bytes([28]) + bytes(31) + bytes(16)]
+        if code == 24 and len(f) >= 65:  # a new identity, in use at once
+            self.prv = f[1:65]
+            self.pub = nacl.bindings.crypto_scalarmult_ed25519_base_noclamp(f[1:33])
+            return self._ok()
         if code == 28:
             return self._err(2)
         if code == 42:

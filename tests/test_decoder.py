@@ -291,13 +291,13 @@ class TestGroupTextDecryption:
 class TestPathDecryption:
     """Test PATH payload decryption against the firmware wire format."""
 
-    WORKED_PATH_PACKET = bytes.fromhex("22007EDE577469F4134F9B00EDD57EB4353A1B5999B7")
+    WORKED_PATH_PACKET = bytes.fromhex("22007E23ACDC4D0E0C9053A6F0344F6CC0A9A54EDBE5")
     WORKED_PATH_SENDER_PRIV = bytes.fromhex(
-        "489E11DCC0A5E037E65C90D2327AA11A42EAFE0C9F68DEBE82B0F71C88C0874B"
-        "CC291D9B2B98A54F5C1426B7AB8156B0D684EAA4EBA755AC614A9FD32B74C308"
+        "404B200A010FECC7718719DD2D91FA4E69C98BB5C809A3BA9E9E5615348E7059"
+        "19CEA666DF448EF4541095624C293715C55D132F0D55D8014C21D3189341C9F0"
     )
     WORKED_PATH_DEST_PUB = bytes.fromhex(
-        "7e23132922070404863fe855248ce414b64012c891342c1fc7ee5bd3d51ea405"
+        "7e2c04d8ae5b15b79f1995afb0cac61714703ba2af5af67f818a5ff7e57dae25"
     )
 
     @staticmethod
@@ -377,7 +377,7 @@ class TestPathDecryption:
 
         assert result is not None
         assert result.dest_hash == "7e"
-        assert result.src_hash == "de"
+        assert result.src_hash == "23"
         assert result.returned_path == b""
         assert result.returned_path_len == 0
         assert result.returned_path_hash_mode == 0
@@ -388,10 +388,10 @@ class TestTryDecryptPath:
     """Test the full PATH decryption wrapper."""
 
     OUR_PRIV = bytes.fromhex(
-        "58BA1940E97099CBB4357C62CE9C7F4B245C94C90D722E67201B989F9FEACF7B"
-        "77ACADDB84438514022BDB0FC3140C2501859BE1772AC7B8C7E41DC0F40490A1"
+        "B0B36F918BA89016C99689B0CFFFAAB50FD0CAD5C722D13BED0B544011F09C46"
+        "A279FEF24CE02ABE179C203856AA50D7C2CE7AEB44A33ABA9D3D65BEF13C974B"
     )
-    THEIR_PUB = bytes.fromhex("a1b2c3d3ba9f5fa8705b9845fe11cc6f01d1d49caaf4d122ac7121663c5beec7")
+    THEIR_PUB = bytes.fromhex("a1b2c398b5c6496b8f6bce0ba97985b6c2984da323cdadc9be1f1da4f38ab51a")
 
     @classmethod
     def _make_path_packet(
@@ -493,33 +493,32 @@ class TestTryDecryptPacket:
         assert result is None
 
 
-class TestRealWorldPackets:
-    """Test with real captured packets to ensure decoder matches protocol."""
+class TestWholePackets:
+    """Test with whole packets (synthetic, in the real wire format)."""
 
-    def test_decrypt_six77_channel_message(self):
-        """Decrypt a real packet from #six77 channel."""
-        # Real packet captured from #six77 hashtag channel
+    def test_decrypt_lantern_channel_message(self):
+        """Decrypt a packet from #lantern channel."""
         packet_hex = (
-            "1500E69C7A89DD0AF6A2D69F5823B88F9720731E4B887C56932BF889255D8D926D"
-            "99195927144323A42DD8A158F878B518B8304DF55E80501C7D02A9FFD578D35182"
-            "83156BBA257BF8413E80A237393B2E4149BBBC864371140A9BBC4E23EB9BF203EF"
-            "0D029214B3E3AAC3C0295690ACDB89A28619E7E5F22C83E16073AD679D25FA904D"
-            "07E5ACF1DB5A7C77D7E1719FB9AE5BF55541EE0D7F59ED890E12CF0FEED6700818"
+            "150065332C4B9FF6F93FFA38376DDAB59519E19D3D95FDB68195B70493D62D080F"
+            "C9AA96F1557D6B8914D9E0BFB3482A2D70872111249E8EBF424073FB22355899EE"
+            "67A72B9D7BBF84D711F762BDF097363945A227FD072D3435769CBC7432AE4064C8"
+            "8CDAC56BF7D1FDC4D2F88D6784B7FD7FF92BD7D9CEC78CFE5ECB30099A4F564CCA"
+            "CF430905606B87B864881F2265F16A6D7DC41D03F6AA519C4CDA6C9028D7EA1BA6"
         )
         packet = bytes.fromhex(packet_hex)
 
-        # Verify key derivation: SHA256("#six77")[:16]
-        channel_key = hashlib.sha256(b"#six77").digest()[:16]
-        assert channel_key.hex() == "7aba109edcf304a84433cb71d0f3ab73"
+        # Verify key derivation: SHA256("#lantern")[:16]
+        channel_key = hashlib.sha256(b"#lantern").digest()[:16]
+        assert channel_key.hex() == "6503913e7467e195e3e044b7a8d2f7f5"
 
         # Decrypt the packet
         result = try_decrypt_packet_with_channel_key(packet, channel_key)
 
         assert result is not None
-        assert result.sender == "Flightless🥝"
-        assert "hashtag room is essentially public" in result.message
-        assert result.channel_hash == "e6"
-        assert result.timestamp == 1766604717
+        assert result.sender == "Rowan Node🥝"
+        assert "can read this hashtag room" in result.message
+        assert result.channel_hash == "65"
+        assert result.timestamp == 1766604000
 
 
 class TestAdvertisementParsing:
@@ -529,13 +528,13 @@ class TestAdvertisementParsing:
         """Parse a repeater advertisement with GPS coordinates."""
         from app.decoder import parse_advertisement, parse_packet
 
-        # Repeater packet with lat/lon of 49.02056 / -123.82935
+        # Repeater packet with lat/lon of 1.02056 / -2.82935
         # Flags 0x92: Role=Repeater (2), Location=Yes, Name=Yes
         packet_hex = (
-            "1106538B1CD273868576DC7F679B493F9AB5AC316173E1A56D3388BC3BA75F583F63"
-            "AB0D1BA2A8ABD0BC6669DBF719E67E4C8517BA4E0D6F8C96A323E9D13A77F2630DED"
-            "965A5C17C3EC6ED1601EEFE857749DA24E9F39CBEACD722C3708F433DB5FA9BAF0BA"
-            "F9BC5B1241069290FEEB029A839EF843616E204F204D657368203220F09FA5AB"
+            "110611223344556615CC82AF04C9974D4A7872638E788C62DFB7648358CE75C1BDD5"
+            "F64898A72A4C20BA666927B6AFE38497F67C7C26D14E42AA284E8280427C481362C4"
+            "277B9DF47869CF92481652D3E14F67F68C6DA2507150768D79AA9142B218059D5291"
+            "B4F88A1B8A0A9290920F00DAD3D4FF42697263682048696C6C203220F09FA5AB"
         )
         packet = bytes.fromhex(packet_hex)
 
@@ -545,27 +544,27 @@ class TestAdvertisementParsing:
 
         assert result is not None
         assert (
-            result.public_key == "8576dc7f679b493f9ab5ac316173e1a56d3388bc3ba75f583f63ab0d1ba2a8ab"
+            result.public_key == "15cc82af04c9974d4a7872638e788c62dfb7648358ce75c1bdd5f64898a72a4c"
         )
-        assert result.name == "Can O Mesh 2 🥫"
+        assert result.name == "Birch Hill 2 🥫"
         assert result.device_role == 2  # Repeater
         assert result.timestamp > 0  # Has valid timestamp
         assert result.lat is not None
         assert result.lon is not None
-        assert abs(result.lat - 49.02056) < 0.000001
-        assert abs(result.lon - (-123.82935)) < 0.000001
+        assert abs(result.lat - 1.02056) < 0.000001
+        assert abs(result.lon - (-2.82935)) < 0.000001
 
     def test_parse_chat_node_advertisement_with_gps(self):
         """Parse a chat node advertisement with GPS coordinates."""
         from app.decoder import parse_advertisement, parse_packet
 
-        # Chat node packet with lat/lon of 47.786038 / -122.344096
+        # Chat node packet with lat/lon of 3.786038 / -4.344096
         # Flags 0x91: Role=Chat (1), Location=Yes, Name=Yes
         packet_hex = (
-            "1100AE92564C5C9884854F04F469BBB2BAB8871A078053AF6CF4AA2C014B18CE8A83"
-            "2DBF6669128E9476F36320F21D1B37FF1CF31680F50F4B17EDABCC7CF8C47D3C5E1D"
-            "F3AFD0C8721EA06A8078462EF241DEF80AD6922751F206E3BB121DFB604F4146D60D"
-            "913628D902602DB5F8466C696768746C657373F09FA59D"
+            "11008752D9DAD4E82999F83EE217A1705EAD29102A2F544184D0125C956D4CBF1E7E"
+            "08BE6669C67CECA8D24E726372206BE06C01A61BA63D2315E72B32388E8E7BA04611"
+            "8069BF900D47848E8106B113D969D5139815052DC3F2EADD1B0288C2FB6A49100605"
+            "9136C53900E0B6BDFF526F77616E204E6F6465F09FA59D"
         )
         packet = bytes.fromhex(packet_hex)
 
@@ -575,15 +574,15 @@ class TestAdvertisementParsing:
 
         assert result is not None
         assert (
-            result.public_key == "ae92564c5c9884854f04f469bbb2bab8871a078053af6cf4aa2c014b18ce8a83"
+            result.public_key == "8752d9dad4e82999f83ee217a1705ead29102a2f544184d0125c956d4cbf1e7e"
         )
-        assert result.name == "Flightless🥝"
+        assert result.name == "Rowan Node🥝"
         assert result.device_role == 1  # Chat node
         assert result.timestamp > 0  # Has valid timestamp
         assert result.lat is not None
         assert result.lon is not None
-        assert abs(result.lat - 47.786038) < 0.000001
-        assert abs(result.lon - (-122.344096)) < 0.000001
+        assert abs(result.lat - 3.786038) < 0.000001
+        assert abs(result.lon - (-4.344096)) < 0.000001
 
     def test_parse_advertisement_without_gps(self):
         """Parse an advertisement without GPS coordinates."""
@@ -592,10 +591,10 @@ class TestAdvertisementParsing:
         # Chat node packet without location
         # Flags 0x81: Role=Chat (1), Location=No, Name=Yes
         packet_hex = (
-            "1104D7F9E07A2E38C81F7DC0C1CEDDED6B415B4367CF48F578C5A092CED3490FF0C7"
-            "6EFDF1F5A4BD6669D3D143CFF384D8B3BD950CDCA31C98B7DA789D004D04DED31E16"
-            "B998E1AE352B283EAC8ABCF1F07214EC3BBF7AF3EB8EBF15C00417F2425A259E7CE6"
-            "A875BA0D814D656E6E697344"
+            "110401020304D9EE8867EBFF40E0E5091529A50B32411F08B0E530305E4CEF6971E5"
+            "BF2D1B6214BC6669FD9669F161226E98FAB9A31AFCECAC2507B0EC902AFF278B9098"
+            "67EDFC40A28CA02C50E52EE4EDAD4888777152CF823D613E98740E4276ED9BEB3AFB"
+            "B3077807814A756E69706572"
         )
         packet = bytes.fromhex(packet_hex)
 
@@ -605,9 +604,9 @@ class TestAdvertisementParsing:
 
         assert result is not None
         assert (
-            result.public_key == "2e38c81f7dc0c1cedded6b415b4367cf48f578c5a092ced3490ff0c76efdf1f5"
+            result.public_key == "d9ee8867ebff40e0e5091529a50b32411f08b0e530305e4cef6971e5bf2d1b62"
         )
-        assert result.name == "MennisD"
+        assert result.name == "Juniper"
         assert result.device_role == 1  # Chat node
         assert result.timestamp > 0  # Has valid timestamp
         assert result.lat is None
@@ -619,23 +618,23 @@ class TestAdvertisementParsing:
 
         payload = bytearray()
         payload.extend(
-            bytes.fromhex("f29fdc7c560f9d813d1593a8587fa46a9e7efe2f5506d38c0af41307bf9e517a")
+            bytes.fromhex("bdae07f3ff327e2dabfd5e6f72167bb15c84dd648913fc1d5f34a4c54d577cd0")
         )
         payload.extend((1718749967).to_bytes(4, byteorder="little"))
         payload.extend(bytes(64))
         payload.append(0x92)
         payload.extend((-593497573).to_bytes(4, byteorder="little", signed=True))
         payload.extend((-1659939204).to_bytes(4, byteorder="little", signed=True))
-        payload.extend(b"Tacompton")
+        payload.extend(b"Hazelwood")
         raw_packet = bytes.fromhex("11") + bytes(payload)
 
         result = parse_advertisement(bytes(payload), raw_packet=raw_packet)
 
         assert result is not None
         assert (
-            result.public_key == "f29fdc7c560f9d813d1593a8587fa46a9e7efe2f5506d38c0af41307bf9e517a"
+            result.public_key == "bdae07f3ff327e2dabfd5e6f72167bb15c84dd648913fc1d5f34a4c54d577cd0"
         )
-        assert result.name == "Tacompton"
+        assert result.name == "Hazelwood"
         assert result.device_role == 2
         assert result.lat is None
         assert result.lon is None
@@ -645,10 +644,10 @@ class TestAdvertisementParsing:
         from app.decoder import parse_advertisement, parse_packet
 
         packet_hex = (
-            "1100AE92564C5C9884854F04F469BBB2BAB8871A078053AF6CF4AA2C014B18CE8A83"
-            "2DBF6669128E9476F36320F21D1B37FF1CF31680F50F4B17EDABCC7CF8C47D3C5E1D"
-            "F3AFD0C8721EA06A8078462EF241DEF80AD6922751F206E3BB121DFB604F4146D60D"
-            "913628D902602DB5F8466C696768746C657373F09FA59D"
+            "11008752D9DAD4E82999F83EE217A1705EAD29102A2F544184D0125C956D4CBF1E7E"
+            "08BE6669C67CECA8D24E726372206BE06C01A61BA63D2315E72B32388E8E7BA04611"
+            "8069BF900D47848E8106B113D969D5139815052DC3F2EADD1B0288C2FB6A49100605"
+            "9136C53900E0B6BDFF526F77616E204E6F6465F09FA59D"
         )
         packet = bytes.fromhex(packet_hex)
 
@@ -658,7 +657,7 @@ class TestAdvertisementParsing:
         result = parse_advertisement(info.payload)
         assert result is not None
         assert (
-            result.public_key == "ae92564c5c9884854f04f469bbb2bab8871a078053af6cf4aa2c014b18ce8a83"
+            result.public_key == "8752d9dad4e82999f83ee217a1705ead29102a2f544184d0125c956d4cbf1e7e"
         )
 
     def test_non_advertisement_returns_none(self):
@@ -678,25 +677,25 @@ class TestAdvertisementParsing:
 class TestVerifyAdvertSignature:
     """Ed25519 advertisement signature verification (mirrors firmware Mesh.cpp).
 
-    Uses a real captured advert as the golden compatibility vector: it was signed
-    by a genuine MeshCore device and accepted by firmware, so our verifier must
-    accept it. Corrupting any signed region (pubkey, body, or signature) must be
+    Uses a synthetic advert, signed the way MeshCore devices do it, as the
+    compatibility vector: our verifier must accept it. Corrupting any signed
+    region (pubkey, body, or signature) must be
     rejected — this is the phantom-contact bug in issue #315.
     """
 
-    # Real advert packet (name decodes to "Lightless" + emoji), same vector used
+    # Advert packet (name decodes to "Rowan Node" + emoji), same vector used
     # by test_parse_advertisement_extracts_public_key above.
-    REAL_ADVERT_PACKET = bytes.fromhex(
-        "1100AE92564C5C9884854F04F469BBB2BAB8871A078053AF6CF4AA2C014B18CE8A83"
-        "2DBF6669128E9476F36320F21D1B37FF1CF31680F50F4B17EDABCC7CF8C47D3C5E1D"
-        "F3AFD0C8721EA06A8078462EF241DEF80AD6922751F206E3BB121DFB604F4146D60D"
-        "913628D902602DB5F8466C696768746C657373F09FA59D"
+    ADVERT_PACKET = bytes.fromhex(
+        "11008752D9DAD4E82999F83EE217A1705EAD29102A2F544184D0125C956D4CBF1E7E"
+        "08BE6669C67CECA8D24E726372206BE06C01A61BA63D2315E72B32388E8E7BA04611"
+        "8069BF900D47848E8106B113D969D5139815052DC3F2EADD1B0288C2FB6A49100605"
+        "9136C53900E0B6BDFF526F77616E204E6F6465F09FA59D"
     )
 
     def _payload(self) -> bytes:
         from app.decoder import parse_packet
 
-        info = parse_packet(self.REAL_ADVERT_PACKET)
+        info = parse_packet(self.ADVERT_PACKET)
         assert info is not None
         return info.payload
 
@@ -738,7 +737,7 @@ class TestVerifyAdvertSignature:
 class TestPublicKeyDerivation:
     """Test deriving Ed25519 public key from MeshCore private key."""
 
-    # Test data from real MeshCore keys
+    # Synthetic keys in MeshCore's format (test_synthetic_data.py)
     # The private key's first 32 bytes are the scalar (post-SHA-512 clamped)
     # The public key is derived via scalar × basepoint, NOT from the last 32 bytes
     #
@@ -746,13 +745,13 @@ class TestPublicKeyDerivation:
     # NOT the public key! Standard Ed25519 libraries will give wrong results because
     # they expect a seed, not a raw scalar.
     FACE12_PRIV = bytes.fromhex(
-        "58BA1940E97099CBB4357C62CE9C7F4B245C94C90D722E67201B989F9FEACF7B"
-        "77ACADDB84438514022BDB0FC3140C2501859BE1772AC7B8C7E41DC0F40490A1"
+        "B0B36F918BA89016C99689B0CFFFAAB50FD0CAD5C722D13BED0B544011F09C46"
+        "A279FEF24CE02ABE179C203856AA50D7C2CE7AEB44A33ABA9D3D65BEF13C974B"
     )
     # Expected public key derived from scalar × basepoint
     # Note: This starts with "face12" - the derived public key, NOT the signing prefix
     FACE12_PUB_EXPECTED = bytes.fromhex(
-        "FACE123334789E2B81519AFDBC39A3C9EB7EA3457AD367D3243597A484847E46"
+        "FACE12D20C016F133926DFAB973439982BDB601A18A59ED24152EE0ABB338830"
     )
 
     def test_derive_public_key_from_meshcore_private(self):
@@ -775,15 +774,15 @@ class TestPublicKeyDerivation:
 class TestSharedSecretDerivation:
     """Test ECDH shared secret derivation from Ed25519 keys."""
 
-    # Test data from real MeshCore keys
+    # Synthetic keys in MeshCore's format (test_synthetic_data.py)
     # The private key's first 32 bytes are the scalar (post-SHA-512 clamped)
     # The last 32 bytes are the signing prefix (NOT the public key, though they may match)
     FACE12_PRIV = bytes.fromhex(
-        "58BA1940E97099CBB4357C62CE9C7F4B245C94C90D722E67201B989F9FEACF7B"
-        "77ACADDB84438514022BDB0FC3140C2501859BE1772AC7B8C7E41DC0F40490A1"
+        "B0B36F918BA89016C99689B0CFFFAAB50FD0CAD5C722D13BED0B544011F09C46"
+        "A279FEF24CE02ABE179C203856AA50D7C2CE7AEB44A33ABA9D3D65BEF13C974B"
     )
     # a1b2c3 public key (32 bytes)
-    A1B2C3_PUB = bytes.fromhex("a1b2c3d3ba9f5fa8705b9845fe11cc6f01d1d49caaf4d122ac7121663c5beec7")
+    A1B2C3_PUB = bytes.fromhex("a1b2c398b5c6496b8f6bce0ba97985b6c2984da323cdadc9be1f1da4f38ab51a")
 
     def test_derive_shared_secret_returns_32_bytes(self):
         """Shared secret derivation returns 32-byte value."""
@@ -808,15 +807,15 @@ class TestDirectMessageDecryption:
     # Real test vector from user
     # Payload: [dest_hash:1][src_hash:1][mac:2][ciphertext]
     PAYLOAD = bytes.fromhex(
-        "FAA1295471ADB44A98B13CA528A4B5C4FBC29B4DA3CED477519B2FBD8FD5467C31E5D58B"
+        "FAA12E6144835FA73A54D964DF328B81F8172A01E8F9BA32AB9EBE38D00C45F08C8462CE"
     )
 
     # Keys for deriving shared secret
     FACE12_PRIV = bytes.fromhex(
-        "58BA1940E97099CBB4357C62CE9C7F4B245C94C90D722E67201B989F9FEACF7B"
-        "77ACADDB84438514022BDB0FC3140C2501859BE1772AC7B8C7E41DC0F40490A1"
+        "B0B36F918BA89016C99689B0CFFFAAB50FD0CAD5C722D13BED0B544011F09C46"
+        "A279FEF24CE02ABE179C203856AA50D7C2CE7AEB44A33ABA9D3D65BEF13C974B"
     )
-    A1B2C3_PUB = bytes.fromhex("a1b2c3d3ba9f5fa8705b9845fe11cc6f01d1d49caaf4d122ac7121663c5beec7")
+    A1B2C3_PUB = bytes.fromhex("a1b2c398b5c6496b8f6bce0ba97985b6c2984da323cdadc9be1f1da4f38ab51a")
 
     EXPECTED_MESSAGE = "Hello there, Mr. Face!"
 
@@ -925,19 +924,19 @@ class TestTryDecryptDM:
     # Header byte = (0 << 6) | (2 << 2) | 1 = 0x09
     # Path length = 0
     FULL_PACKET = bytes.fromhex(
-        "0900FAA1295471ADB44A98B13CA528A4B5C4FBC29B4DA3CED477519B2FBD8FD5467C31E5D58B"
+        "0900FAA12E6144835FA73A54D964DF328B81F8172A01E8F9BA32AB9EBE38D00C45F08C8462CE"
     )
 
     # Keys
     FACE12_PRIV = bytes.fromhex(
-        "58BA1940E97099CBB4357C62CE9C7F4B245C94C90D722E67201B989F9FEACF7B"
-        "77ACADDB84438514022BDB0FC3140C2501859BE1772AC7B8C7E41DC0F40490A1"
+        "B0B36F918BA89016C99689B0CFFFAAB50FD0CAD5C722D13BED0B544011F09C46"
+        "A279FEF24CE02ABE179C203856AA50D7C2CE7AEB44A33ABA9D3D65BEF13C974B"
     )
     # FACE12 public key - derived via scalar × basepoint, NOT the last 32 bytes!
     # The last 32 bytes (77AC...) are the signing prefix, not the public key.
-    FACE12_PUB = bytes.fromhex("FACE123334789E2B81519AFDBC39A3C9EB7EA3457AD367D3243597A484847E46")
+    FACE12_PUB = bytes.fromhex("FACE12D20C016F133926DFAB973439982BDB601A18A59ED24152EE0ABB338830")
 
-    A1B2C3_PUB = bytes.fromhex("a1b2c3d3ba9f5fa8705b9845fe11cc6f01d1d49caaf4d122ac7121663c5beec7")
+    A1B2C3_PUB = bytes.fromhex("a1b2c398b5c6496b8f6bce0ba97985b6c2984da323cdadc9be1f1da4f38ab51a")
 
     EXPECTED_MESSAGE = "Hello there, Mr. Face!"
 
@@ -1018,8 +1017,8 @@ class TestTryDecryptDM:
         assert result is None
 
 
-class TestRealWorldDMPacket:
-    """End-to-end test with exact real-world test data."""
+class TestWholeDMPacket:
+    """End-to-end test with a whole DM packet."""
 
     def test_full_dm_decryption_flow(self):
         """
@@ -1032,21 +1031,21 @@ class TestRealWorldDMPacket:
         """
         # Keys
         face12_priv = bytes.fromhex(
-            "58BA1940E97099CBB4357C62CE9C7F4B245C94C90D722E67201B989F9FEACF7B"
-            "77ACADDB84438514022BDB0FC3140C2501859BE1772AC7B8C7E41DC0F40490A1"
+            "B0B36F918BA89016C99689B0CFFFAAB50FD0CAD5C722D13BED0B544011F09C46"
+            "A279FEF24CE02ABE179C203856AA50D7C2CE7AEB44A33ABA9D3D65BEF13C974B"
         )
         # Derived public key (scalar × basepoint) - NOT the signing prefix from bytes 32-64
         # First byte is 0xFA, matching dest_hash in test packet
         face12_pub = bytes.fromhex(
-            "FACE123334789E2B81519AFDBC39A3C9EB7EA3457AD367D3243597A484847E46"
+            "FACE12D20C016F133926DFAB973439982BDB601A18A59ED24152EE0ABB338830"
         )
         a1b2c3_pub = bytes.fromhex(
-            "a1b2c3d3ba9f5fa8705b9845fe11cc6f01d1d49caaf4d122ac7121663c5beec7"
+            "a1b2c398b5c6496b8f6bce0ba97985b6c2984da323cdadc9be1f1da4f38ab51a"
         )
 
         # Full packet with header
         full_packet = bytes.fromhex(
-            "0900FAA1295471ADB44A98B13CA528A4B5C4FBC29B4DA3CED477519B2FBD8FD5467C31E5D58B"
+            "0900FAA12E6144835FA73A54D964DF328B81F8172A01E8F9BA32AB9EBE38D00C45F08C8462CE"
         )
 
         # Decrypt

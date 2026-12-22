@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 from app.models import CONTACT_TYPE_REPEATER, AppSettings
 from app.region_scope import normalize_region_scope
 from app.repository import AppSettingsRepository, ChannelRepository, ContactRepository
+from app.routers.radio import ConfirmedDevice, check_confirmed_device
 from app.telemetry_interval import (
     DEFAULT_TELEMETRY_INTERVAL_HOURS,
     TELEMETRY_INTERVAL_OPTIONS_HOURS,
@@ -70,7 +71,7 @@ class AppSettingsUpdate(BaseModel):
     )
     auto_resend_channel: bool | None = Field(
         default=None,
-        description="Auto-resend channel messages once if no echo heard within 2 seconds",
+        description="Auto-resend channel messages, up to three times, until an echo is heard",
     )
     telemetry_interval_hours: int | None = Field(
         default=None,
@@ -196,11 +197,50 @@ async def get_settings() -> AppSettings:
     return await AppSettingsRepository.get()
 
 
+async def _apply_flood_scope(mc, scope: str, radio_manager) -> bool:
+    """Set the saved region on the radio held. False: it did not take it; the setting stays."""
+    from meshcore import EventType
+
+    from app.services.flood_scope import set_radio_flood_scope
+
+    try:
+        result = await set_radio_flood_scope(mc, scope, fw_ver=radio_manager.firmware_ver_code)
+    except Exception as e:
+        logger.warning("Failed to apply flood_scope to radio: %s", e)
+        return False
+    if result is None or result.type == EventType.ERROR:
+        logger.warning("The radio did not take flood_scope=%r: %s", scope, result)
+        return False
+    logger.info("Applied flood_scope=%r to radio", scope or "(disabled)")
+    return True
+
+
+# Othex: the region belongs to the server and is given to every radio that connects
+REGION_NOT_TAKEN_DETAIL = "The region is saved on the server, but the radio did not confirm it."
+REGION_OTHER_RADIO_DETAIL = (
+    "The region is saved on the server. A different radio connected meanwhile, so nothing was "
+    "written to it."
+)
+
+
+def _region_detail(what: str) -> str:
+    """What happened, and when the radio gets the region after all."""
+    from app.othex import readonly
+
+    if readonly.protect_enabled():
+        return (
+            f"{what} The radio is protected, so it is not written when it connects either. "
+            "To write it now, save another region and then this one again."
+        )
+    return f"{what} It gets it the next time it connects."
+
+
 @router.patch("", response_model=AppSettings)
-async def update_settings(update: AppSettingsUpdate) -> AppSettings:
+async def update_settings(update: AppSettingsUpdate, device: ConfirmedDevice = None) -> AppSettings:
     """Update application settings.
 
-    Settings are persisted to the database and survive restarts.
+    Settings are persisted to the database and survive restarts. Othex: with ``device``
+    a changed region is saved only while that radio is connected, or none is.
     """
     kwargs = {}
     if update.max_radio_contacts is not None:
@@ -278,22 +318,36 @@ async def update_settings(update: AppSettingsUpdate) -> AppSettings:
         flood_scope_changed = True
 
     if kwargs:
-        result = await AppSettingsRepository.update(**kwargs)
+        from app.services.radio_runtime import radio_runtime as radio_manager
 
-        # Apply flood scope to radio immediately if changed
-        if flood_scope_changed:
-            from app.services.flood_scope import set_radio_flood_scope
-            from app.services.radio_runtime import radio_runtime as radio_manager
-
-            if radio_manager.is_connected:
+        problem: HTTPException | None = None  # Othex: told once everything saved is done
+        not_taken = HTTPException(status_code=502, detail=_region_detail(REGION_NOT_TAKEN_DETAIL))
+        if flood_scope_changed and device is not None and radio_manager.is_connected:
+            # Othex: saved and applied while the radio is held, and only on the one
+            # the change was confirmed for
+            async with radio_manager.radio_operation("set_flood_scope") as mc:
+                check_confirmed_device(mc, device)
+                result = await AppSettingsRepository.update(**kwargs)
+                if not await _apply_flood_scope(mc, result.flood_scope, radio_manager):
+                    problem = not_taken
+        else:
+            result = await AppSettingsRepository.update(**kwargs)
+            # Apply flood scope to radio immediately if changed
+            if flood_scope_changed and radio_manager.is_connected:
                 try:
-                    scope = result.flood_scope
                     async with radio_manager.radio_operation("set_flood_scope") as mc:
-                        await set_radio_flood_scope(
-                            mc, scope, fw_ver=radio_manager.firmware_ver_code
-                        )
-                        logger.info("Applied flood_scope=%r to radio", scope or "(disabled)")
+                        check_confirmed_device(mc, device)  # one connected since the check above
+                        if not await _apply_flood_scope(mc, result.flood_scope, radio_manager):
+                            problem = not_taken
+                except HTTPException as e:
+                    other = e.status_code == 409
+                    detail = REGION_OTHER_RADIO_DETAIL if other else REGION_NOT_TAKEN_DETAIL
+                    problem = HTTPException(
+                        status_code=409 if other else 502, detail=_region_detail(detail)
+                    )
+                    logger.warning("Flood_scope not applied to radio: %s", e.detail)
                 except Exception as e:
+                    problem = not_taken
                     logger.warning("Failed to apply flood_scope to radio: %s", e)
 
         # Retroactively tag stored messages when the region list changed. Runs in
@@ -305,6 +359,8 @@ async def update_settings(update: AppSettingsUpdate) -> AppSettings:
             logger.info("known_regions changed; scheduling region backfill")
             asyncio.create_task(backfill_message_regions(result.known_regions))
 
+        if problem is not None and device is not None:
+            raise problem
         return result
 
     return await AppSettingsRepository.get()

@@ -293,11 +293,41 @@ def _build_debug_health_summary(
     )
 
 
+# Othex: only what is named here leaves the radio's answers for the snapshot. Not in it on
+# purpose: the Bluetooth PIN, the public key, the name and the position.
+_SAFE_SELF_INFO = (
+    "adv_type",
+    "tx_power",
+    "max_tx_power",
+    "multi_acks",
+    "adv_loc_policy",
+    "telemetry_mode_base",
+    "telemetry_mode_loc",
+    "telemetry_mode_env",
+    "manual_add_contacts",
+    "radio_freq",
+    "radio_bw",
+    "radio_sf",
+    "radio_cr",
+)
+_SAFE_DEVICE_INFO = (
+    "fw ver",
+    "fw_build",
+    "ver",
+    "model",
+    "max_contacts",
+    "max_channels",
+    "repeat",
+    "path_hash_mode",
+)
+
+
+def _only(info: dict[str, Any] | None, safe: tuple[str, ...]) -> dict[str, Any]:
+    return {key: info[key] for key in safe if key in info} if isinstance(info, dict) else {}
+
+
 def _sanitize_radio_probe_self_info(self_info: dict[str, Any] | None) -> dict[str, Any]:
-    sanitized = dict(self_info or {})
-    sanitized.pop("adv_lat", None)
-    sanitized.pop("adv_lon", None)
-    return sanitized
+    return _only(self_info, _SAFE_SELF_INFO)
 
 
 async def _build_contact_audit(
@@ -350,6 +380,7 @@ async def _probe_radio() -> DebugRadioProbe:
     try:
         async with radio_runtime.radio_operation(
             "debug_support_snapshot",
+            also_starting=True,  # Othex: also why a radio does not get through its start-up
             suspend_auto_fetch=True,
         ) as mc:
             device_info = None
@@ -358,7 +389,7 @@ async def _probe_radio() -> DebugRadioProbe:
 
             device_event = await mc.commands.send_device_query()
             if getattr(device_event, "type", None) == EventType.DEVICE_INFO:
-                device_info = device_event.payload
+                device_info = _only(device_event.payload, _SAFE_DEVICE_INFO)
             else:
                 errors.append(f"send_device_query returned {_event_type_name(device_event)}")
 

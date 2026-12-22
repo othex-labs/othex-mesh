@@ -1,7 +1,7 @@
 """Relative links in the public Markdown pages point at files and headings that exist.
 
 Cheap and offline: web links are not fetched. Covers every Markdown file in the
-repository root, docs/, .github/ and othex/ (Markdown links, images and HTML
+repository root, docs/, .github/, othex/ and frontend/ (Markdown links, images and HTML
 href/src attributes), and the #anchors they name, using GitHub's heading slugs.
 
 Run alone with ``python tests/test_doc_links.py`` (prints each broken link).
@@ -15,7 +15,7 @@ from pathlib import Path
 from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parents[1]
-SCAN_DIRS = ("docs", ".github", "othex")
+SCAN_DIRS = ("docs", ".github", "othex", "frontend")
 SKIP_PARTS = {"node_modules", ".venv", "dist", "data", "__pycache__"}
 
 MD_LINK = re.compile(r"!?\[(?:[^\[\]]|\[[^\]]*\])*\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)")

@@ -86,7 +86,7 @@ sudo usermod -aG dialout $USER
 
 ### First run
 
-Start in listen-only mode: nothing is sent and the radio is not changed.
+Start in listen-only mode: nothing is sent and the radio's settings are not changed. Messages waiting on the radio are still read, which takes them off it.
 
 ```bash
 mkdir -p ~/.config/othex-mesh
@@ -296,11 +296,11 @@ Serial passthrough needs rootful Docker (the usual install, run with `sudo`). Ro
 
 ### Your data
 
-`./data` next to `docker-compose.yml` is mounted as `/app/data` in the container. The database is `./data/meshcore.db`. Remove the container as often as you like; your messages and settings stay in `./data`.
+`./data` next to `docker-compose.yml` is mounted as `/app/data` in the container. The database is `./data/meshcore.db`, and the session for shared pictures is `./data/meshpic-session.json`. Remove the container as often as you like; your messages and settings stay in `./data`.
 
 ### HTTPS
 
-When you let the setup script make a self-signed certificate, Othex Mesh serves HTTPS on port 8444: open `https://<host address>:8444` and accept the certificate warning once. Without it, it serves plain HTTP on port 8000.
+When you let the setup script make a self-signed certificate, Othex Mesh serves HTTPS on port 8444: open `https://<host address>:8444` and accept the certificate warning once. Without it, it serves plain HTTP on port 8000. Signing in then works only at `http://localhost:8000` on that computer, or through an SSH tunnel to it (`ssh -L 8000:localhost:8000 you@host`), because browsers keep the login only over HTTPS or on localhost.
 
 To use your own certificate, mount it and start uvicorn with it in `docker-compose.yml`:
 
@@ -333,6 +333,12 @@ sudo docker compose up -d
 
 ### Update with Docker
 
+From 1.2.0 or older, and only if you shared pictures through meshpic.org: their session was kept inside the container, which an update replaces. Copy it to your data folder first, or the pictures you shared so far no longer show under your uploads:
+
+```bash
+sudo docker compose exec -T othex-mesh sh -c 'cp -p ~/.config/othex-mesh/meshpic-session.json /app/data/'
+```
+
 With an image you build (the setup script):
 
 ```bash
@@ -354,6 +360,7 @@ sudo docker compose up -d
 - Messages, contacts, channels and settings: `data/meshcore.db` inside the othex-mesh folder (`./data` with Docker). `MESHCORE_DATABASE_PATH` moves it.
 - The login password hash and its session files: the file `MESHCORE_OTHEX_PASSWORD_FILE` names, plus `.session-key` and `.revoked` next to it.
 - The bot's AI key: the file `MESHCORE_OTHEX_BOT_KEY_FILE` names.
+- The session for pictures shared through meshpic.org: `~/.config/othex-mesh/meshpic-session.json` (`./data/meshpic-session.json` with Docker). `MESHCORE_OTHEX_MESHPIC_STATE` moves it.
 
 ### First-run password
 

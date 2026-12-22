@@ -693,11 +693,11 @@ async def _set_on_radio_flag(key: str, value: bool) -> None:
 
 
 class PlanRequest(BaseModel):
-    radio_id: StrictInt | None = Field(default=None, ge=0)
+    radio_id: StrictInt | None = Field(default=None, ge=1, le=2**63 - 1)
 
 
 class SlotRequest(BaseModel):
-    radio_id: StrictInt | None = Field(default=None, ge=0)
+    radio_id: StrictInt | None = Field(default=None, ge=1, le=2**63 - 1)
     slot: StrictInt = Field(ge=0, le=255, description="The slot the operator confirmed")
     device: str = Field(
         min_length=1,
@@ -718,7 +718,9 @@ RENAMED_DETAIL = (
 
 
 @router.get("/radio-slots")
-async def radio_slots(radio_id: int | None = Query(default=None)) -> dict:
+async def radio_slots(
+    radio_id: int | None = Query(default=None, ge=1, le=2**63 - 1),
+) -> dict:
     """The slot map from the last slot read (no radio access), for on/not-on-radio badges."""
     mgr = _manager()
     if radio_id is None or radio_id == mgr.primary_id:

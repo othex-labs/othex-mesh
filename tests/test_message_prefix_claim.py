@@ -7,7 +7,7 @@ from app.repository import ContactRepository, MessageRepository
 
 @pytest.mark.asyncio
 async def test_claim_prefix_promotes_dm_to_full_key(test_db):
-    full_key = "a1b2c3d3ba9f5fa8705b9845fe11cc6f01d1d49caaf4d122ac7121663c5beec7"
+    full_key = "a1b2c398b5c6496b8f6bce0ba97985b6c2984da323cdadc9be1f1da4f38ab51a"
     prefix = full_key[:6].upper()
 
     # Create the contact so the claim safety check (exactly 1 contact matches prefix) passes

@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { openContact } from '../helpers/sidebar';
 import { getContacts, type Contact } from '../helpers/api';
 
 /** Escape special regex characters in a string. */
@@ -24,7 +25,7 @@ test.describe('Contacts sidebar & info pane', () => {
     await expect(page.getByRole('status', { name: 'Radio OK' })).toBeVisible();
 
     // Click the contact in the sidebar
-    await page.getByText(named.name!, { exact: true }).first().click();
+    await openContact(page, named.name!);
 
     // Verify composer placeholder says "Message [name]..."
     const escapedName = escapeRegex(named.name!.trim());
@@ -45,14 +46,14 @@ test.describe('Contacts sidebar & info pane', () => {
     await expect(page.getByRole('status', { name: 'Radio OK' })).toBeVisible();
 
     // Open contact conversation
-    await page.getByText(named.name!, { exact: true }).first().click();
+    await openContact(page, named.name!);
     const escapedName = escapeRegex(named.name!.trim());
     await expect(
       page.getByPlaceholder(new RegExp(`message\\s+${escapedName}`, 'i'))
     ).toBeVisible({ timeout: 10_000 });
 
     // Click avatar to open contact info sheet
-    await page.locator('[title="View contact info"]').click();
+    await page.getByRole('main').getByRole('heading', { level: 2 }).getByRole('button').click();
 
     // Verify sheet opens with public key text and type badge
     // Scope to the Contact Info pane to avoid matching the header pubkey
@@ -72,13 +73,13 @@ test.describe('Contacts sidebar & info pane', () => {
     await page.goto('/');
     await expect(page.getByRole('status', { name: 'Radio OK' })).toBeVisible();
 
-    await page.getByText(named.name!, { exact: true }).first().click();
+    await openContact(page, named.name!);
     const escapedName = escapeRegex(named.name!.trim());
     await expect(
       page.getByPlaceholder(new RegExp(`message\\s+${escapedName}`, 'i'))
     ).toBeVisible({ timeout: 10_000 });
 
-    await page.locator('[title="View contact info"]').click();
+    await page.getByRole('main').getByRole('heading', { level: 2 }).getByRole('button').click();
 
     // Grant clipboard permissions
     await page.context().grantPermissions(['clipboard-read', 'clipboard-write']);
@@ -90,6 +91,6 @@ test.describe('Contacts sidebar & info pane', () => {
     await pubkeySpan.click();
 
     // Verify toast
-    await expect(page.getByText('Public key copied!')).toBeVisible({ timeout: 5_000 });
+    await expect(page.getByText('Public key copied')).toBeVisible({ timeout: 5_000 });
   });
 });

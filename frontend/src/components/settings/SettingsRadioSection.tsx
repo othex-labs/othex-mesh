@@ -1189,9 +1189,9 @@ export function SettingsRadioSection({
             <Label htmlFor="auto-resend-channel">Auto-Resend Unheard Channel Messages</Label>
             <p className="text-[0.8125rem] text-muted-foreground">
               When enabled, outgoing channel messages that receive no echo within 2 seconds are
-              automatically resent once (byte-perfect, within the 30-second dedup window). Repeaters
-              that already heard the original will ignore the duplicate. This functionality will NOT
-              create double-sent/duplicate messages.
+              automatically resent, up to three times until one is heard (byte-perfect, within the
+              30-second dedup window). Repeaters that already heard the original will ignore the
+              duplicate. This functionality will NOT create double-sent/duplicate messages.
             </p>
           </div>
         </div>

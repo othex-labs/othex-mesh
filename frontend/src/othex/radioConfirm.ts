@@ -18,12 +18,15 @@ import {
   describeConfigDiff,
 } from './radio/radioFacts';
 
-/** Othex: the radio-section handlers that send to or change the radio. */
+/**
+ * Othex: the radio-section handlers that send to or change the radio. `device` is the
+ * public key of the radio that was confirmed; nothing is written to another one.
+ */
 export interface RadioSectionHandlers {
-  onSave: (update: RadioConfigUpdate) => Promise<void>;
-  onSaveAppSettings: (update: AppSettingsUpdate) => Promise<void>;
-  onSetPrivateKey: (key: string) => Promise<void>;
-  onReboot: () => Promise<void>;
+  onSave: (update: RadioConfigUpdate, device?: string) => Promise<void>;
+  onSaveAppSettings: (update: AppSettingsUpdate, device?: string) => Promise<void>;
+  onSetPrivateKey: (key: string, device?: string) => Promise<void>;
+  onReboot: (device?: string) => Promise<void>;
   onDisconnect: () => Promise<void>;
   onReconnect: () => Promise<void>;
   onAdvertise: (mode: RadioAdvertMode) => Promise<void>;
@@ -56,6 +59,8 @@ export function withRadioConfirms(
   ctx: RadioConfirmContext = {}
 ): RadioSectionHandlers {
   const name = radioName || 'this radio';
+  // The radio these questions are about, also when another one connects meanwhile.
+  let device = ctx.config?.public_key || undefined;
   const ask = async (req: ConfirmRequest) => {
     if (!(await confirm(req))) throw new Error(NOT_SENT_MESSAGE);
   };
@@ -67,7 +72,7 @@ export function withRadioConfirms(
         detail: describeConfigDiff(update, ctx.config),
         confirmLabel: 'Write settings',
       });
-      await h.onSave(update);
+      await h.onSave(update, device);
     },
     onSaveAppSettings: async (update) => {
       if ('advert_interval' in update) {
@@ -90,7 +95,9 @@ export function withRadioConfirms(
           confirmLabel: 'Save',
         });
       }
-      await h.onSaveAppSettings(update);
+      // the region is written to the radio, so only to the one asked about
+      if ('flood_scope' in update) await h.onSaveAppSettings(update, device);
+      else await h.onSaveAppSettings(update);
     },
     onSetPrivateKey: async (key) => {
       await ask({
@@ -99,7 +106,8 @@ export function withRadioConfirms(
           'This writes a new private key to the radio. It gets a new public key and other radios will see it as a new node.',
         confirmLabel: 'Replace key',
       });
-      await h.onSetPrivateKey(key);
+      await h.onSetPrivateKey(key, device);
+      device = undefined; // it has a new public key now, for the reboot that follows
     },
     onReboot: async () => {
       await ask({
@@ -107,7 +115,7 @@ export function withRadioConfirms(
         sends: 'This sends a reboot command. The radio drops off for a few seconds.',
         confirmLabel: 'Reboot',
       });
-      await h.onReboot();
+      await h.onReboot(device);
     },
     onDisconnect: async () => {
       await ask({

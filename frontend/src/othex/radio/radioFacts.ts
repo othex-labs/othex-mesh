@@ -138,7 +138,7 @@ export function txPowerChips(max: number | null | undefined): number[] {
 export function txPowerError(value: string, max: number | null | undefined): string | null {
   const n = Number(value);
   if (value.trim() === '' || !Number.isInteger(n)) return 'Enter whole dBm.';
-  if (n < -9) return 'That is below what radios accept.';
+  if (n < 0) return 'Enter 0 dBm or more.';
   if (typeof max === 'number' && max > 0 && n > max) return `This radio allows up to ${max} dBm.`;
   return null;
 }

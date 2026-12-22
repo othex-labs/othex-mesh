@@ -99,7 +99,7 @@ class TestOnRxLogData:
         """The meshcore reader emits usable RX_LOG_DATA for 3-byte-hop packets."""
         from app.event_handlers import on_rx_log_data
 
-        payload_hex = "15833fa002860ccae0eed9ca78b9ab0775d477c1f6490a398bf4edc75240"
+        payload_hex = "1583a10001b20002c30003ca4fd731bebe0a08e478a552ad2ae724e79010"
         dispatcher = MagicMock()
         dispatcher.dispatch = AsyncMock()
         reader = MessageReader(dispatcher)
@@ -120,7 +120,7 @@ class TestOnRxLogData:
         assert event.payload["payload"] == payload_hex.lower()
         assert event.payload["path_hash_size"] == 3
         assert event.payload["path_len"] == 3
-        assert event.payload["path"] == "3fa002860ccae0eed9"
+        assert event.payload["path"] == "a10001b20002c30003"
         assert event.payload["snr"] == 7.5
         assert event.payload["rssi"] == -85
 

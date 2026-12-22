@@ -20,6 +20,10 @@ import { isLightTheme, nextToggleTheme } from '../othex/theme'; // Othex
 import { useServerReachable } from '../othex/capabilities'; // Othex
 import { BRIDGE_NO_ANSWER } from '../othex/apiErrors'; // Othex
 import { openCommandPalette } from './CommandPalette'; // Othex
+import { HeaderRadioSwitcher, headerRadioState, useHeaderRadio } from '../othex/RadioSwitcher'; // Othex
+import { hasManyRadios } from '../othex/radioChoice'; // Othex
+import { useRadios } from '../othex/useRadios'; // Othex
+import type { CardRadio } from '../othex/radio/RadioCard'; // Othex
 import {
   BATTERY_DISPLAY_CHANGE_EVENT,
   getShowBatteryPercent,
@@ -54,9 +58,13 @@ export function StatusBar({
   onMenuClick,
   onStatusClick,
 }: StatusBarProps) {
-  const batteryInfo = useBatteryInfo(health);
-
-  const { radioState, connected, serverUp, statusLabel } = useRadioStatus(health);
+  // Othex: with several radios the bar speaks for the one picked in its switcher
+  const otherRadio = useHeaderRadio();
+  const many = hasManyRadios(useRadios());
+  const batteryInfo = useBatteryInfo(health, otherRadio);
+  const { radioState, connected, serverUp, statusLabel } = useRadioStatus(health, otherRadio);
+  const radioName = otherRadio ? otherRadio.name || otherRadio.label : config?.name || 'Unnamed';
+  const publicKey = otherRadio ? otherRadio.pubkey : (config?.public_key ?? null);
   const [reconnecting, setReconnecting] = useState(false);
   const [pulseEnabled, setPulseEnabled] = useState(getStatusDotPulseEnabled);
   const [pulseKind, setPulseKind] = useState<StatusDotPulseKind | null>(null);
@@ -110,7 +118,8 @@ export function StatusBar({
 
   const theme = useThemeToggle();
   const iconButton = ICON_BUTTON;
-  const showReconnect = serverUp && (radioState === 'disconnected' || radioState === 'paused');
+  const showReconnect =
+    !otherRadio && serverUp && (radioState === 'disconnected' || radioState === 'paused');
   // Othex 1.2.0: below 400px the word mark gives way whenever the status needs the room.
   const statusNeedsRoom = showReconnect || !serverUp || !connected;
 
@@ -193,7 +202,14 @@ export function StatusBar({
           <path d="m356.69 114.91c3.9805-13.652 10.238-26.738 19.344-37.547-38.113-13.652-78.508-21.047-120.04-21.047-59.164 0-115.48 14.789-166.12 42.668-9.1016-6.8281-21.051-10.809-33.562-10.809-31.289-0.57031-56.32 25.027-56.32 55.75 0 31.289 25.031 56.32 56.32 56.32 31.289 0 56.32-25.031 56.32-56.32 0-3.4141-0.57031-6.8281-1.1367-9.6719 44.371-23.895 93.297-36.41 144.5-36.41 34.703 0 68.836 5.6914 100.69 17.066z" />
         </svg>
         {/* Othex: the word mark gives way to Reconnect on narrow screens */}
-        <span className={cn('truncate', statusNeedsRoom && 'max-[399px]:hidden')}>Othex Mesh</span>
+        <span
+          className={cn(
+            'truncate',
+            many ? 'max-md:hidden' : statusNeedsRoom && 'max-[399px]:hidden'
+          )}
+        >
+          Othex Mesh
+        </span>
       </h1>
 
       {onStatusClick ? (
@@ -225,22 +241,34 @@ export function StatusBar({
         </div>
       )}
 
-      {config && (
+      {/* Othex: which radio, by its owner's label; on small screens too (tight: in the menu) */}
+      <HeaderRadioSwitcher
+        className={cn('max-w-[7rem] sm:max-w-[14rem]', statusNeedsRoom && 'max-[399px]:hidden')}
+      />
+
+      {(config || otherRadio) && (
         // Othex: from md up the menu (and its status strip) is gone, so the radio's name shows here
         <div className="hidden md:flex min-w-0 items-center gap-2 text-muted-foreground">
-          <span className="max-w-[12rem] truncate text-foreground font-medium lg:max-w-none">
-            {config.name || 'Unnamed'}
-          </span>
-          <button
-            type="button"
-            className="min-h-[44px] rounded-[10px] px-2 font-mono text-[0.6875rem] text-muted-foreground transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            onClick={() => copyPublicKey(config.public_key)}
-            title={`${config.public_key.toLowerCase()} (click to copy)`}
-            aria-label="Copy public key"
+          <span
+            className={cn(
+              'max-w-[12rem] truncate text-foreground font-medium lg:max-w-none',
+              many && 'max-lg:hidden'
+            )}
           >
-            {/* Othex: the first 12 characters; the full key is copied */}
-            {config.public_key.toLowerCase().slice(0, 12)}…
-          </button>
+            {radioName}
+          </span>
+          {publicKey && (
+            <button
+              type="button"
+              className="min-h-[44px] rounded-[10px] px-2 font-mono text-[0.6875rem] text-muted-foreground transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              onClick={() => copyPublicKey(publicKey)}
+              title={`${publicKey.toLowerCase()} (click to copy)`}
+              aria-label="Copy public key"
+            >
+              {/* Othex: the first 12 characters; the full key is copied */}
+              {publicKey.toLowerCase().slice(0, 12)}…
+            </button>
+          )}
         </div>
       )}
 
@@ -294,7 +322,7 @@ export function StatusBar({
 }
 
 /** Othex: the battery reading as the status bar shows it, or null. */
-function useBatteryInfo(health: HealthStatus | null) {
+function useBatteryInfo(health: HealthStatus | null, other: CardRadio | null) {
   const [showBatteryPercent, setShowBatteryPercent] = useState(getShowBatteryPercent);
   const [showBatteryVoltage, setShowBatteryVoltage] = useState(getShowBatteryVoltage);
 
@@ -307,7 +335,7 @@ function useBatteryInfo(health: HealthStatus | null) {
     return () => window.removeEventListener(BATTERY_DISPLAY_CHANGE_EVENT, handler);
   }, []);
 
-  const batteryMv = health?.radio_stats?.battery_mv;
+  const batteryMv = other ? other.battery_mv : health?.radio_stats?.battery_mv;
   const batteryInfo = useMemo(() => {
     if ((!showBatteryPercent && !showBatteryVoltage) || !batteryMv || batteryMv <= 0) return null;
     const pct = mvToPercent(batteryMv);
@@ -327,15 +355,16 @@ function useBatteryInfo(health: HealthStatus | null) {
 }
 
 /** Othex: the radio and server state in plain words. */
-function useRadioStatus(health: HealthStatus | null) {
-  const radioState =
-    health?.radio_state ??
-    (health?.radio_initializing
-      ? 'initializing'
-      : health?.radio_connected
-        ? 'connected'
-        : 'disconnected');
-  const connected = health?.radio_connected ?? false;
+function useRadioStatus(health: HealthStatus | null, other: CardRadio | null) {
+  const radioState = other
+    ? headerRadioState(other)
+    : (health?.radio_state ??
+      (health?.radio_initializing
+        ? 'initializing'
+        : health?.radio_connected
+          ? 'connected'
+          : 'disconnected'));
+  const connected = other ? other.online : (health?.radio_connected ?? false);
   const serverUp = useServerReachable(); // Othex: say "server" when the server is the problem
   const statusLabel = !serverUp
     ? 'Server not reachable'
@@ -422,8 +451,11 @@ export function MenuStatusStrip({
   onSettingsClick: () => void;
   onClose?: () => void;
 }) {
-  const batteryInfo = useBatteryInfo(health);
-  const { connected, statusLabel } = useRadioStatus(health);
+  const otherRadio = useHeaderRadio();
+  const batteryInfo = useBatteryInfo(health, otherRadio);
+  const { connected, statusLabel } = useRadioStatus(health, otherRadio);
+  const radioName = otherRadio ? otherRadio.name || otherRadio.label : config?.name || 'Unnamed';
+  const publicKey = otherRadio ? otherRadio.pubkey : (config?.public_key ?? null);
   const theme = useThemeToggle();
   return (
     <div className="px-3 pt-1 pb-1" data-testid="menu-status">
@@ -435,10 +467,11 @@ export function MenuStatusStrip({
               <span className={batteryInfo.color}>Battery {batteryInfo.label}</span>
             ) : null}
           </p>
-          {config ? (
+          {config || otherRadio ? (
             // its own line: the drawer is narrow, and similar names must stay readable
-            <p className="mt-1 break-words text-sm text-foreground">{config.name || 'Unnamed'}</p>
+            <p className="mt-1 break-words text-sm text-foreground">{radioName}</p>
           ) : null}
+          <HeaderRadioSwitcher className="-ml-2 w-fit max-w-full" onNavigate={onClose} />
         </div>
         {onClose ? (
           <button
@@ -453,16 +486,16 @@ export function MenuStatusStrip({
         ) : null}
       </div>
       <div className="flex min-w-0 items-center gap-1">
-        {config ? (
+        {publicKey ? (
           <>
             <button
               type="button"
               className="min-h-[44px] shrink-0 rounded-[10px] px-2 font-mono text-[0.6875rem] text-muted-foreground transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              onClick={() => copyPublicKey(config.public_key)}
-              title={`${config.public_key.toLowerCase()} (tap to copy)`}
+              onClick={() => copyPublicKey(publicKey)}
+              title={`${publicKey.toLowerCase()} (tap to copy)`}
               aria-label="Copy public key"
             >
-              {config.public_key.toLowerCase().slice(0, 8)}…
+              {publicKey.toLowerCase().slice(0, 8)}…
             </button>
           </>
         ) : null}

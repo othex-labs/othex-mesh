@@ -82,6 +82,7 @@ async def _status(s: BotSettings) -> dict[str, Any]:
         "will_reply": bool(s.enabled and not env and not engine.read_only() and not paused),
         "revision": revision(s),
         "protect_radio": _protect_on(),
+        "own_radios": len(await engine.own_radios()),
         "channels_off_radio": [
             key
             for key, rule in s.channels.items()
@@ -446,6 +447,7 @@ async def test_console(body: TestRequest) -> dict:
         channel_name=channel_name,
         paths=paths,
     )
+    ctx.own_radio = await engine._own_radio(ctx)  # judged like a real message
     draft = None
     if body.settings is not None:
         patch = {

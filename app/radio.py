@@ -1,21 +1,24 @@
 import asyncio
 import glob
 import logging
+import os
 import platform
 import re
 from collections import OrderedDict
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 
 from fastapi import HTTPException
-from meshcore import MeshCore
+from meshcore import MeshCore as LibraryMeshCore
 from serial.serialutil import SerialException
 
 from app.config import settings
 from app.keystore import clear_keys
 from app.othex import teardown
 from app.othex.channel_slots import keep_given_keys
-from app.othex.queue_tap import queue_tap
+from app.othex.gate import ListeningMeshCore as MeshCore  # Othex: see hand_over there
+from app.othex.queue_tap import queue_tap, reads_by_itself
 
 logger = logging.getLogger(__name__)
 
@@ -95,6 +98,23 @@ def _extract_serial_port_from_error(exc: Exception) -> str | None:
     return None
 
 
+NOT_TRIED = " Not tried, in My radios: "  # Othex
+
+
+class RadioSilentError(ConnectionError):
+    """Othex: the port or address could be opened, but no radio answered there."""
+
+    def __init__(self) -> None:
+        super().__init__("The radio did not answer.")
+
+
+def _answered(mc: LibraryMeshCore | None) -> LibraryMeshCore:
+    """Othex: the library gives no radio, and no error either, when none answered."""
+    if mc is None:
+        raise RadioSilentError
+    return mc
+
+
 def _format_reconnect_failure(exc: Exception) -> tuple[str, str, bool]:
     """Return log message, frontend detail, and whether to log a traceback."""
     if settings.connection_type == "serial":
@@ -103,6 +123,8 @@ def _format_reconnect_failure(exc: Exception) -> tuple[str, str, bool]:
                 "Could not find a MeshCore radio on any serial port. "
                 "Did the radio get disconnected or change serial ports?"
             )
+            _, not_tried, ports = str(exc).partition(NOT_TRIED)  # Othex
+            message += not_tried + ports
             return (message, message, False)
 
         if isinstance(exc, SerialException):
@@ -113,7 +135,7 @@ def _format_reconnect_failure(exc: Exception) -> tuple[str, str, bool]:
             )
             return (message, message, False)
 
-    return (f"Reconnection failed: {exc}", str(exc), True)
+    return (f"Reconnection failed: {exc}", str(exc), not isinstance(exc, RadioSilentError))
 
 
 async def test_serial_device(port: str, baudrate: int, timeout: float = 3.0) -> bool:
@@ -121,13 +143,11 @@ async def test_serial_device(port: str, baudrate: int, timeout: float = 3.0) -> 
     mc = None
     try:
         logger.debug("Testing serial device %s", port)
-        mc = await asyncio.wait_for(
-            MeshCore.create_serial(port=port, baudrate=baudrate),
-            timeout=timeout,
-        )
+        async with asyncio.timeout(timeout):  # Othex: in this task, so nothing runs on for it
+            mc = await MeshCore.create_serial(port=port, baudrate=baudrate)
 
         # Check if we got valid self_info (indicates successful communication)
-        if mc.is_connected and mc.self_info:
+        if mc is not None and mc.is_connected and mc.self_info:
             logger.debug("Device %s responded with valid self_info", port)
             return True
 
@@ -146,8 +166,23 @@ async def test_serial_device(port: str, baudrate: int, timeout: float = 3.0) -> 
                 pass
 
 
-async def find_radio_port(baudrate: int) -> str | None:
-    """Find the first serial port with a responding MeshCore radio."""
+def same_serial_port(a: str, b: str) -> bool:
+    """Othex: a port has several names (/dev/serial/by-id/... is a link to /dev/ttyUSB0)."""
+    return _port_key(a) == _port_key(b)
+
+
+def _port_key(port: str) -> str:
+    try:
+        return os.path.normcase(os.path.realpath(port.strip()))
+    except (OSError, ValueError):  # no path at all, like one with a null character
+        return port.strip()
+
+
+async def find_radio_port(
+    baudrate: int, take: Callable[[str], Awaitable[bool]] | None = None
+) -> str | None:
+    """Find the first serial port with a responding MeshCore radio. Othex: ``take`` is asked
+    right before a port is opened; False leaves it alone (another radio's in the profile)."""
     devices = detect_serial_devices()
 
     if not devices:
@@ -157,6 +192,8 @@ async def find_radio_port(baudrate: int) -> str | None:
     logger.info("Found %d serial device(s), testing for MeshCore radio...", len(devices))
 
     for device in devices:
+        if take is not None and not await take(device):
+            continue
         if await test_serial_device(device, baudrate):
             logger.info("Found MeshCore radio at %s", device)
             return device
@@ -169,8 +206,10 @@ class RadioManager:
     """Manages the MeshCore radio connection."""
 
     def __init__(self):
-        self._meshcore: MeshCore | None = None
+        self._meshcore: LibraryMeshCore | None = None
         self._connection_info: str | None = None
+        # Othex: in use now, found or set, or being tried in the search for the radio
+        self.othex_serial_port: str | None = None
         self._connection_desired: bool = True
         self._reconnect_task: asyncio.Task | None = None
         self._last_connected: bool = False
@@ -192,6 +231,8 @@ class RadioManager:
         self.path_hash_mode: int = 0
         self.path_hash_mode_supported: bool = False
         self._channel_slot_by_key: OrderedDict[str, int] = OrderedDict()
+        # Othex: every slot was read since the connect, so an empty map means empty slots
+        self.channel_slots_read = False
         self._channel_key_by_slot: dict[int, str] = {}
         self._pending_message_channel_key_by_slot: dict[int, str] = {}
         # Othex: slots the radio denied having; that may be a mistake, so no send gets one
@@ -242,6 +283,7 @@ class RadioManager:
 
     def _reset_connected_runtime_state(self) -> None:
         """Clear cached runtime state after a transport teardown completes."""
+        self.othex_serial_port = None  # Othex
         self._setup_complete = False
         self.device_info_loaded = False
         self.max_contacts = None
@@ -297,18 +339,27 @@ class RadioManager:
             poll_context = pause_polling_context()
 
         auto_fetch_paused = False
+        was_reading = False
 
         try:
             async with poll_context:
                 if suspend_auto_fetch:
+                    was_reading = reads_by_itself(mc)
                     await mc.stop_auto_message_fetching()
                     auto_fetch_paused = True
                 yield mc
         finally:
             try:
                 # Othex: never (re)start the queue reader when it is held, or while the
-                # queue kept from before the connect is still being read.
-                if auto_fetch_paused and not self.othex_auto_fetch_held() and queue_tap(mc) is None:
+                # queue kept from before the connect is still being read, or before the
+                # start-up is through (it starts the reader itself, after the queue). One
+                # that was on already goes on: a start-up that stopped half way has it, too.
+                if (
+                    auto_fetch_paused
+                    and (self._setup_complete or was_reading)
+                    and not self.othex_auto_fetch_held()
+                    and queue_tap(mc) is None
+                ):
                     try:
                         await mc.start_auto_message_fetching()
                     except Exception as e:
@@ -324,6 +375,7 @@ class RadioManager:
 
     def reset_channel_send_cache(self) -> None:
         """Forget any session-local channel-slot reuse state."""
+        self.channel_slots_read = False
         self._channel_slot_by_key.clear()
         self._channel_key_by_slot.clear()
 
@@ -497,7 +549,7 @@ class RadioManager:
         return preferred_slot
 
     @property
-    def meshcore(self) -> MeshCore | None:
+    def meshcore(self) -> LibraryMeshCore | None:
         return self._meshcore
 
     @property
@@ -549,7 +601,7 @@ class RadioManager:
 
         broadcast_error("Reconnection failed", details)
 
-    async def _disable_meshcore_auto_reconnect(self, mc: MeshCore) -> None:
+    async def _disable_meshcore_auto_reconnect(self, mc: LibraryMeshCore) -> None:
         """Disable library-managed reconnects so manual teardown fully releases transport."""
         connection_manager = getattr(mc, "connection_manager", None)
         if connection_manager is None:
@@ -586,26 +638,51 @@ class RadioManager:
 
     async def _connect_serial(self) -> None:
         """Connect to the radio over serial."""
+        try:
+            await self._othex_open_serial()
+        except BaseException:
+            self.othex_serial_port = None  # free for another radio again
+            raise
+
+    async def _othex_open_serial(self) -> None:
         port = settings.serial_port
 
         # Auto-detect if no port specified
         if not port:
             logger.info("No serial port specified, auto-detecting...")
-            port = await find_radio_port(settings.serial_baudrate)
+            # Othex: the ports of the other radios in the profile are theirs
+            from app.othex import radios
+
+            theirs: list[str] = []
+
+            async def take(device: str) -> bool:
+                if await radios.manager.take_port(device, self):
+                    return True
+                theirs.append(device)
+                return False
+
+            port = await find_radio_port(settings.serial_baudrate, take)
             if not port:
-                raise RuntimeError("No MeshCore radio found. Please specify MESHCORE_SERIAL_PORT.")
+                raise RuntimeError(
+                    "No MeshCore radio found. Please specify MESHCORE_SERIAL_PORT."
+                    + (f"{NOT_TRIED}{', '.join(theirs)}." if theirs else "")
+                )
 
         logger.debug(
             "Connecting to radio at %s (baud %d)",
             port,
             settings.serial_baudrate,
         )
-        self._meshcore = await MeshCore.create_serial(
+        self.othex_serial_port = port
+        mc = await MeshCore.create_serial(
             port=port,
             baudrate=settings.serial_baudrate,
-            auto_reconnect=True,
-            max_reconnect_attempts=10,
+            # Othex: the library would restore a dropped link by itself on the same
+            # object, and nobody would notice that the radio was away or is another one.
+            # connection_monitor_loop connects anew instead, with the whole setup.
+            auto_reconnect=False,
         )
+        self._meshcore = _answered(mc)
         self._connection_info = f"Serial: {port}"
         self._last_connected = True
         self._setup_complete = False
@@ -617,12 +694,12 @@ class RadioManager:
         port = settings.tcp_port
 
         logger.debug("Connecting to radio at %s:%d (TCP)", host, port)
-        self._meshcore = await MeshCore.create_tcp(
+        mc = await MeshCore.create_tcp(
             host=host,
             port=port,
-            auto_reconnect=True,
-            max_reconnect_attempts=10,
+            auto_reconnect=False,  # Othex: see _connect_serial
         )
+        self._meshcore = _answered(mc)
         self._connection_info = f"TCP: {host}:{port}"
         self._last_connected = True
         self._setup_complete = False
@@ -634,12 +711,12 @@ class RadioManager:
         pin = settings.ble_pin
 
         logger.debug("Connecting to radio at %s (BLE)", address)
-        self._meshcore = await MeshCore.create_ble(
+        mc = await MeshCore.create_ble(
             address=address,
             pin=pin,
-            auto_reconnect=True,
-            max_reconnect_attempts=15,
+            auto_reconnect=False,  # Othex: see _connect_serial
         )
+        self._meshcore = _answered(mc)
         self._connection_info = f"BLE: {address}"
         self._last_connected = True
         self._setup_complete = False
@@ -657,6 +734,7 @@ class RadioManager:
         await stop_background_contact_reconciliation()
         await self._acquire_operation_lock("disconnect", blocking=True)
         try:
+            clear_keys()  # Othex: a set-up that was still running may have read the key meanwhile
             mc = self._meshcore
             if mc is None:
                 return

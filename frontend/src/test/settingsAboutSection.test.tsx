@@ -1,6 +1,7 @@
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
+import { version } from '../../package.json';
 import { SettingsAboutSection } from '../components/settings/SettingsAboutSection';
 
 describe('SettingsAboutSection', () => {
@@ -37,7 +38,7 @@ describe('SettingsAboutSection', () => {
           radio_connected: true,
           radio_initializing: false,
           connection_info: 'Serial: /dev/ttyUSB0',
-          app_info: { version: '1.2.0', commit_hash: 'abc1234' },
+          app_info: { version, commit_hash: 'abc1234' },
           database_size_mb: 1.2,
           oldest_undecrypted_timestamp: null,
           fanout_statuses: {},
@@ -45,7 +46,7 @@ describe('SettingsAboutSection', () => {
         }}
       />
     );
-    expect(screen.getByRole('heading', { name: 'Othex Mesh 1.2.0' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: `Othex Mesh ${version}` })).toBeInTheDocument();
     expect(screen.getByText('abc1234')).toBeInTheDocument();
     expect(
       screen.getByText('Many open-source projects, brought together into one tool.')

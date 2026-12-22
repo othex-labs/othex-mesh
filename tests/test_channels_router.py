@@ -14,7 +14,7 @@ class TestChannelFloodScopeOverride:
     @pytest.mark.asyncio
     async def test_sets_channel_flood_scope_override(self, test_db, client):
         key = "AA" * 16
-        await ChannelRepository.upsert(key=key, name="#flightless", is_hashtag=True)
+        await ChannelRepository.upsert(key=key, name="#lantern", is_hashtag=True)
 
         with patch("app.routers.channels.broadcast_event") as mock_broadcast:
             response = await client.post(
@@ -37,7 +37,7 @@ class TestChannelFloodScopeOverride:
         """'*' persists as the canonical unscoped marker (issue #303), distinct
         from blank (which clears the override / inherits the global scope)."""
         key = "DD" * 16
-        await ChannelRepository.upsert(key=key, name="#flightless", is_hashtag=True)
+        await ChannelRepository.upsert(key=key, name="#lantern", is_hashtag=True)
 
         with patch("app.routers.channels.broadcast_event"):
             response = await client.post(
@@ -68,7 +68,7 @@ class TestCreateChannel:
     @pytest.mark.asyncio
     async def test_existing_hash_is_not_doubled(self, test_db, client):
         key = "CC" * 16
-        await ChannelRepository.upsert(key=key, name="#flightless", is_hashtag=True)
+        await ChannelRepository.upsert(key=key, name="#lantern", is_hashtag=True)
 
         response = await client.post(
             f"/api/channels/{key}/flood-scope-override",
@@ -82,7 +82,7 @@ class TestCreateChannel:
     @pytest.mark.asyncio
     async def test_blank_override_clears_channel_flood_scope_override(self, test_db, client):
         key = "BB" * 16
-        await ChannelRepository.upsert(key=key, name="#flightless", is_hashtag=True)
+        await ChannelRepository.upsert(key=key, name="#lantern", is_hashtag=True)
         await ChannelRepository.update_flood_scope_override(key, "#Esperance")
 
         response = await client.post(

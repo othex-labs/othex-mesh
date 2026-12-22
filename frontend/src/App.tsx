@@ -21,6 +21,7 @@ import { toast } from './components/ui/sonner';
 import { AppShell } from './components/AppShell';
 import { useConversationPaneVisible } from './othex/navStore'; // Othex
 import { confirmedRadioTrace } from './othex/radioConfirm'; // Othex
+import { useRadioChangedElsewhere } from './othex/useRadios'; // Othex
 import { guardDesktopNotify, useMessageAlerts } from './othex/sound/useMessageAlerts'; // Othex
 import type { MessageInputHandle } from './components/MessageInput';
 import { DistanceUnitProvider } from './contexts/DistanceUnitContext';
@@ -138,6 +139,7 @@ export function App() {
     setHealth,
     config,
     prevHealthRef,
+    configError,
     fetchConfig,
     handleSaveConfig,
     handleSetPrivateKey,
@@ -153,6 +155,7 @@ export function App() {
     handleDiscoverRegions,
     handleHealthRefresh,
   } = useRadioControl();
+  useRadioChangedElsewhere(config, fetchConfig); // Othex
 
   const {
     appSettings,
@@ -694,6 +697,8 @@ export function App() {
   };
   const settingsProps = {
     config,
+    configError,
+    onReadConfig: fetchConfig,
     health,
     appSettings,
     onSave: handleSaveConfig,

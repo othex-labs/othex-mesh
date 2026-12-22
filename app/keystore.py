@@ -63,6 +63,15 @@ def clear_keys() -> None:
         logger.info("Cleared in-memory keystore")
 
 
+def keep_only_key_of(public_key: object) -> None:
+    """Othex: forget the key of another radio than the one with ``public_key``."""
+    if _private_key is None and _public_key is None:
+        return
+    own = _public_key.hex() if _public_key else None
+    if not isinstance(public_key, str) or public_key.lower() != own:
+        clear_keys()
+
+
 def set_private_key(key: bytes) -> None:
     """Store the private key in memory and derive the public key.
 

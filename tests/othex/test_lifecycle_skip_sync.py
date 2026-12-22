@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -36,12 +37,28 @@ def _radio_manager():
     return rm
 
 
-async def _run(monkeypatch, *, skip: bool):
+async def _run(monkeypatch, *, skip: bool, order: list | None = None):
     monkeypatch.setattr(settings, "radio_read_only", True, raising=False)
     monkeypatch.setattr(settings, "skip_post_connect_sync", skip, raising=False)
     rm = _radio_manager()
+    if order is not None:
+        rm.meshcore.self_info = {"public_key": "ab" * 32, "name": "Base"}
+    waiting = []
+
+    def register(_mc, known):
+        async def packet():
+            await known.wait()
+            order.append("handled")
+
+        if order is not None:
+            order.append("subscribed")
+            waiting.append(asyncio.create_task(packet()))
+
     with (
-        patch("app.event_handlers.register_event_handlers"),
+        patch(
+            "app.event_handlers.register_event_handlers",
+            side_effect=register,
+        ),
         patch("app.keystore.export_and_store_private_key", new=AsyncMock()),
         patch("app.radio_sync.sync_radio_time", new=AsyncMock()) as sync_time,
         patch(
@@ -61,6 +78,8 @@ async def _run(monkeypatch, *, skip: bool):
         patch("app.radio_sync.start_telemetry_collect"),
     ):
         await run_post_connect_setup(rm)
+    for task in waiting:
+        await asyncio.wait_for(task, 1)
     sync_time.assert_not_awaited()  # read-only never sets the clock
     offload.assert_not_awaited()
     advert.assert_not_awaited()
@@ -83,3 +102,31 @@ async def test_read_only_sync_runs_without_skip(monkeypatch):
     ro_sync.assert_awaited_once()
     drain.assert_awaited_once()
     polling.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("works", [True, False])
+async def test_the_main_radio_is_noted_before_its_messages_are_handled(monkeypatch, works):
+    """What it sends meanwhile waits. Also when noting fails, the radio still starts."""
+    from app.othex import radio_store
+    from app.othex.radios import manager
+
+    order = []
+
+    async def ensure_schema():
+        order.append("noting")
+        await asyncio.sleep(0.01)
+        if not works:
+            raise OSError("no database")
+
+    async def noted(*_args):
+        order.append("noted")
+        return 1
+
+    monkeypatch.setattr(manager, "primary_id", None)
+    monkeypatch.setattr(radio_store, "ensure_schema", ensure_schema)
+    monkeypatch.setattr(radio_store, "ensure_primary", AsyncMock(return_value=1))
+    monkeypatch.setattr(radio_store, "set_identity", noted)
+    ro_sync, _, _ = await _run(monkeypatch, skip=False, order=order)
+    assert order == ["subscribed", "noting", *(["noted"] if works else []), "handled"]
+    ro_sync.assert_awaited_once()

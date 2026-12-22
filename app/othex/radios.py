@@ -29,23 +29,29 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import re
 import time
+from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import HTTPException
 
+from app.othex import onair
 from app.othex import radio_store as store
+from app.othex.gate import ListeningMeshCore, hand_over, held_until
 from app.othex.queue_tap import open_tap, queue_tap
 
 logger = logging.getLogger(__name__)
 
 STATUS_EVENT = "othex_radio"
 HEARD_EVENT = "othex_heard"  # a heard-by / sent row was stored for a message
+ROUTES_EVENT = "othex_routes"
 CONNECT_TIMEOUT = 15.0
 BACKOFF_BASE = 2.0
 BACKOFF_MAX = 60.0
 LIVENESS_POLL = 5.0
+BATTERY_READ_EVERY = 300.0
 LAST_SEEN_WRITE_EVERY = 30
 DRAIN_LIMIT = 500
 SLOT_READ_TRIES = 2  # a failed channel-slot read is retried once
@@ -56,6 +62,8 @@ CHANNEL_SECRET_LEN = 16
 SERIAL_BAUD = 115200
 SCOPE_APPLY_TIMEOUT = 5.0
 
+PUBLIC_KEY = re.compile(r"[0-9a-fA-F]{64}")
+
 READ_ONLY_SERIAL_REFUSED = (
     "Read-only mode: this serial port cannot be opened without the reset lines; "
     "use the radio link for serial in read-only mode"
@@ -64,6 +72,16 @@ SERIAL_GUARD_MISSING = (
     "Read-only mode: the safe serial opener is not installed, so this serial radio "
     "is not opened (it could reset the radio); use the radio link instead"
 )
+
+
+def _set_up(rt: Any) -> bool:
+    """The main radio is connected and its start-up went through (as /api/health says).
+    After a failed one the app tries again; until then it is still starting."""
+    return (
+        bool(getattr(rt, "is_connected", False))
+        and not bool(getattr(rt, "is_setup_in_progress", False))
+        and bool(getattr(rt, "is_setup_complete", True))
+    )
 
 
 def _now() -> int:
@@ -91,12 +109,24 @@ def install_serial_no_reset() -> None:
 
     original = SerialConnection.connect
 
-    async def connect(self, timeout: float = 10.0):
-        from app.othex import readonly
+    async def let_go(cx, opening: asyncio.Future) -> None:
+        # A thread opens the port, and that cannot be stopped: only an open port can be
+        # closed, and until then no other radio may have it.
+        while cx.transport is None and not opening.done():
+            await asyncio.sleep(0.01)
+        opening.cancel()
+        await asyncio.gather(opening, return_exceptions=True)
 
-        if not readonly.listen_sync_enabled():
-            return await original(self, timeout)
-        return await _connect_serial_no_reset(self, timeout)
+    async def connect(self, timeout: float = 10.0):
+        from app.othex import readonly, teardown
+
+        way = _connect_serial_no_reset if readonly.listen_sync_enabled() else original
+        opening = asyncio.ensure_future(way(self, timeout))
+        try:
+            return await asyncio.shield(opening)
+        except asyncio.CancelledError:
+            await teardown.to_the_end(let_go(self, opening))
+            raise
 
     connect.__othex_no_reset__ = True  # type: ignore[attr-defined]
     SerialConnection.connect = connect
@@ -165,6 +195,28 @@ def _broadcast(data: dict) -> None:
         logger.debug("radio status broadcast skipped", exc_info=True)
 
 
+@asynccontextmanager
+async def telling_a_new_name(mc: Any):
+    """When the main radio has another name afterwards, also after an error, every open page
+    reads the list again: the message box counts the name (extra radios: ``keep_identity``)."""
+
+    def name() -> Any:
+        info = getattr(mc, "self_info", None)
+        return info.get("name") if isinstance(info, dict) else None
+
+    before = name()
+    try:
+        yield
+    finally:
+        if name() != before:
+            try:
+                await manager._refresh_primary_identity()
+                if manager.primary_id is not None:
+                    _broadcast(await manager.status_of(manager.primary_id))
+            except Exception as exc:  # the change itself is done
+                logger.warning("New radio name not told to the open pages: %s", type(exc).__name__)
+
+
 def _link_facts(link: Any) -> dict:
     """Othex card facts for an extra radio: start-up progress, device, battery, slots."""
     if link is None:
@@ -209,12 +261,49 @@ def _broadcast_heard(message_id: int) -> None:
         logger.debug("heard-by broadcast skipped", exc_info=True)
 
 
+def routes_changed(public_key: str | None) -> None:
+    """A radio learned or lost a way to this contact (None: maybe to any), so another one
+    may be the best to send with now: open chats on Auto ask again."""
+    try:
+        from app.websocket import broadcast_event
+
+        broadcast_event(ROUTES_EVENT, {"public_key": public_key.lower() if public_key else None})
+    except Exception:  # no loop / no clients: asked again when the chat is opened
+        logger.debug("routes broadcast skipped", exc_info=True)
+
+
+async def note_identity(radio_id: int, pubkey: str | None, name: str | None, seen_at: int) -> None:
+    """Which radio answers there. The ways another one knew are gone: open chats ask again."""
+    if await store.set_identity(radio_id, pubkey, name, seen_at):
+        routes_changed(None)
+        _broadcast({"id": radio_id, "pubkey": pubkey})  # open pages read the list again
+
+
+def default_changed(radio_id: int | None) -> None:
+    """The default radio was saved: every page that follows it shows the new one."""
+    _broadcast({"default_radio_id": radio_id})
+
+
 async def record_heard(message_id: int, radio_id: int, kind: str = "heard", **fields: Any) -> bool:
     """Store a heard-by row; tell open chats so their "heard by" / "via" label refreshes."""
     inserted = await store.record_heard(message_id, radio_id, kind, **fields)
     if inserted:
         _broadcast_heard(message_id)
+        if kind == "received":  # a DM that reached this radio: see contact_freshness
+            await _dm_came_in(message_id)
     return inserted
+
+
+async def _dm_came_in(message_id: int) -> None:
+    from app.repository import MessageRepository
+
+    try:
+        message = await MessageRepository.get_by_id(message_id)
+    except Exception:
+        logger.debug("Contact of message %s not read", message_id, exc_info=True)
+        return
+    if message is not None and message.type == "PRIV":
+        routes_changed(message.conversation_key)
 
 
 def primary_connection() -> tuple[str, str | None, int | None]:
@@ -227,6 +316,45 @@ def primary_connection() -> tuple[str, str | None, int | None]:
     if kind == "ble":
         return "ble", settings.ble_address, None
     return "serial", settings.serial_port or None, None
+
+
+def endpoint_of(row: dict) -> dict:
+    """``row`` with the serial port the main radio is on when it was found, not set (or the
+    one that is being tried right now)."""
+    if not row.get("is_primary") or row.get("transport") != "serial" or row.get("address"):
+        return row
+    from app.radio import radio_manager
+
+    return {**row, "address": radio_manager.othex_serial_port}
+
+
+def main_radio_is_searched() -> bool:
+    """Is one port after the other tried for the main radio, or the found one being opened?"""
+    from app.config import settings
+    from app.radio import radio_manager
+
+    return (
+        not settings.serial_port
+        and radio_manager.othex_serial_port is not None
+        and radio_manager.meshcore is None
+    )
+
+
+async def other_serial_ports() -> list[str]:
+    """The ports of the switched-on radios next to the main one. Raises when they cannot be
+    read: then nobody knows which ports are free."""
+    try:
+        await store.ensure_schema()
+        rows = await store.list_radios()
+    except Exception as exc:
+        raise RuntimeError(
+            "The serial ports in My radios could not be read, so none is tried for the main radio"
+        ) from exc
+    return [
+        r["address"]
+        for r in rows
+        if r["transport"] == "serial" and r["enabled"] and r["address"] and not r["is_primary"]
+    ]
 
 
 def _norm_host(host: str) -> str:
@@ -242,6 +370,10 @@ def same_endpoint(a: dict, b: dict) -> bool:
     """Two radio rows point at the same radio link or serial port."""
     if not a.get("address") or not b.get("address") or a.get("transport") != b.get("transport"):
         return False
+    if a["transport"] == "serial":
+        from app.radio import same_serial_port
+
+        return same_serial_port(a["address"], b["address"])
     if _norm_host(a["address"]) != _norm_host(b["address"]):
         return False
     return a["transport"] != "tcp" or int(a.get("port") or 0) == int(b.get("port") or 0)
@@ -314,11 +446,13 @@ class SecondaryRuntime:
         return self._link.fw_ver
 
     def require_connected(self):
-        if not self._link.online or self._link.mc is None:
+        mc = self._link.mc
+        gone = self._link._lost.is_set() or not getattr(mc, "is_connected", True)
+        if not self._link.online or mc is None or gone:  # what it told before stays in mc
             raise HTTPException(status_code=423, detail=f"{self._link.label} is offline")
         if not self._link.ready:  # Othex: still reading its slots, contacts and queue
             raise HTTPException(status_code=423, detail=f"{self._link.label} is still starting")
-        return self._link.mc
+        return mc
 
     @asynccontextmanager
     async def radio_operation(
@@ -337,7 +471,15 @@ class SecondaryRuntime:
             mc = self._link.mc
             if mc is None or not mc.is_connected:
                 raise RadioDisconnectedError("Radio disconnected")
-            yield mc
+            if not self._link.ready:  # it connected anew while this waited
+                starting = f"{self._link.label} is still starting"
+                if not blocking:
+                    raise RadioOperationBusyError(starting)
+                raise HTTPException(status_code=423, detail=starting)
+            try:
+                yield mc
+            finally:
+                await self._link.keep_identity()
 
     # channel slots: reuse what the radio already holds, else take a slot it CONFIRMED
     # empty. A slot whose read failed is unknown and never written: it may hold a
@@ -412,6 +554,7 @@ class SecondaryLink:
         self.ready = False  # online, synced and drained
         self.connecting = False
         self.last_error: str | None = None
+        self._identity: tuple[Any, Any] = (None, None)  # key and name as last stored
         self.last_rx: int | None = None
         self.last_packet: int | None = None  # Othex: a packet heard this connection, not connect
         self.connects = 0
@@ -439,6 +582,7 @@ class SecondaryLink:
         # Othex: what the radio said about itself at connect, and how far start-up is
         self.device: dict[str, Any] = {}
         self.battery_mv: int | None = None
+        self._battery_asked = 0.0
         self.contacts_used: int | None = None
         self.sync_stage: str | None = None  # slots / contacts / queue while starting
         self.sync_done = 0
@@ -557,8 +701,6 @@ class SecondaryLink:
 
     def _build(self):
         """A MeshCore instance for this radio, not yet connected."""
-        from meshcore import MeshCore
-
         transport = self.row["transport"]
         if transport == "tcp":
             from meshcore.tcp_cx import TCPConnection
@@ -575,15 +717,16 @@ class SecondaryLink:
             cx = SerialConnection(self.row["address"], SERIAL_BAUD, cx_dly=0.1)
         else:
             raise RuntimeError("Bluetooth radios connect through a radio link (TCP)")
-        return MeshCore(cx)
+        return ListeningMeshCore(cx)
 
     async def _open(self):
         """Connect, holding the instance first so _close() can always tear it down."""
-        mc = self._build()
+        mc: Any = self._build()
         mc.othex_extra = self.id  # see channel_slots
         self.mc = mc
         self._wrap_reset_path(mc)
-        return await asyncio.wait_for(mc.connect(), CONNECT_TIMEOUT)
+        async with asyncio.timeout(CONNECT_TIMEOUT):  # in this task: stop() waits for the end
+            return await mc.connect()
 
     async def _connect_once(self) -> bool:
         from meshcore import EventType
@@ -597,15 +740,21 @@ class SecondaryLink:
         self._lost.clear()
         self.drain_stopped = False
         self._reset_device()
+        known = asyncio.Event()  # what comes in waits until it is noted which radio this is
         self._subs = [
             mc.subscribe(EventType.DISCONNECTED, self._on_disconnected),
-            mc.subscribe(EventType.RX_LOG_DATA, self._on_rx_log),
-            mc.subscribe(EventType.ACK, self._on_ack),
-            mc.subscribe(EventType.PATH_UPDATE, self._on_path_update),
+            mc.subscribe(EventType.RX_LOG_DATA, held_until(known, self._on_rx_log)),
+            mc.subscribe(EventType.ACK, held_until(known, self._on_ack)),
+            mc.subscribe(EventType.PATH_UPDATE, held_until(known, self._on_path_update)),
         ]
+        hand_over(mc)  # what came in before they were subscribed
         info = mc.self_info or {}
         now = _now()
-        await store.set_identity(self.id, info.get("public_key"), info.get("name"), now)
+        try:
+            await note_identity(self.id, info.get("public_key"), info.get("name"), now)
+            self._identity = (info.get("public_key"), info.get("name"))
+        finally:
+            known.set()
         self.last_rx = now
         self._seen_written = now
         async with self.op_lock:
@@ -643,6 +792,24 @@ class SecondaryLink:
         logger.info("Radio %s online (%d queued messages drained)", self.label, self.drained)
         return True
 
+    async def keep_identity(self) -> None:
+        """After an operation: the name the radio reports now, for the list, the confirms and
+        the composer, also while it is offline. Whatever asked for it (a save, a send, a page)."""
+        from app.othex import onair
+
+        info = getattr(self.mc, "self_info", None)
+        if not isinstance(info, dict) or onair.settings_unread(self.mc):
+            return
+        now = (info.get("public_key"), info.get("name"))
+        if now == self._identity or self.manager.links.get(self.id) is not self:
+            return
+        try:
+            await note_identity(self.id, now[0], now[1], _now())
+            self._identity = now
+            _broadcast(await self.manager.status_of(self.id))
+        except Exception:
+            logger.warning("Radio %s: its new name was not saved", self.label, exc_info=True)
+
     async def _go_live(self, mc) -> None:
         """The queue is read out (or stays on the radio): new messages from here on."""
         from meshcore import EventType
@@ -661,6 +828,18 @@ class SecondaryLink:
                 await asyncio.wait_for(self._lost.wait(), LIVENESS_POLL)
             if self.mc is None or not self.mc.is_connected:
                 break
+            if not self._stop.is_set() and not self._lost.is_set():
+                await self._refresh_battery()
+
+    async def _refresh_battery(self) -> None:
+        """The battery now and then, when the radio is free: it drains while connected."""
+        if time.monotonic() - self._battery_asked < BATTERY_READ_EVERY or self.op_lock.locked():
+            return
+        before = self.battery_mv
+        async with self.op_lock:
+            await self._read_battery()
+        if self.battery_mv != before:
+            await self._broadcast_status()
 
     async def _close(self) -> None:
         from app.othex import teardown
@@ -737,11 +916,13 @@ class SecondaryLink:
         if isinstance(p.get("path_hash_mode"), int):
             self.path_hash_mode = p["path_hash_mode"]
             self.path_hash_mode_supported = True
+            onair.note(self.mc, onair.PATH, self.path_hash_mode)
 
     async def _read_battery(self) -> None:
-        """Battery at connect (a plain read the radio answers in every mode)."""
+        """A plain read the radio answers in every mode."""
         from meshcore import EventType
 
+        self._battery_asked = time.monotonic()
         try:
             res = await asyncio.wait_for(self.mc.commands.get_bat(), 5)
         except Exception:
@@ -773,12 +954,16 @@ class SecondaryLink:
         try:
             from app.region_scope import normalize_region_scope
             from app.repository import AppSettingsRepository
-            from app.services.flood_scope import set_radio_flood_scope
+            from app.services.flood_scope import not_taken, set_radio_flood_scope
 
             scope = normalize_region_scope((await AppSettingsRepository.get()).flood_scope)
-            await asyncio.wait_for(
+            result = await asyncio.wait_for(
                 set_radio_flood_scope(self.mc, scope, fw_ver=self.fw_ver), SCOPE_APPLY_TIMEOUT
             )
+            if scope and (failure := not_taken(result)) is not None:
+                logger.warning(
+                    "Radio %s did not take the region %r: %s", self.label, scope, failure
+                )
         except Exception as exc:
             logger.warning("Radio %s: could not apply the flood scope: %s", self.label, exc)
 
@@ -966,6 +1151,7 @@ class SecondaryLink:
         self.contacts_used = len(seen)
         # a complete snapshot: routes to contacts the radio no longer holds are gone
         await store.reset_routes_not_in(self.id, seen, now)
+        routes_changed(None)
 
     def _wrap_reset_path(self, mc) -> None:
         """When a send resets this radio's route to a contact, forget the stored route."""
@@ -981,6 +1167,7 @@ class SecondaryLink:
             if pk and res is not None and getattr(res.type, "name", "") == "OK":
                 with contextlib.suppress(Exception):
                     await store.reset_radio_contact_route(radio_id, pk, _now())
+                    routes_changed(pk)
             return res
 
         commands.reset_path = reset_path  # pyright: ignore[reportOptionalMemberAccess]
@@ -1091,8 +1278,8 @@ class SecondaryLink:
         tap = queue_tap(mc)
         # a queued message belongs to the channel its slot held at connect; one that came
         # in since is stored from its raw packet, under the channel the slot holds now
-        key = tap.slots.get(idx) if tap is not None else None
-        now_key = self.key_by_slot.get(idx) if key is not None else None
+        key = tap.slots.get(idx) if tap is not None and idx is not None else None
+        now_key = self.key_by_slot.get(idx) if key is not None and idx is not None else None
         if (
             now_key is not None
             and now_key != key
@@ -1113,13 +1300,16 @@ class SecondaryLink:
                     mc, idx, full, sender_timestamp, channel_slots.EMPTY if empty else why
                 )
                 return gone or empty  # else the rest stays on the radio
-        elif key is not None and (
-            idx in self.slots_filled or (before and before.upper() != key.upper())
+        elif (
+            key is not None
+            and idx is not None
+            and (idx in self.slots_filled or (before and before.upper() != key.upper()))
         ):
             # from either of two channels, or from any, unless its raw packet told
             told = await channel_slots.stored_under(full, sender_timestamp)
             if told is None or (
-                idx not in self.slots_filled and told.upper() not in (key.upper(), before.upper())
+                idx not in self.slots_filled
+                and told.upper() not in (key.upper(), (before or key).upper())
             ):
                 await channel_slots.keep_aside(mc, idx, full, sender_timestamp)
                 return True
@@ -1254,6 +1444,7 @@ class SecondaryLink:
         )
         if len(ctx.conversation_key) == 64:
             await store.touch_radio_contact(self.id, ctx.conversation_key, received_at)
+            routes_changed(ctx.conversation_key)
         return True
 
     # -------------------------------------------------------------- live events
@@ -1303,6 +1494,7 @@ class SecondaryLink:
             if res is None or res.type == EventType.ERROR or not isinstance(res.payload, dict):
                 return
             await self._store_route(pk, res.payload, _now())
+            routes_changed(pk)
         except Exception:
             logger.warning("Radio %s: path update failed", self.label, exc_info=True)
 
@@ -1500,29 +1692,39 @@ class ProfileRadios:
 
     def __init__(self) -> None:
         self.links: dict[int, SecondaryLink] = {}
+        # radios of the profile without one: why, and whether it is about to get one
+        self.no_link: dict[int, tuple[str, bool]] = {}
         self.primary_id: int | None = None
         self._primary_rx: int | None = None
+        self._main_key: str | None = None
         self._seen_written: dict[int, int] = {}
         self.started = False
         # add, update, remove, start and stop run one at a time, so a link is never
         # replaced while another change is still stopping it
         self._lifecycle = asyncio.Lock()
 
+    async def _ensure_primary(self) -> None:
+        await store.ensure_schema()
+        transport, address, port = primary_connection()
+        self.primary_id = await store.ensure_primary(transport, address, port)
+
     async def start(self) -> None:
         async with self._lifecycle:
-            await store.ensure_schema()
-            transport, address, port = primary_connection()
-            self.primary_id = await store.ensure_primary(transport, address, port)
+            await self._ensure_primary()
             for row in await store.list_radios():
-                if row["is_primary"] or not row["enabled"]:
+                if row["is_primary"]:
                     continue
-                await self._start_link(row)
+                if row["enabled"]:
+                    await self._start_link(row)
+                else:
+                    self.no_link[row["id"]] = (f"{row['label']} is switched off", False)
             self.started = True
 
     async def stop(self) -> None:
         async with self._lifecycle:
             links = list(self.links.values())
             self.links.clear()
+            self.no_link.clear()
             for link in links:
                 await link.stop()
             self.started = False
@@ -1534,7 +1736,7 @@ class ProfileRadios:
         endpoint would keep kicking each other (or the main radio) off.
         """
         for other in await store.list_radios():
-            if other["id"] == row["id"] or not same_endpoint(row, other):
+            if other["id"] == row["id"] or not same_endpoint(row, endpoint_of(other)):
                 continue
             if other["is_primary"]:
                 return SAME_AS_PRIMARY
@@ -1543,6 +1745,17 @@ class ProfileRadios:
                 return f"Same connection as {other['label']}; not started"
         return None
 
+    async def take_port(self, port: str, main: Any) -> bool:
+        """The search for the main radio is about to open ``port``: it is the main radio's from
+        now on, unless another radio has it. No radio is saved or started in between."""
+        from app.radio import same_serial_port
+
+        async with self._lifecycle:
+            if any(same_serial_port(port, other) for other in await other_serial_ports()):
+                return False
+            main.othex_serial_port = port
+            return True
+
     async def _start_link(self, row: dict) -> SecondaryLink:
         link = SecondaryLink(self, row)
         link.blocked_reason = await self._blocked_reason(row)
@@ -1550,6 +1763,7 @@ class ProfileRadios:
             # e.g. the main radio's settings now point at this radio's link
             logger.warning("Radio %s: %s", row.get("label"), link.blocked_reason)
         self.links[row["id"]] = link
+        self.no_link.pop(row["id"], None)
         link.start()
         return link
 
@@ -1561,27 +1775,57 @@ class ProfileRadios:
         address: str | None,
         port: int | None,
         enabled: bool = True,
+        check: Callable[[], Awaitable[None]] | None = None,
     ) -> dict:
+        """``check`` may refuse it (raise); no other save comes between it and this one."""
         async with self._lifecycle:
+            if check is not None:
+                await check()
             row = await store.add_radio(label, transport, address, port, enabled)
             if enabled:
                 await self._start_link(row)
+            else:
+                self.no_link[row["id"]] = (f"{row['label']} is switched off", False)
         return await self.status_of(row["id"])
 
-    async def update(self, radio_id: int, **fields: Any) -> dict:
+    async def update(
+        self,
+        radio_id: int,
+        check: Callable[[dict, dict], Awaitable[dict]] | None = None,
+        **fields: Any,
+    ) -> dict:
+        """``check(row, fields)`` says what to save, or raises. It sees the radio as it is
+        stored now, and no other save comes in between."""
         async with self._lifecycle:
+            before = await store.get_radio(radio_id)
+            if before is None:
+                raise KeyError(radio_id)
+            if check is not None:
+                fields = await check(before, fields)
+            reconnect = any(k in fields for k in ("transport", "address", "port", "enabled"))
+            # a save that repeats the connection is no move to another one
+            fields = {
+                k: v
+                for k, v in fields.items()
+                if k not in ("transport", "address", "port") or v != before[k]
+            }
+            moved = any(k in fields for k in ("transport", "address", "port"))
             row = await store.update_radio(radio_id, **fields)
             if row is None:
                 raise KeyError(radio_id)
             if not row["is_primary"]:
                 link = self.links.get(radio_id)
-                reconnect = any(k in fields for k in ("transport", "address", "port", "enabled"))
                 if link is not None and not reconnect:
                     link.row = row
                 else:
+                    soon = bool(row["enabled"])
+                    now = "is still starting" if soon else "is switched off"
+                    self.no_link[radio_id] = (f"{row['label']} {now}", soon)
                     if link is not None:
                         self.links.pop(radio_id, None)
                         await link.stop()
+                    if moved:  # again: the old link may have noted its radio while it stopped
+                        await store.forget_identity(radio_id)
                     row = await store.get_radio(radio_id)  # as stored now, not as asked
                     if row is not None and row["enabled"]:
                         await self._start_link(row)
@@ -1594,6 +1838,7 @@ class ProfileRadios:
             link = self.links.pop(radio_id, None)
             if link is not None:
                 await link.stop()
+            self.no_link.pop(radio_id, None)
             await store.delete_radio(radio_id)
         _broadcast({"id": radio_id, "removed": True})
 
@@ -1606,7 +1851,7 @@ class ProfileRadios:
     def primary_online(self) -> bool:
         try:
             rt = self._primary_runtime()
-            return bool(rt.is_connected) and not bool(getattr(rt, "is_setup_in_progress", False))
+            return _set_up(rt)
         except Exception:
             return False
 
@@ -1623,6 +1868,30 @@ class ProfileRadios:
             self._seen_written[radio_id] = now
             await store.touch_last_seen(radio_id, now)
 
+    async def note_main_radio(self, mc: Any) -> None:
+        """The main radio has connected and nothing it sends is handled yet: note which one
+        it is. What another radio learned there is forgotten now, not at the next look at the
+        list, so everything this one hears counts for it."""
+        info = getattr(mc, "self_info", None)
+        key = info.get("public_key") if isinstance(info, dict) else None
+        if not isinstance(info, dict) or not isinstance(key, str) or not PUBLIC_KEY.fullmatch(key):
+            return
+        if self._main_key not in (None, key.lower()):  # what is shown was the one before's
+            from app.services.radio_stats import forget_latest_radio_stats
+
+            self._primary_rx = None
+            forget_latest_radio_stats()
+        self._main_key = key.lower()
+        try:
+            if self.primary_id is None:  # connected before the manager started
+                async with self._lifecycle:
+                    if self.primary_id is None:
+                        await self._ensure_primary()
+            if self.primary_id is not None:
+                await note_identity(self.primary_id, key, info.get("name"), _now())
+        except Exception:
+            logger.warning("Othex: which main radio is connected was not noted", exc_info=True)
+
     async def _refresh_primary_identity(self) -> None:
         if self.primary_id is None or not self.primary_online():
             return
@@ -1632,7 +1901,7 @@ class ProfileRadios:
         except Exception:
             info = {}
         if info.get("public_key"):
-            await store.set_identity(
+            await note_identity(
                 self.primary_id,
                 info.get("public_key"),
                 info.get("name"),
@@ -1660,6 +1929,11 @@ class ProfileRadios:
                 d["last_seen"] = max(d.get("last_seen") or 0, link.last_rx)
             d["last_packet"] = link.last_packet if link and link.online else None
             d.update(_link_facts(link))
+            d["starting"] = self._starting(row["id"])  # also between two links
+            if d["online"] and link is not None:  # a rename the radio took counts at once
+                info = getattr(link.mc, "self_info", None) or {}
+                if info.get("name") is not None and info.get("public_key") == d.get("pubkey"):
+                    d["name"] = info["name"]
         d["name_matches_profile"] = (
             None if not (d.get("name") and profile_name) else d["name"] == profile_name
         )
@@ -1669,8 +1943,8 @@ class ProfileRadios:
         """Othex card facts for the main radio: start-up, device, battery and slot use."""
         try:
             rt = self._primary_runtime()
-            setup = bool(getattr(rt, "is_setup_in_progress", False))
             connected = bool(getattr(rt, "is_connected", False))
+            ready = _set_up(rt)
             try:
                 used = len({str(k).upper() for k, _ in rt.get_channel_send_cache_snapshot()})
             except Exception:
@@ -1679,8 +1953,12 @@ class ProfileRadios:
 
             battery = get_latest_radio_stats().get("battery_mv")
             return {
-                "ready": connected and not setup,
-                "sync": {"stage": "setup", "done": 0, "total": None} if setup else None,
+                "ready": ready,
+                "sync": (
+                    {"stage": "setup", "done": 0, "total": None}
+                    if connected and not ready
+                    else None
+                ),
                 "model": getattr(rt, "device_model", None),
                 "firmware": getattr(rt, "firmware_version", None)
                 or getattr(rt, "firmware_build", None),
@@ -1720,27 +1998,59 @@ class ProfileRadios:
         ids += [ln.id for ln in secondaries]
         return ids
 
+    def has_radio(self, radio_id: int) -> bool:
+        """Is it in the profile, also when it is switched off or still starting?"""
+        return radio_id == self.primary_id or radio_id in self.links or radio_id in self.no_link
+
+    def _without_link(self, radio_id: int) -> HTTPException:
+        if radio_id in self.no_link:
+            return HTTPException(status_code=423, detail=self.no_link[radio_id][0])
+        return HTTPException(status_code=404, detail="No such radio in this profile")
+
     def runtime_for(self, radio_id: int):
         if radio_id == self.primary_id:
             return self._primary_runtime()
         link = self.links.get(radio_id)
         if link is None:
-            raise HTTPException(status_code=404, detail="No such radio in this profile")
+            raise self._without_link(radio_id)
         return link.runtime
+
+    def _starting(self, radio_id: int | None) -> bool:
+        """Will it take a message soon: connected but not ready yet, or between two links?"""
+        if radio_id is None:
+            return False
+        if radio_id == self.primary_id:
+            linked = getattr(self._primary_runtime(), "is_connected", False) is True
+            return linked and not self.primary_online()
+        link = self.links.get(radio_id)
+        if link is None:
+            return self.no_link.get(radio_id, ("", False))[1]
+        return bool(link.online and not link.ready)
 
     def _check_chosen(self, radio_id: int) -> int:
         if radio_id == self.primary_id:
             if not self.primary_online():
-                raise HTTPException(status_code=423, detail="The main radio is offline")
+                now = "is still starting" if self._starting(radio_id) else "is offline"
+                raise HTTPException(status_code=423, detail=f"The main radio {now}")
             return radio_id
         link = self.links.get(radio_id)
         if link is None:
-            raise HTTPException(status_code=404, detail="No such radio in this profile")
+            raise self._without_link(radio_id)
         if not link.online:
             raise HTTPException(status_code=423, detail=f"{link.label} is offline")
         if not link.ready:  # its routes and channel slots are still being read
             raise HTTPException(status_code=423, detail=f"{link.label} is still starting")
         return radio_id
+
+    def _none_ready(self) -> HTTPException:
+        """No radio takes a message now: the reason of one that soon will, if there is one."""
+        for radio_id in [self.primary_id, *self.links, *self.no_link]:
+            if radio_id is not None and self._starting(radio_id):
+                try:
+                    self._check_chosen(radio_id)
+                except HTTPException as why:
+                    return why
+        return HTTPException(status_code=423, detail="No radio is online")
 
     def connected_pubkey(self, radio_id: int) -> str | None:
         """Public key of the radio connected for ``radio_id`` right now, if known."""
@@ -1788,7 +2098,7 @@ class ProfileRadios:
             return self._check_chosen(radio_id)
         ids = self.rank_for_channel(channel_key)
         if not ids:
-            raise HTTPException(status_code=423, detail="No radio is online")
+            raise self._none_ready()
         return ids[0]
 
     async def pick_for_dm(self, contact_key: str, radio_id: int | None = None) -> int:
@@ -1797,14 +2107,27 @@ class ProfileRadios:
             return self._check_chosen(radio_id)
         ids = self._online_ids()
         if not ids:
-            raise HTTPException(status_code=423, detail="No radio is online")
+            raise self._none_ready()
+        await self._refresh_primary_identity()  # another main radio: its own routes only
         fresh = await store.contact_freshness(contact_key, self.primary_id)
         ranked = sorted(ids, key=lambda i: (fresh.get(i, 0), -ids.index(i)), reverse=True)
         return ranked[0]
 
-    async def contact_for_radio(self, contact, radio_id: int):
-        """Contact as THIS radio should address it: its own learned route or flood."""
+    async def contact_now(self, contact, radio_id: int | None):
+        """The contact as it is stored now, for a send that has the radio: while it waited,
+        another radio may have come there, and the routes of the one before are gone."""
+        from app.repository import ContactRepository
+
         if radio_id == self.primary_id:
+            await self._refresh_primary_identity()
+        fresh = await ContactRepository.get_by_key(contact.public_key)
+        if fresh is None:
+            raise HTTPException(status_code=404, detail="Contact not found")
+        return await self.contact_for_radio(fresh, radio_id)
+
+    async def contact_for_radio(self, contact, radio_id: int | None):
+        """Contact as THIS radio should address it: its own learned route or flood."""
+        if radio_id is None or radio_id == self.primary_id:
             return contact
         route = await store.get_radio_contact(radio_id, contact.public_key)
         path: str | None = None

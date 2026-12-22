@@ -18,6 +18,7 @@ from app.push.vapid import get_vapid_claims, get_vapid_private_key
 from app.repository.channels import ChannelRepository
 from app.repository.push_subscriptions import PushSubscriptionRepository
 from app.repository.settings import AppSettingsRepository
+from app.safe_log import describe, where  # Othex
 
 logger = logging.getLogger(__name__)
 
@@ -184,11 +185,11 @@ class PushManager:
                 logger.info("Push subscription expired (HTTP %d), removing %s", status_code, sub_id)
                 result.expired = True
             else:
-                logger.warning("Push send failed for %s: %s", sub_id, e)
+                logger.warning("Push send failed for %s: %s", sub_id, describe(e))
         except TimeoutError:
             logger.warning("Push send timed out for %s", sub_id)
-        except Exception:
-            logger.debug("Push send error for %s", sub_id, exc_info=True)
+        except Exception as e:
+            logger.debug("Push send error for %s: %s (%s)", sub_id, describe(e), where(e))
         return result
 
 

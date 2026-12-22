@@ -236,6 +236,14 @@ describe('bot drafts', () => {
 });
 
 describe('bot edge cases', () => {
+  it('is not off while own radios can message it', () => {
+    const only = botChecklist(settings({ dm_enabled: false }), status({ own_radios: 1 }));
+    expect(only.state).toBe('answering');
+    expect(only.items.find((i) => i.id === 'channels')?.detail).toMatch(
+      /from your own radios are answered/
+    );
+  });
+
   it('direct messages count only when someone may get one', () => {
     const nobody = botChecklist(settings({ dm_allow: [] }), status());
     expect(nobody.state).toBe('not-answering');

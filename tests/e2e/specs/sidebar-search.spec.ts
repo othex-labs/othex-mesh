@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { openSection } from '../helpers/sidebar';
 import { createChannel, createContact, deleteChannel, deleteContact } from '../helpers/api';
 
 test.describe('Sidebar search/filter', () => {
@@ -42,6 +43,7 @@ test.describe('Sidebar search/filter', () => {
     // Seeded conversations should be visible.
     await expect(page.getByText(nameA, { exact: true })).toBeVisible();
     await expect(page.getByText(nameB, { exact: true })).toBeVisible();
+    await openSection(page, 'Contacts');
     await expect(page.getByText(contactName, { exact: true })).toBeVisible();
 
     const searchInput = page.getByLabel('Search conversations');
@@ -65,8 +67,10 @@ test.describe('Sidebar search/filter', () => {
 
     // Clear search should restore the full conversation list.
     await page.getByTitle('Clear search').click();
+    await openSection(page, 'Channels');
     await expect(page.getByText(nameA, { exact: true })).toBeVisible();
     await expect(page.getByText(nameB, { exact: true })).toBeVisible();
+    await openSection(page, 'Contacts');
     await expect(page.getByText(contactName, { exact: true })).toBeVisible();
   });
 });

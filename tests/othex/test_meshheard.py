@@ -18,9 +18,14 @@ from meshcore import EventType
 import app.services.message_send as message_send_service
 import app.websocket as websocket
 from app.decoder import decrypt_group_text
-from app.othex import analyzer, hooks, meshheard, msgdelete, paths, radio_store
+from app.othex import analyzer, hooks, meshheard, msgdelete, onair, paths, radio_store
 from app.path_utils import calculate_packet_hash
-from app.repository import ChannelRepository, MessageRepository, RawPacketRepository
+from app.repository import (
+    AppSettingsRepository,
+    ChannelRepository,
+    MessageRepository,
+    RawPacketRepository,
+)
 
 # The well-known public channel key, so the vector below can be checked anywhere.
 PUBLIC_KEY = "8b3387e9c5cdea6ac9e5edbaa115cd72"
@@ -69,23 +74,22 @@ def test_rebuilt_hash_matches_the_packet_the_radio_sends():
     assert rebuilt == "63afe935a1459022"  # fixed vector: catches any change in the rebuild
 
 
-# A packet a radio put on the Public channel (well-known key), as an echo
-# heard it: "⚡️Zany: hello" (the project's author handle, a generic word).
-# Only the payload is kept; the echo's path does not count in the hash.
-REAL_TS = 1797798376
-REAL_TEXT = "⚡️Zany: hello"
-REAL_PAYLOAD = bytes.fromhex(
-    "1174758a0067a018362edeb22941f8b4909f9e3c34a33b0ffc41fa844af866596396fb"
+# A whole made-up packet on the Public channel (well-known key), built outside the
+# app from the packet format. The name starts with an emoji of more than one code point.
+WHOLE_TS = 1700000321
+WHOLE_TEXT = "⚡️Rowan: hello"
+WHOLE_PAYLOAD = bytes.fromhex(
+    "11d1fde4c6ce05a1a0fbff803b364b62bfee352c6470de1c744b2c8633bb97c448126f"
 )
-REAL_HASH = "021d3e04aa4b259b"
+WHOLE_HASH = "d06e8192545ddf74"
 
 
-def test_rebuild_matches_a_real_packet_byte_for_byte():
+def test_rebuild_matches_a_whole_packet_byte_for_byte():
     key = bytes.fromhex(PUBLIC_KEY)
-    assert calculate_packet_hash(_raw_flood_packet(REAL_PAYLOAD)).lower() == REAL_HASH
-    assert meshheard.channel_payload(key, REAL_TS, REAL_TEXT) == REAL_PAYLOAD
-    assert _hand_payload(key, REAL_TS, "⚡️Zany", "hello") == REAL_PAYLOAD
-    assert meshheard.rebuild_channel_hash(PUBLIC_KEY, REAL_TS, REAL_TEXT) == REAL_HASH
+    assert calculate_packet_hash(_raw_flood_packet(WHOLE_PAYLOAD)).lower() == WHOLE_HASH
+    assert meshheard.channel_payload(key, WHOLE_TS, WHOLE_TEXT) == WHOLE_PAYLOAD
+    assert _hand_payload(key, WHOLE_TS, "⚡️Rowan", "hello") == WHOLE_PAYLOAD
+    assert meshheard.rebuild_channel_hash(PUBLIC_KEY, WHOLE_TS, WHOLE_TEXT) == WHOLE_HASH
 
 
 def test_rebuild_matches_a_hand_built_packet():
@@ -124,9 +128,9 @@ def test_rebuild_cuts_name_and_text_at_160_bytes_like_the_firmware():
 @pytest.mark.parametrize("shift", range(4))
 def test_rebuild_cuts_inside_a_multibyte_character_like_the_firmware(shift):
     # The firmware cuts bytes, not characters: the 160-byte limit can fall
-    # inside a 4-byte emoji (or the 3-byte parts of a name like "⚡️Zany").
+    # inside a 4-byte emoji (or the 3-byte parts of a name like "⚡️Nova").
     key = bytes.fromhex(PUBLIC_KEY)
-    name = "⚡️Zany"
+    name = "⚡️Nova"
     text = "a" * shift + "🛰" * 60
     on_air = f"{name}: {text}"
     assert len(on_air.encode()) > 160
@@ -543,16 +547,20 @@ async def test_own_send_plans_lookups_only_when_on(mh, mesh, on):
 
 
 async def _watchdog(mid, mc):
+    await AppSettingsRepository.update(auto_resend_channel=True)
+    radio = _radio_manager(mc)
     await message_send_service._channel_echo_watchdog(
         message_id=mid,
-        radio_manager=_radio_manager(mc),
+        radio_manager=radio,
         broadcast_fn=MagicMock(),
         error_broadcast_fn=MagicMock(),
+        route=message_send_service._SendRoute(message_send_service.SCOPE_UNSET, onair.now(mc)),
     )
 
 
 async def test_watchdog_skips_the_resend_when_the_mesh_heard_it(mh, mesh, monkeypatch):
     monkeypatch.setattr(message_send_service, "ECHO_WATCHDOG_DELAY_SECONDS", 0)
+    monkeypatch.setattr(message_send_service, "ECHO_WATCHDOG_GAP_SECONDS", 0)
     await meshheard.set_lookups_enabled(True)
     mid = await _chan()
     await _plan(mid)
@@ -564,23 +572,25 @@ async def test_watchdog_skips_the_resend_when_the_mesh_heard_it(mh, mesh, monkey
 
 async def test_watchdog_resends_when_the_mesh_did_not_hear_it(mh, mesh, monkeypatch):
     monkeypatch.setattr(message_send_service, "ECHO_WATCHDOG_DELAY_SECONDS", 0)
+    monkeypatch.setattr(message_send_service, "ECHO_WATCHDOG_GAP_SECONDS", 0)
     await meshheard.set_lookups_enabled(True)
     mesh["count"] = None
     mid = await _chan()
     await _plan(mid)
     mc = _mc()
     await _watchdog(mid, mc)
-    mc.commands.send_chan_msg.assert_awaited_once()
+    assert mc.commands.send_chan_msg.await_count == 3
     await _drain()
 
 
 async def test_watchdog_unchanged_with_the_switch_off(mh, mesh, monkeypatch):
     monkeypatch.setattr(message_send_service, "ECHO_WATCHDOG_DELAY_SECONDS", 0)
+    monkeypatch.setattr(message_send_service, "ECHO_WATCHDOG_GAP_SECONDS", 0)
     mid = await _chan()
     assert await _plan(mid) is False
     mc = _mc()
     await _watchdog(mid, mc)
-    mc.commands.send_chan_msg.assert_awaited_once()
+    assert mc.commands.send_chan_msg.await_count == 3
     assert mesh["calls"] == []
 
 
@@ -594,6 +604,7 @@ def _other_radio_infos():
 @pytest.mark.parametrize("info", _other_radio_infos())
 async def test_watchdog_skips_the_resend_on_another_radio(mh, mesh, monkeypatch, info):
     monkeypatch.setattr(message_send_service, "ECHO_WATCHDOG_DELAY_SECONDS", 0)
+    monkeypatch.setattr(message_send_service, "ECHO_WATCHDOG_GAP_SECONDS", 0)
     mid = await _chan()
     mc = _mc()
     mc.self_info = info
@@ -603,6 +614,7 @@ async def test_watchdog_skips_the_resend_on_another_radio(mh, mesh, monkeypatch,
 
 async def test_watchdog_resends_the_bare_text_on_the_same_radio(mh, mesh, monkeypatch):
     monkeypatch.setattr(message_send_service, "ECHO_WATCHDOG_DELAY_SECONDS", 0)
+    monkeypatch.setattr(message_send_service, "ECHO_WATCHDOG_GAP_SECONDS", 0)
     mid = await _chan()
     mc = _mc()
     await _watchdog(mid, mc)
@@ -925,6 +937,7 @@ async def test_byte_perfect_resend_is_refused_once_the_mesh_heard_it(mh, mesh):
 
 async def test_an_unnamed_radio_text_is_never_taken_for_a_name(mh, mesh, monkeypatch):
     monkeypatch.setattr(message_send_service, "ECHO_WATCHDOG_DELAY_SECONDS", 0)
+    monkeypatch.setattr(message_send_service, "ECHO_WATCHDOG_GAP_SECONDS", 0)
     await ChannelRepository.upsert(key=CHAN, name="Public")
     now = int(time.time())
     mid = await MessageRepository.create(
@@ -1086,6 +1099,7 @@ async def test_watchdog_skips_the_resend_when_the_mesh_heard_it_during_radio_pre
     mh, mesh, monkeypatch
 ):
     monkeypatch.setattr(message_send_service, "ECHO_WATCHDOG_DELAY_SECONDS", 0)
+    monkeypatch.setattr(message_send_service, "ECHO_WATCHDOG_GAP_SECONDS", 0)
     await meshheard.set_lookups_enabled(True)
     mid = await _chan()
 

@@ -4,12 +4,20 @@ import { ArrowRight } from 'lucide-react';
 import type { HealthStatus } from '../../types';
 import { toast } from '../../components/ui/sonner';
 import { NOT_SENT_MESSAGE } from '../ConfirmDialog';
-import { navigateOthex } from '../nav';
+import { navigateOthex, openRadioControls } from '../nav';
+import { radioCardState, type CardRadio } from '../radio/RadioCard';
+import { batteryText } from '../radio/radioFacts';
+import { hasManyRadios } from '../radioChoice';
 import { ToneDot, type Tone } from '../ui';
+import { useRadios } from '../useRadios';
+import { DefaultRadioSetting } from './DefaultRadioSetting';
 import { cn } from '@/lib/utils';
 
 export const RADIO_MOVED_TEXT =
   'Radio name, frequency, keys, adverts and discovery are managed in Radio controls.';
+
+const FILLED =
+  'inline-flex min-h-[44px] items-center justify-center gap-2 rounded-[10px] bg-primary px-4 text-sm text-primary-foreground hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50';
 
 interface RadioSettingsCardProps {
   health: HealthStatus | null;
@@ -20,6 +28,48 @@ interface RadioSettingsCardProps {
 
 function radioStateOf(health: HealthStatus | null) {
   return health?.radio_state ?? (health?.radio_initializing ? 'initializing' : 'disconnected');
+}
+
+/** Every radio in the profile with its state, each one tap from its controls. */
+function RadioList({ radios }: { radios: CardRadio[] }) {
+  return (
+    <ul className="space-y-2" data-testid="othex-settings-radios">
+      {radios.map((r) => {
+        const state = radioCardState(r);
+        return (
+          <li
+            key={r.id}
+            className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-[12px] bg-card p-4"
+          >
+            <div className="min-w-0 flex-1 basis-40">
+              <p className="flex min-w-0 items-center gap-2 text-foreground">
+                <ToneDot tone={state.tone} />
+                <span className="min-w-0 truncate">{r.label}</span>
+                {r.is_primary && (
+                  <span className="inline-flex h-5 shrink-0 items-center rounded-full bg-surface-2 px-2 text-xs text-muted-foreground">
+                    main
+                  </span>
+                )}
+              </p>
+              <p className="mt-1 text-sm text-muted-foreground">
+                {[state.text, r.battery_mv ? `Battery ${batteryText(r.battery_mv)}` : '']
+                  .filter(Boolean)
+                  .join(' · ')}
+              </p>
+            </div>
+            <button
+              type="button"
+              className={FILLED}
+              aria-label={`Controls for ${r.label}`}
+              onClick={() => openRadioControls(r.id)}
+            >
+              Controls
+            </button>
+          </li>
+        );
+      })}
+    </ul>
+  );
 }
 
 /**
@@ -33,6 +83,9 @@ export function RadioSettingsCard({
   className,
 }: RadioSettingsCardProps) {
   const [busy, setBusy] = useState(false);
+  const list = useRadios();
+  const many = hasManyRadios(list);
+  const main = list?.radios.find((r) => r.is_primary);
   const radioState = radioStateOf(health);
   const info = health?.connection_info;
 
@@ -99,21 +152,30 @@ export function RadioSettingsCard({
     }
   };
 
-  const filled =
-    'inline-flex min-h-[44px] items-center justify-center gap-2 rounded-[10px] bg-primary px-4 text-sm text-primary-foreground hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50';
-
   return (
     <div className={className}>
       <div className="space-y-2 rounded-[12px] bg-card p-4" data-testid="radio-moved-card">
         <p className="text-sm text-foreground">{RADIO_MOVED_TEXT}</p>
-        <button type="button" className={filled} onClick={() => navigateOthex('radio')}>
-          Open Radio controls
-          <ArrowRight className="h-4 w-4" aria-hidden="true" />
-        </button>
+        {!many && (
+          <button type="button" className={FILLED} onClick={() => navigateOthex('radio')}>
+            Open Radio controls
+            <ArrowRight className="h-4 w-4" aria-hidden="true" />
+          </button>
+        )}
       </div>
 
+      {many && list && (
+        <div className="space-y-3">
+          <h3 className="text-base">Your radios</h3>
+          <RadioList radios={list.radios} />
+          <DefaultRadioSetting />
+        </div>
+      )}
+
       <div className="space-y-3">
-        <h3 className="text-base">Connection</h3>
+        <h3 className="text-base">
+          {many && main ? `Connection of ${main.label} (main)` : 'Connection'}
+        </h3>
         <div className="flex items-center gap-2">
           <ToneDot tone={tone} />
           <span className={cn(tone === 'off' && 'text-muted-foreground')}>{statusLabel}</span>
@@ -121,7 +183,7 @@ export function RadioSettingsCard({
         {deviceInfoLabel && <p className="text-sm text-muted-foreground">{deviceInfoLabel}</p>}
         <button
           type="button"
-          className={cn(filled, 'w-full md:w-auto md:min-w-[160px] md:max-w-[200px]')}
+          className={cn(FILLED, 'w-full md:w-auto md:min-w-[160px] md:max-w-[200px]')}
           onClick={() => void runConnectionAction()}
           disabled={busy}
         >

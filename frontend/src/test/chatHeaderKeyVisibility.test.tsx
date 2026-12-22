@@ -188,10 +188,10 @@ describe('ChatHeader key visibility', () => {
   it('shows active regional override badge for channels', () => {
     const key = 'AB'.repeat(16);
     const channel = {
-      ...makeChannel(key, '#flightless', true),
+      ...makeChannel(key, '#lantern', true),
       flood_scope_override: '#Esperance',
     };
-    const conversation: Conversation = { type: 'channel', id: key, name: '#flightless' };
+    const conversation: Conversation = { type: 'channel', id: key, name: '#lantern' };
 
     render(<ChatHeader {...baseProps} conversation={conversation} channels={[channel]} />);
 
@@ -389,8 +389,8 @@ describe('ChatHeader key visibility', () => {
 
   it('opens the regional override modal and applies the entered region', async () => {
     const key = 'CD'.repeat(16);
-    const channel = makeChannel(key, '#flightless', true);
-    const conversation: Conversation = { type: 'channel', id: key, name: '#flightless' };
+    const channel = makeChannel(key, '#lantern', true);
+    const conversation: Conversation = { type: 'channel', id: key, name: '#lantern' };
     const onSetChannelFloodScopeOverride = vi.fn();
 
     render(
@@ -407,15 +407,15 @@ describe('ChatHeader key visibility', () => {
 
     expect(await screen.findByRole('dialog')).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('Region'), { target: { value: 'Esperance' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Scope #flightless to Esperance' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Scope #lantern to Esperance' }));
 
     expect(onSetChannelFloodScopeOverride).toHaveBeenCalledWith(key, 'Esperance');
   });
 
   it('forces the channel unscoped via the modal (issue #303)', async () => {
     const key = 'CD'.repeat(16);
-    const channel = makeChannel(key, '#flightless', true);
-    const conversation: Conversation = { type: 'channel', id: key, name: '#flightless' };
+    const channel = makeChannel(key, '#lantern', true);
+    const conversation: Conversation = { type: 'channel', id: key, name: '#lantern' };
     const onSetChannelFloodScopeOverride = vi.fn();
 
     render(
@@ -432,7 +432,7 @@ describe('ChatHeader key visibility', () => {
     expect(await screen.findByRole('dialog')).toBeInTheDocument();
     fireEvent.click(
       screen.getByRole('button', {
-        name: 'Always send #flightless unscoped (ignore global region)',
+        name: 'Always send #lantern unscoped (ignore global region)',
       })
     );
 

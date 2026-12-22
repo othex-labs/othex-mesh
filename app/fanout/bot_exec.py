@@ -486,6 +486,7 @@ async def _send_single_bot_message(
                     )
                 logger.info("Bot sending DM reply to %s", sender_key[:12])
                 request = SendDirectMessageRequest(destination=sender_key, text=message_text)
+                request._may_be_cut = True  # Othex: as below
                 await send_direct_message(request)
             elif channel_key:
                 logger.info("Bot sending channel reply to %s", channel_key[:8])
@@ -494,6 +495,7 @@ async def _send_single_bot_message(
                     text=message_text,
                     flood_scope_override=flood_scope_override,
                 )
+                request._may_be_cut = True  # Othex: the radio cuts a long answer, as before
                 await send_channel_message(request)
             else:
                 logger.warning("Cannot send bot response: no destination")

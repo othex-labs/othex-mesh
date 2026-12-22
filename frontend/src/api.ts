@@ -45,7 +45,7 @@ import type {
   UnreadCounts,
 } from './types';
 
-import { othexHandleApiError } from './othex/apiErrors'; // Othex
+import { othexDetailText, othexHandleApiError } from './othex/apiErrors'; // Othex
 import { othexRadioSendTarget } from './othex/radioChoice'; // Othex: multi-radio sends
 
 const API_BASE = './api';
@@ -66,7 +66,7 @@ async function fetchJson<T>(url: string, options?: RequestInit): Promise<T> {
     try {
       const errorJson = JSON.parse(errorText);
       if (errorJson.detail) {
-        errorMessage = errorJson.detail;
+        errorMessage = othexDetailText(errorJson.detail);
       }
     } catch {
       // Not JSON, use raw text
@@ -93,20 +93,24 @@ interface DecryptResult {
   message: string;
 }
 
+const forDevice = (device?: string) => (device ? `?device=${encodeURIComponent(device)}` : '');
+
 export const api = {
   // Health
   getHealth: () => fetchJson<HealthStatus>('/health'),
 
   // Radio config
   getRadioConfig: () => fetchJson<RadioConfig>('/radio/config'),
-  updateRadioConfig: (config: RadioConfigUpdate) =>
-    fetchJson<RadioConfig>('/radio/config', {
+  // Othex: `device` is the public key of the radio the change was confirmed for; the
+  // server refuses when another one is connected by then.
+  updateRadioConfig: (config: RadioConfigUpdate, device?: string) =>
+    fetchJson<RadioConfig>(`/radio/config${forDevice(device)}`, {
       method: 'PATCH',
       body: JSON.stringify(config),
     }),
   getPrivateKey: () => fetchJson<{ private_key: string }>('/radio/private-key'),
-  setPrivateKey: (privateKey: string) =>
-    fetchJson<{ status: string }>('/radio/private-key', {
+  setPrivateKey: (privateKey: string, device?: string) =>
+    fetchJson<{ status: string }>(`/radio/private-key${forDevice(device)}`, {
       method: 'PUT',
       body: JSON.stringify({ private_key: privateKey }),
     }),
@@ -130,8 +134,8 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ hop_hash_bytes: hopHashBytes, hops }),
     }),
-  rebootRadio: () =>
-    fetchJson<{ status: string; message: string }>('/radio/reboot', {
+  rebootRadio: (device?: string) =>
+    fetchJson<{ status: string; message: string }>(`/radio/reboot${forDevice(device)}`, {
       method: 'POST',
     }),
   disconnectRadio: () =>
@@ -273,22 +277,34 @@ export const api = {
       { signal }
     );
   },
-  sendDirectMessage: (destination: string, text: string) => {
-    const othex = othexRadioSendTarget(); // Othex: several radios -> pick the sending radio
+  sendDirectMessage: async (destination: string, text: string) => {
+    const othex = await othexRadioSendTarget(); // Othex: several radios -> pick the sending radio
     return fetchJson<Message>(othex ? '/othex/radios/send/direct' : '/messages/direct', {
       method: 'POST',
       body: JSON.stringify(
-        othex ? { destination, text, radio_id: othex.radioId } : { destination, text }
+        othex
+          ? {
+              destination,
+              text,
+              radio_id: othex.radioId,
+              follow_default: othex.followDefault,
+            }
+          : { destination, text }
       ),
     });
   },
-  sendChannelMessage: (channelKey: string, text: string) => {
-    const othex = othexRadioSendTarget(); // Othex: several radios -> pick the sending radio
+  sendChannelMessage: async (channelKey: string, text: string) => {
+    const othex = await othexRadioSendTarget(); // Othex: several radios -> pick the sending radio
     return fetchJson<Message>(othex ? '/othex/radios/send/channel' : '/messages/channel', {
       method: 'POST',
       body: JSON.stringify(
         othex
-          ? { channel_key: channelKey, text, radio_id: othex.radioId }
+          ? {
+              channel_key: channelKey,
+              text,
+              radio_id: othex.radioId,
+              follow_default: othex.followDefault,
+            }
           : { channel_key: channelKey, text }
       ),
     });
@@ -337,8 +353,8 @@ export const api = {
 
   // App Settings
   getSettings: () => fetchJson<AppSettings>('/settings'),
-  updateSettings: (settings: AppSettingsUpdate) =>
-    fetchJson<AppSettings>('/settings', {
+  updateSettings: (settings: AppSettingsUpdate, device?: string) =>
+    fetchJson<AppSettings>(`/settings${forDevice(device)}`, {
       method: 'PATCH',
       body: JSON.stringify(settings),
     }),

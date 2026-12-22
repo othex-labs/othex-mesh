@@ -1,4 +1,5 @@
 import type { FullConfig } from '@playwright/test';
+import { checkServerDatabase } from './helpers/database';
 
 const BASE_URL = 'http://localhost:8001';
 // Post-connect sync (contact offload, channel sync, key export) can take
@@ -13,6 +14,11 @@ interface HealthStatus {
 }
 
 export default async function globalSetup(_config: FullConfig) {
+  await radioReady();
+  checkServerDatabase();
+}
+
+async function radioReady(): Promise<void> {
   // Wait for the backend to be fully ready and radio setup complete
   let lastError: Error | null = null;
 
@@ -26,8 +32,8 @@ export default async function globalSetup(_config: FullConfig) {
 
       if (!health.radio_connected) {
         throw new Error(
-          'Radio not connected — E2E tests require hardware. ' +
-            'Set MESHCORE_SERIAL_PORT if auto-detection fails.'
+          'Radio not connected: these tests need the radio that MESHCORE_SERIAL_PORT, ' +
+            'MESHCORE_TCP_HOST or MESHCORE_BLE_ADDRESS names.'
         );
       }
       if (health.radio_initializing) {

@@ -18,7 +18,7 @@ from fastapi import APIRouter, HTTPException, Response
 from pydantic import BaseModel, Field
 
 from app.config import settings
-from app.othex import readonly
+from app.othex import onair, readonly
 from app.services.radio_runtime import radio_runtime
 
 logger = logging.getLogger(__name__)
@@ -202,7 +202,14 @@ def plain_error(detail: str | None) -> str | None:
     """A reconnect failure in plain words (the raw text stays in the server log)."""
     if not detail:
         return None
+    from app.radio import NOT_TRIED
+
+    said, mark, ports = detail.partition(NOT_TRIED)
+    if mark:  # which ports were left alone, and why
+        return f"{plain_error(said)}{mark}{ports}"
     low = detail.lower()
+    if "my radios could not be read" in low:
+        return detail.rstrip(".") + "."
     if "refused" in low:
         return "The radio bridge refused the connection. Is it running?"
     if "timed out" in low or "timeout" in low:
@@ -397,6 +404,8 @@ async def radio_backup(response: Response) -> dict:
 
 class ExportRequest(BaseModel):
     confirm: bool = False
+    # public key of the radio the operator confirmed; without it: the one connected
+    device: str | None = Field(default=None, min_length=1, max_length=128)
 
 
 @router.post("/backup/export")
@@ -409,8 +418,17 @@ async def radio_backup_export(body: ExportRequest, response: Response) -> dict:
     response.headers["Pragma"] = "no-cache"
     if not body.confirm:
         raise HTTPException(status_code=400, detail="Confirm first")
+    _check_export_device(body.device)
+    backup = await _backup(with_channel_keys=True)
+    _check_export_device(body.device)  # building it takes a moment
     logger.info("Othex: backup with channel keys exported to the operator")
-    return await _backup(with_channel_keys=True)
+    return backup
+
+
+def _check_export_device(device: str | None) -> None:
+    now = str(_self_info().get("public_key") or "").lower()
+    if device is not None and now != device.strip().lower():
+        raise HTTPException(status_code=409, detail=CHANGED_DETAIL)
 
 
 async def _backup(*, with_channel_keys: bool) -> dict:
@@ -507,6 +525,7 @@ def _refuse_listen_only() -> None:
 def _refuse_other_device(confirmed: str | None) -> None:
     if not getattr(radio_runtime, "is_connected", False) or not _same_device(confirmed):
         raise HTTPException(status_code=409, detail=CHANGED_DETAIL)
+    radio_runtime.require_connected()  # 423 until its start-up is through
 
 
 @router.post("/private-key/reveal")
@@ -527,10 +546,10 @@ async def reveal_private_key(body: RevealRequest, response: Response) -> dict:
         )
     if not body.device:
         raise HTTPException(status_code=400, detail="Say which radio the key is for")
+    _refuse_other_device(body.device)
     key = get_private_key()
     if key is None:
         raise HTTPException(status_code=404, detail="The radio's key has not been read yet")
-    _refuse_other_device(body.device)
     from app.keystore import get_public_key
 
     held = get_public_key()
@@ -559,33 +578,42 @@ async def replace_private_key(body: ReplaceKeyRequest) -> dict:
     from app.services.radio_commands import (
         KeystoreRefreshError,
         RadioCommandRejectedError,
+        RadioNotConfirmedError,
         import_private_key_and_refresh_keystore,
+        read_private_key,
     )
 
     if not body.confirm:
         raise HTTPException(status_code=400, detail="Confirm first")
     _refuse_listen_only()
     try:
-        key_bytes = bytes.fromhex(body.private_key)
-    except ValueError:
-        key_bytes = b""
-    if len(key_bytes) != 64:
-        raise HTTPException(status_code=400, detail="The key must be 128 hex characters")
+        key_bytes = read_private_key(body.private_key)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
     _refuse_other_device(body.device)
     logger.info("Othex: replacing the radio's private key (confirmed by the operator)")
     async with radio_runtime.radio_operation("othex_import_private_key") as mc:
-        from app.othex.chanradio import device_of
-
-        if device_of(mc) != body.device.strip().lower():
-            raise HTTPException(status_code=409, detail=CHANGED_DETAIL)
+        _refuse_other_device(body.device)  # it may have connected anew while this waited
         try:
             await import_private_key_and_refresh_keystore(
                 mc, key_bytes, export_and_store_private_key_fn=export_and_store_private_key
             )
         except (RadioCommandRejectedError, KeystoreRefreshError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
+        except RadioNotConfirmedError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from None
         await mc.commands.reboot()
     return {"status": "ok", "rebooting": True}
+
+
+LOCATION_UNKNOWN = (
+    "The radio did not say whether its location goes out with an advert, so nothing was "
+    "sent. Try again."
+)
+LOCATION_CHANGED = (
+    "The radio's location setting changed since you confirmed. "
+    "Nothing was sent. Check it and try again."
+)
 
 
 class AdvertRequest(BaseModel):
@@ -610,6 +638,21 @@ def _advert_matches(info: dict, body: AdvertRequest) -> bool:
     return abs(float(lat) - body.lat) < 1e-6 and abs(float(lon) - body.lon) < 1e-6
 
 
+async def fresh_self_info(mc: Any, device: str) -> dict:
+    """The radio's own word on its settings, asked right now. A change whose answer
+    was lost is on the radio but not in the app's copy, and an advert goes out with
+    what the radio holds."""
+    from meshcore import EventType
+
+    res = await mc.commands.send_appstart()
+    if res is None or res.type == EventType.ERROR or not isinstance(res.payload, dict):
+        raise HTTPException(status_code=502, detail=LOCATION_UNKNOWN)
+    onair.settings_read(mc)  # the name of a save it did not confirm is certain now
+    if str(res.payload.get("public_key") or "").lower() != device.strip().lower():
+        raise HTTPException(status_code=409, detail=CHANGED_DETAIL)
+    return res.payload
+
+
 @router.post("/advertise")
 async def advertise(body: AdvertRequest) -> dict:
     """Send the advert the operator confirmed, from the radio they confirmed.
@@ -624,18 +667,11 @@ async def advertise(body: AdvertRequest) -> dict:
     _refuse_listen_only()
     _refuse_other_device(body.device)
     async with radio_runtime.radio_operation("othex_manual_advertisement") as mc:
-        from app.othex.chanradio import device_of
-
-        if device_of(mc) != body.device.strip().lower():
-            raise HTTPException(status_code=409, detail=CHANGED_DETAIL)
-        info = getattr(mc, "self_info", None)
-        if not isinstance(info, dict) or not _advert_matches(info, body):
+        _refuse_other_device(body.device)  # it may have connected anew while this waited
+        if not _advert_matches(await fresh_self_info(mc, body.device), body):
             raise HTTPException(
                 status_code=409,
-                detail=(
-                    "The radio's location setting changed since you confirmed. "
-                    "Nothing was sent. Check it and try again."
-                ),
+                detail=LOCATION_CHANGED,
             )
         logger.info("Othex: sending a %s advert", body.mode.replace("_", "-"))
         ok = await send_advertisement(mc, force=True, mode=body.mode)

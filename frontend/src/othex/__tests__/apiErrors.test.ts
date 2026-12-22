@@ -6,6 +6,7 @@ vi.mock('../../components/ui/sonner', () => ({ toast: toastMock }));
 import {
   PROTECTED_TOAST_ID,
   READ_ONLY_TOAST_ID,
+  othexDetailText,
   othexHandleApiError,
   resetOthexApiErrorState,
 } from '../apiErrors';
@@ -88,5 +89,18 @@ describe('othexHandleApiError', () => {
   it('leaves core basic-auth 401s alone', () => {
     othexHandleApiError(401, 'Unauthorized');
     expect(assign).not.toHaveBeenCalled();
+  });
+});
+
+describe('othexDetailText', () => {
+  it('shows the reasons of a refused value as text', () => {
+    expect(othexDetailText('Radio is offline')).toBe('Radio is offline');
+    expect(
+      othexDetailText([
+        { type: 'value_error', loc: ['body', 'radio'], msg: 'Value error, Too many decimals' },
+        { type: 'less_than_equal', loc: ['body', 'lat'], msg: 'Input should be at most 90' },
+      ])
+    ).toBe('Too many decimals. Input should be at most 90');
+    expect(othexDetailText([{}])).toBe('Not accepted');
   });
 });

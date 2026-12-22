@@ -22,8 +22,14 @@ export function useAppSettings() {
   }, []);
 
   const handleSaveAppSettings = useCallback(
-    async (update: AppSettingsUpdate) => {
-      await api.updateSettings(update);
+    async (update: AppSettingsUpdate, device?: string) => {
+      try {
+        await api.updateSettings(update, device);
+      } catch (err) {
+        // Othex: the server may have saved it all the same (a radio that did not answer)
+        void fetchAppSettings();
+        throw err;
+      }
       await fetchAppSettings();
     },
     [fetchAppSettings]

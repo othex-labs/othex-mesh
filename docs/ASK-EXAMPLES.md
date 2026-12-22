@@ -11,7 +11,7 @@ Math, conversions, times, dates, the moon, jokes, dice, gold and coin prices, st
 - `help <cmd>`: one command's usage, e.g. `help weather`.
 
 ## Keyword asks
-A keyword first, then what it needs: one lookup, no AI call, never counted toward the daily ask limit. They are listed here in the same order as `help ask`. With no place, the bot's own radio area is used. A keyword alone that needs more (`ask flight`, `ask grid`) answers with a one-line example. `sun` takes `in` before a place, so `ask sun tzu quotes` still goes to the AI.
+A keyword first, then what it needs: looked up directly, no AI call, never counted toward the daily ask limit. A place you name is first looked up at a geocoding service. They are listed here in the same order as `help ask`. With no place, the bot's own radio area is used. A keyword alone that needs more (`ask flight`, `ask grid`) answers with a one-line example. `sun` takes `in` before a place, so `ask sun tzu quotes` still goes to the AI.
 - `ask tide Tampa`: the next high and low tides
 - `ask sun in Key West`: sunrise and sunset
 - `ask uv Tampa`: the UV index
@@ -28,7 +28,7 @@ A keyword first, then what it needs: one lookup, no AI call, never counted towar
 - `ask define ephemeral`: a word's meaning
 - `ask wiki Ada Lovelace`: a Wikipedia summary
 - `ask score Dolphins`: a US team's last or next game
-- `ask meshmap`: nearby mesh contacts with a position, heard in the last 7 days
+- `ask meshmap`: nearby mesh contacts with a position, heard in the last 7 days (they stay on the server; in `ask meshmap Tampa` the place goes to the geocoding service)
 - `ask distance Miami to Orlando`: how far apart two places are
 - `ask los 30 6`: the radio horizon for two antenna heights in feet
 - `ask fresnel 10`: the Fresnel zone for a path in miles

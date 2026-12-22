@@ -2,8 +2,9 @@
  * Tests for API utilities.
  */
 
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { isAbortError, api } from '../api';
+import { resetRadioChoice, setRadiosState } from '../othex/radioChoice';
 
 describe('isAbortError', () => {
   it('returns true for AbortError', () => {
@@ -62,6 +63,17 @@ describe('isAbortError', () => {
 });
 
 describe('fetchJson (via api methods)', () => {
+  // a profile with one radio: sends stay on the core route
+  beforeEach(() =>
+    setRadiosState({
+      profile: { name: null, updated_at: null },
+      radios: [],
+      read_only: false,
+      note: '',
+    })
+  );
+  afterEach(() => resetRadioChoice());
+
   const mockFetch = vi.fn();
 
   // Replace global fetch before each test, restore after
@@ -260,6 +272,20 @@ describe('fetchJson (via api methods)', () => {
       expect(url).toBe('./api/radio/config');
       expect(options.method).toBe('PATCH');
       expect(JSON.parse(options.body)).toEqual({ name: 'NewName' });
+
+      // Othex: bound to the radio that was confirmed
+      for (const [send, path] of [
+        [() => api.updateRadioConfig({ name: 'NewName' }, 'ab12'), 'config'],
+        [() => api.rebootRadio('ab12'), 'reboot'],
+        [() => api.setPrivateKey('k', 'ab12'), 'private-key'],
+        [() => api.updateSettings({ flood_scope: 'West' }, 'ab12'), '../settings'],
+      ] as const) {
+        mockFetch.mockResolvedValueOnce({ ok: true, json: () => Promise.resolve({}) });
+        await send();
+        expect(mockFetch.mock.lastCall?.[0]).toBe(
+          `./api/radio/${path}?device=ab12`.replace('radio/../', '')
+        );
+      }
     });
 
     it('sends PUT with JSON body for setPrivateKey', async () => {

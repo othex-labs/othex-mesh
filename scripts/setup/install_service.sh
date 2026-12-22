@@ -22,6 +22,10 @@ SERVICE_NAME="othex-mesh"
 REPO_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 CURRENT_USER="$(id -un)"
 SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
+# The login and the Bluetooth PIN. Not in the service file: every user of this
+# computer can ask systemd what is in that one.
+SECRETS_FILE="/etc/${SERVICE_NAME}-secrets.env"
+SECRETS_FILE_2="/etc/${SERVICE_NAME}-secrets-2.env"  # takes turns with it: see where they are written
 FRONTEND_MODE="build"
 
 echo -e "${BOLD}=== Othex Mesh — Service Installer ===${NC}"
@@ -75,6 +79,20 @@ require_minimum_version() {
         echo -e "${RED}Error: ${tool_name} ${minimum_major}+ is required for a local frontend build, but found ${detected_version}.${NC}"
         exit 1
     fi
+}
+
+# Vite, which builds the web pages, needs Node.js 20.19+ or 22.12+ (not 21).
+require_node_version() {
+    local major minor
+    IFS=. read -r major minor _ <<< "${1#v}"
+    if [[ "$major" =~ ^[0-9]+$ && "$minor" =~ ^[0-9]+$ ]]; then
+        if [ "$major" -gt 22 ] || { [ "$major" -eq 22 ] && [ "$minor" -ge 12 ]; } ||
+            { [ "$major" -eq 20 ] && [ "$minor" -ge 19 ]; }; then
+            return 0
+        fi
+    fi
+    echo -e "${RED}Error: Node.js 20.19+ or 22.12+ is required for a local frontend build, but found ${1}.${NC}"
+    exit 1
 }
 
 # ── transport selection ────────────────────────────────────────────────────────
@@ -152,43 +170,93 @@ read -rp "Enable bots? [y/N]: " ENABLE_BOTS
 ENABLE_BOTS="${ENABLE_BOTS:-N}"
 echo
 
-ENABLE_AUTH="N"
-AUTH_USERNAME=""
-AUTH_PASSWORD=""
-
 if [[ "$ENABLE_BOTS" =~ ^[Yy] ]]; then
     echo -e "${GREEN}Bots enabled.${NC}"
-    echo
-
-    echo -e "${BOLD}─── HTTP Basic Auth ─────────────────────────────────────────────────${NC}"
-    echo "With bots enabled, HTTP Basic Auth is strongly recommended if this"
-    echo "service will be accessible beyond your local machine."
-    echo
-    read -rp "Set up HTTP Basic Auth? [Y/n]: " ENABLE_AUTH
-    ENABLE_AUTH="${ENABLE_AUTH:-Y}"
-    echo
-
-    if [[ "$ENABLE_AUTH" =~ ^[Yy] ]]; then
-        read -rp "Username: " AUTH_USERNAME
-        while [ -z "$AUTH_USERNAME" ]; do
-            echo -e "${RED}Username cannot be empty.${NC}"
-            read -rp "Username: " AUTH_USERNAME
-        done
-        read -rsp "Password: " AUTH_PASSWORD
-        echo
-        while [ -z "$AUTH_PASSWORD" ]; do
-            echo -e "${RED}Password cannot be empty.${NC}"
-            read -rsp "Password: " AUTH_PASSWORD
-            echo
-        done
-        echo -e "${GREEN}Basic Auth configured for user '${AUTH_USERNAME}'.${NC}"
-        echo -e "${YELLOW}Note:${NC} Basic Auth credentials are not safe over plain HTTP."
-        echo    "See README_ADVANCED.md for HTTPS setup."
-    fi
 else
     echo -e "${GREEN}Bots disabled.${NC}"
 fi
 echo
+
+# ── who may open it ───────────────────────────────────────────────────────────
+
+echo -e "${BOLD}─── Network Access ──────────────────────────────────────────────────${NC}"
+echo "Othex Mesh can be opened on this computer only, or by every device that"
+echo "can reach this computer. Whoever opens it can read your messages and send"
+echo "with your radio, so give it a login before you open it to others."
+echo
+read -rp "Let other computers open it? [y/N]: " OPEN_TO_NETWORK
+OPEN_TO_NETWORK="${OPEN_TO_NETWORK:-N}"
+echo
+
+LISTEN_HOST="127.0.0.1"
+AUTH_DEFAULT="N"
+AUTH_HINT="y/N"
+if [[ "$OPEN_TO_NETWORK" =~ ^[Yy] ]]; then
+    LISTEN_HOST="0.0.0.0"
+fi
+if [ "$LISTEN_HOST" != "127.0.0.1" ] || [[ "$ENABLE_BOTS" =~ ^[Yy] ]]; then
+    AUTH_DEFAULT="Y"
+    AUTH_HINT="Y/n"
+fi
+
+echo -e "${BOLD}─── HTTP Basic Auth ─────────────────────────────────────────────────${NC}"
+echo "The browser then asks for a username and a password."
+if [ "$AUTH_DEFAULT" = "Y" ]; then
+    echo "Strongly recommended with your answers above."
+fi
+echo
+AUTH_USERNAME=""
+AUTH_PASSWORD=""
+read -rp "Set up HTTP Basic Auth? [${AUTH_HINT}]: " ENABLE_AUTH
+ENABLE_AUTH="${ENABLE_AUTH:-$AUTH_DEFAULT}"
+echo
+
+if [[ "$ENABLE_AUTH" =~ ^[Yy] ]]; then
+    read -rp "Username: " AUTH_USERNAME
+    while [ -z "$AUTH_USERNAME" ] || [[ "$AUTH_USERNAME" == *:* ]]; do
+        echo -e "${RED}Username cannot be empty or contain a colon (:).${NC}"
+        read -rp "Username: " AUTH_USERNAME
+    done
+    read -rsp "Password: " AUTH_PASSWORD
+    echo
+    while [ -z "$AUTH_PASSWORD" ]; do
+        echo -e "${RED}Password cannot be empty.${NC}"
+        read -rsp "Password: " AUTH_PASSWORD
+        echo
+    done
+    echo -e "${GREEN}Basic Auth configured for user '${AUTH_USERNAME}'.${NC}"
+    echo -e "${YELLOW}Note:${NC} Basic Auth credentials are not safe over plain HTTP."
+    echo    "See README_ADVANCED.md for HTTPS setup."
+elif [ "$LISTEN_HOST" != "127.0.0.1" ]; then
+    echo -e "${RED}Warning:${NC} without a login, everybody on your network can read your"
+    echo    "messages and send with your radio."
+    if [[ "$ENABLE_BOTS" =~ ^[Yy] ]]; then
+        echo "Bots are on, so they can also run their own programs on this computer."
+    fi
+    read -rp "Open it to other computers without a login? [y/N]: " OPEN_WITHOUT_LOGIN
+    if [[ ! "${OPEN_WITHOUT_LOGIN:-N}" =~ ^[Yy] ]]; then
+        LISTEN_HOST="127.0.0.1"
+        echo -e "${GREEN}Only this computer can open it.${NC} Run this script again to change that."
+    fi
+fi
+echo
+
+# ── the service from an earlier run ────────────────────────────────────────────
+
+# Which secrets file does the service from an earlier run use? Asked before anything is
+# installed, stopped or written: without a clear answer, its login could be overwritten.
+SECRETS_IN_USE="$(sudo sh -c '
+    if [ ! -e "$1" ]; then echo none; exit; fi
+    grep -qxF -- "EnvironmentFile=$2" "$1"
+    case $? in 0) echo first ;; 1) echo other ;; esac
+' sh "$SERVICE_FILE" "$SECRETS_FILE")" || SECRETS_IN_USE=""
+case "$SECRETS_IN_USE" in
+    first|other|none) ;;
+    *)
+        echo -e "${RED}Error: could not read ${SERVICE_FILE}. Nothing was changed.${NC}"
+        exit 1
+        ;;
+esac
 
 # ── python dependencies ────────────────────────────────────────────────────────
 
@@ -214,7 +282,7 @@ if [ "$FRONTEND_MODE" = "build" ]; then
 
     NODE_VERSION="$(node -v)"
     NPM_VERSION="$(npm -v)"
-    require_minimum_version "Node.js" "$NODE_VERSION" 20
+    require_node_version "$NODE_VERSION"
     require_minimum_version "npm" "$NPM_VERSION" 9
 
     echo -e "${YELLOW}Building frontend locally with Node ${NODE_VERSION} and npm ${NPM_VERSION}...${NC}"
@@ -267,6 +335,28 @@ systemd_escape_env_value() {
     printf '"%s"' "$v"
 }
 
+# The same for a line in the file EnvironmentFile= names. No specifiers there, but
+# systemd also unescapes $ and ` between double quotes.
+env_file_value() {
+    local v="$1"
+    v="${v//\\/\\\\}"
+    v="${v//\"/\\\"}"
+    v="${v//\$/\\\$}"
+    v="${v//\`/\\\`}"
+    printf '"%s"' "$v"
+}
+
+# Nothing when there is neither a login nor a PIN.
+generate_secrets_file() {
+    if [ "$TRANSPORT_CHOICE" = 4 ]; then
+        echo "MESHCORE_BLE_PIN=$(env_file_value "$BLE_PIN")"
+    fi
+    if [[ "$ENABLE_AUTH" =~ ^[Yy] ]]; then
+        echo "MESHCORE_BASIC_AUTH_USERNAME=$(env_file_value "$AUTH_USERNAME")"
+        echo "MESHCORE_BASIC_AUTH_PASSWORD=$(env_file_value "$AUTH_PASSWORD")"
+    fi
+}
+
 generate_service_file() {
     echo "[Unit]"
     echo "Description=Othex Mesh"
@@ -276,7 +366,7 @@ generate_service_file() {
     echo "Type=simple"
     echo "User=${CURRENT_USER}"
     echo "WorkingDirectory=${REPO_DIR}"
-    echo "ExecStart=${UVICORN_BIN} app.main:app --host 0.0.0.0 --port 8000"
+    echo "ExecStart=${UVICORN_BIN} app.main:app --host ${LISTEN_HOST} --port 8000"
     echo "Restart=always"
     echo "RestartSec=5"
     echo "Environment=MESHCORE_DATABASE_PATH=${REPO_DIR}/data/meshcore.db"
@@ -291,7 +381,6 @@ generate_service_file() {
             ;;
         4)
             echo "Environment=MESHCORE_BLE_ADDRESS=$(systemd_escape_env_value "$BLE_ADDRESS")"
-            echo "Environment=MESHCORE_BLE_PIN=$(systemd_escape_env_value "$BLE_PIN")"
             ;;
     esac
 
@@ -300,10 +389,9 @@ generate_service_file() {
         echo "Environment=MESHCORE_DISABLE_BOTS=true"
     fi
 
-    # Basic auth
-    if [[ "$ENABLE_BOTS" =~ ^[Yy] ]] && [[ "$ENABLE_AUTH" =~ ^[Yy] ]]; then
-        echo "Environment=MESHCORE_BASIC_AUTH_USERNAME=$(systemd_escape_env_value "$AUTH_USERNAME")"
-        echo "Environment=MESHCORE_BASIC_AUTH_PASSWORD=$(systemd_escape_env_value "$AUTH_PASSWORD")"
+    # Login and Bluetooth PIN
+    if [ -n "$(generate_secrets_file)" ]; then
+        echo "EnvironmentFile=${SECRETS_FILE}"
     fi
 
     # Serial group access
@@ -316,15 +404,36 @@ generate_service_file() {
     echo "WantedBy=multi-user.target"
 }
 
-generate_service_file | sudo tee "$SERVICE_FILE" > /dev/null
+# The service from an earlier run keeps its own unit and login until the new ones are
+# complete: the login goes into the file that one does not use, then the unit is replaced
+# in one step.
+OLD_SECRETS_FILE="$SECRETS_FILE_2"
+if [ "$SECRETS_IN_USE" = first ]; then
+    OLD_SECRETS_FILE="$SECRETS_FILE"
+    SECRETS_FILE="$SECRETS_FILE_2"
+fi
+if [ -n "$(generate_secrets_file)" ]; then
+    sudo install -m 600 /dev/null "$SECRETS_FILE"
+    generate_secrets_file | sudo tee "$SECRETS_FILE" > /dev/null
+fi
+sudo install -m 644 /dev/null "${SERVICE_FILE}.new"
+generate_service_file | sudo tee "${SERVICE_FILE}.new" > /dev/null
+sudo mv -f "${SERVICE_FILE}.new" "$SERVICE_FILE"
 
 echo -e "${GREEN}Service file written.${NC}"
+if [ -n "$(generate_secrets_file)" ]; then
+    echo -e "The login and the Bluetooth PIN are in ${SECRETS_FILE}, readable only by root."
+fi
 echo
 
 # ── enable and start ───────────────────────────────────────────────────────────
 
 echo -e "${YELLOW}Reloading systemd and applying ${SERVICE_NAME}...${NC}"
 sudo systemctl daemon-reload
+sudo rm -f "$OLD_SECRETS_FILE"  # systemd needed it until it read the new unit
+if [ -z "$(generate_secrets_file)" ]; then
+    sudo rm -f "$SECRETS_FILE"
+fi
 sudo systemctl enable "$SERVICE_NAME"
 sudo systemctl start "$SERVICE_NAME"
 echo
@@ -339,7 +448,11 @@ echo
 
 echo -e "${GREEN}${BOLD}=== Installation complete! ===${NC}"
 echo
-echo -e "Othex Mesh is running at ${CYAN}http://$(hostname -I | awk '{print $1}'):8000${NC}"
+if [ "$LISTEN_HOST" = "127.0.0.1" ]; then
+    echo -e "Othex Mesh is running at ${CYAN}http://127.0.0.1:8000${NC} (this computer only)"
+else
+    echo -e "Othex Mesh is running at ${CYAN}http://$(hostname -I | awk '{print $1}'):8000${NC}"
+fi
 echo
 
 case "$TRANSPORT_CHOICE" in
@@ -352,13 +465,13 @@ echo -e "  Frontend  : ${GREEN}Built locally${NC}"
 
 if [[ "$ENABLE_BOTS" =~ ^[Yy] ]]; then
     echo -e "  Bots      : ${YELLOW}Enabled${NC}"
-    if [[ "$ENABLE_AUTH" =~ ^[Yy] ]]; then
-        echo -e "  Basic Auth: ${GREEN}Enabled (user: ${AUTH_USERNAME})${NC}"
-    else
-        echo -e "  Basic Auth: ${YELLOW}Not configured${NC}"
-    fi
 else
     echo -e "  Bots      : ${GREEN}Disabled${NC} (edit ${SERVICE_FILE} to enable)"
+fi
+if [[ "$ENABLE_AUTH" =~ ^[Yy] ]]; then
+    echo -e "  Basic Auth: ${GREEN}Enabled (user: ${AUTH_USERNAME})${NC}"
+else
+    echo -e "  Basic Auth: ${YELLOW}Not configured${NC}"
 fi
 echo
 

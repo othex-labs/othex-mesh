@@ -35,7 +35,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from app.config import settings
-from app.othex import radioinfo, readonly
+from app.othex import onair, radioinfo, readonly
 
 logger = logging.getLogger(__name__)
 audit = logging.getLogger("othex.audit")
@@ -112,6 +112,7 @@ async def _read(mc, *, fresh_info: bool, device: str | None = None) -> dict:
         start = await mc.commands.send_appstart()
         if start is None or start.type == EventType.ERROR or not isinstance(start.payload, dict):
             raise HTTPException(status_code=502, detail=NO_ANSWER)
+        onair.settings_read(mc)  # the name of a save it did not confirm is certain now
         info = start.payload
         key = info.get("public_key")
         if device is not None and isinstance(key, str) and key and key.lower() != device:
@@ -131,7 +132,7 @@ def _connected_runtime():
     return rt
 
 
-def _answer(state: dict, mc) -> dict:
+def _answer(state: dict, mc, main: bool) -> dict:
     from app.othex.chanradio import device_of
 
     return {
@@ -142,8 +143,9 @@ def _answer(state: dict, mc) -> dict:
         "read_only": readonly.enabled(),
         # the core app's contact load turns "overwrite oldest" on by itself only
         # when MESHCORE_LOAD_WITH_AUTOEVICT is set, writes are on and the radio
-        # is not protected
-        "server_sets_overwrite": bool(settings.load_with_autoevict)
+        # is not protected, and only on the main radio
+        "server_sets_overwrite": main
+        and bool(settings.load_with_autoevict)
         and not readonly.listen_sync_enabled(),
     }
 
@@ -154,11 +156,15 @@ async def autoadd_settings() -> dict:
     install_reader()
     rt = _connected_runtime()
     try:
-        async with asyncio.timeout(READ_TIMEOUT_SECS):
-            async with rt.radio_operation("othex_autoadd_read") as mc:
-                return _answer(await _read(mc, fresh_info=False), mc)
+        return await read_from(rt)
     except TimeoutError:
         raise HTTPException(status_code=504, detail=BUSY) from None
+
+
+async def read_from(rt, *, main: bool = True) -> dict:
+    async with asyncio.timeout(READ_TIMEOUT_SECS):
+        async with rt.radio_operation("othex_autoadd_read") as mc:
+            return _answer(await _read(mc, fresh_info=False), mc, main)
 
 
 # ------------------------------------------------------------------ the save
@@ -250,6 +256,73 @@ def _summary(state: dict) -> str:
     )
 
 
+async def save_on(mc, body: AutoAddRequest, label: str, *, main: bool = True) -> dict:
+    """The save itself, on a radio the caller holds and checked."""
+    device = body.device.strip().lower()
+    before = await _read(mc, fresh_info=True, device=device)
+    if not _same(before, body.seen):
+        raise HTTPException(status_code=409, detail=SETTINGS_CHANGED)
+    config = _wanted_config(before["config"], body)
+    hops = body.max_hops
+    if hops is not None and hops == before["max_hops"]:
+        hops = None
+    if hops is not None and before["max_hops"] is None:
+        raise HTTPException(
+            status_code=422,
+            detail="This radio does not report a distance limit, so it is not "
+            "changed here. Nothing was written.",
+        )
+    every = body.adds_every_type
+    if every is not None and every == before["adds_every_type"]:
+        every = None
+    if every is not None and before["adds_every_type"] is None:
+        raise HTTPException(
+            status_code=422,
+            detail="This radio does not report whether it adds every type. Nothing was written.",
+        )
+    if config == before["config"] and hops is None and every is None:
+        return {"status": "unchanged", **_answer(before, mc, main)}
+    audit.info(
+        "Auto-add settings attempt: %s -> config 0x%02x%s%s radio=%s",
+        _summary(before),
+        config,
+        "" if hops is None else f" max_hops={hops}",
+        "" if every is None else f" every_type={every}",
+        label,
+    )
+    if config != before["config"] or hops is not None:
+        frame = bytes([readonly.SET_AUTOADD, config]) + (b"" if hops is None else bytes([hops]))
+        if await _write_autoadd(mc, frame) == "refused":
+            audit.warning("Auto-add settings refused by the radio: radio=%s", label)
+            raise HTTPException(
+                status_code=502,
+                detail="The radio refused the auto-add settings. Nothing changed.",
+            )
+    if every is not None:
+        try:
+            await mc.commands.set_manual_add_contacts(not every)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning("Othex: no clear answer to the manual-add write")
+    after = await _read(mc, fresh_info=True, device=device)
+    want_hops = before["max_hops"] if hops is None else hops
+    want_every = before["adds_every_type"] if every is None else every
+    if (
+        after["config"] != config
+        or after["max_hops"] != want_hops
+        or after["adds_every_type"] != want_every
+    ):
+        audit.warning(
+            "Auto-add settings not confirmed: readback %s radio=%s",
+            _summary(after),
+            label,
+        )
+        raise HTTPException(status_code=502, detail=NOT_CONFIRMED)
+    audit.info("Auto-add settings: %s radio=%s", _summary(after), label)
+    return {"status": "ok", **_answer(after, mc, main)}
+
+
 @router.post("/autoadd")
 async def save_autoadd(body: AutoAddRequest) -> dict:
     """Write the auto-add settings the operator confirmed, then read them back."""
@@ -266,70 +339,7 @@ async def save_autoadd(body: AutoAddRequest) -> dict:
     async with rt.radio_operation("othex_autoadd_write") as mc:
         if device_of(mc) != device:
             raise HTTPException(status_code=409, detail=radioinfo.CHANGED_DETAIL)
-        before = await _read(mc, fresh_info=True, device=device)
-        if not _same(before, body.seen):
-            raise HTTPException(status_code=409, detail=SETTINGS_CHANGED)
-        config = _wanted_config(before["config"], body)
-        hops = body.max_hops
-        if hops is not None and hops == before["max_hops"]:
-            hops = None
-        if hops is not None and before["max_hops"] is None:
-            raise HTTPException(
-                status_code=422,
-                detail="This radio does not report a distance limit, so it is not "
-                "changed here. Nothing was written.",
-            )
-        every = body.adds_every_type
-        if every is not None and every == before["adds_every_type"]:
-            every = None
-        if every is not None and before["adds_every_type"] is None:
-            raise HTTPException(
-                status_code=422,
-                detail="This radio does not report whether it adds every type. "
-                "Nothing was written.",
-            )
-        if config == before["config"] and hops is None and every is None:
-            return {"status": "unchanged", **_answer(before, mc)}
-        label = _label()
-        audit.info(
-            "Auto-add settings attempt: %s -> config 0x%02x%s%s radio=%s",
-            _summary(before),
-            config,
-            "" if hops is None else f" max_hops={hops}",
-            "" if every is None else f" every_type={every}",
-            label,
-        )
-        if config != before["config"] or hops is not None:
-            frame = bytes([readonly.SET_AUTOADD, config]) + (b"" if hops is None else bytes([hops]))
-            if await _write_autoadd(mc, frame) == "refused":
-                audit.warning("Auto-add settings refused by the radio: radio=%s", label)
-                raise HTTPException(
-                    status_code=502,
-                    detail="The radio refused the auto-add settings. Nothing changed.",
-                )
-        if every is not None:
-            try:
-                await mc.commands.set_manual_add_contacts(not every)
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                logger.warning("Othex: no clear answer to the manual-add write")
-        after = await _read(mc, fresh_info=True, device=device)
-        want_hops = before["max_hops"] if hops is None else hops
-        want_every = before["adds_every_type"] if every is None else every
-        if (
-            after["config"] != config
-            or after["max_hops"] != want_hops
-            or after["adds_every_type"] != want_every
-        ):
-            audit.warning(
-                "Auto-add settings not confirmed: readback %s radio=%s",
-                _summary(after),
-                label,
-            )
-            raise HTTPException(status_code=502, detail=NOT_CONFIRMED)
-        audit.info("Auto-add settings: %s radio=%s", _summary(after), label)
-        return {"status": "ok", **_answer(after, mc)}
+        return await save_on(mc, body, _label())
 
 
 def _label() -> str:

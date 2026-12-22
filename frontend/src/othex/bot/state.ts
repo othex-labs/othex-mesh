@@ -148,7 +148,8 @@ export function botChecklist(s: BotSettings, st: BotStatus, now?: number): Check
 
   const chans = enabledChannels(s);
   const offRadio = (st.channels_off_radio ?? []).filter((k) => chans.includes(k));
-  const protectedAll = offRadio.length > 0 && offRadio.length === chans.length && !s.dm_enabled;
+  const protectedAll =
+    offRadio.length > 0 && offRadio.length === chans.length && !s.dm_enabled && !st.own_radios;
   add({
     id: 'protected',
     label: 'Protected radio',
@@ -192,7 +193,9 @@ export function botChecklist(s: BotSettings, st: BotStatus, now?: number): Check
   // A direct message is answered only for someone the access rules let in:
   // anyone (open DMs), the allow-list, or an admin.
   const dmWho = s.dm_enabled && (s.dm_open || s.dm_allow.length > 0 || s.admins.length > 0);
-  const noWhere = chans.length === 0 && !dmWho;
+  // The user's own other radios reach the bot by direct message whatever the DM settings say.
+  const ownRadios = st.own_radios ?? 0;
+  const noWhere = chans.length === 0 && !dmWho && ownRadios === 0;
   add({
     id: 'channels',
     label: 'Where it answers',
@@ -211,7 +214,8 @@ export function botChecklist(s: BotSettings, st: BotStatus, now?: number): Check
             : dmWho
               ? 'direct messages'
               : 'no one allowed by direct message',
-        ].join(' and ') + '.',
+        ].join(' and ') +
+        (ownRadios > 0 && !dmWho ? '. Direct messages from your own radios are answered.' : '.'),
   });
 
   const blocking = items.filter((i) => !i.ok);

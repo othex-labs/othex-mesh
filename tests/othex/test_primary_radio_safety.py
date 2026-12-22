@@ -17,9 +17,11 @@ from meshcore.events import Event, EventType
 import app.radio_sync as radio_sync
 from app.config import settings
 from app.othex import hooks, readonly
+from app.othex.queue_tap import reads_by_itself
 from app.radio import RadioManager
 from app.services import message_send
 from app.services.radio_lifecycle import run_post_connect_setup
+from app.services.radio_runtime import RadioRuntime
 
 KEY_A = "AA" * 16
 KEY_B = "BB" * 16
@@ -212,7 +214,29 @@ async def test_radio_operation_does_not_restart_held_auto_fetch(monkeypatch):
         pass
     assert GET_MSG not in cx.codes()
 
-    rm.othex_queue_halted = None  # core behaviour otherwise
+    rm.othex_queue_halted = None
+    rm._setup_complete = False  # its start-up starts the reader itself, after the queue
+    async with rm.radio_operation("starting", suspend_auto_fetch=True):
+        pass
+    with pytest.raises(HTTPException):  # refused by the app, and nothing read either
+        async with RadioRuntime(rm).radio_operation("early", suspend_auto_fetch=True):
+            pass
+    async with RadioRuntime(rm).radio_operation(
+        "support_snapshot", also_starting=True, suspend_auto_fetch=True
+    ):
+        pass
+    assert GET_MSG not in cx.codes()
+
+    # A start-up that stopped half way has the reader on: a refused request leaves it on
+    await mc.start_auto_message_fetching()
+    with pytest.raises(HTTPException):
+        async with RadioRuntime(rm).radio_operation("early", suspend_auto_fetch=True):
+            pass
+    assert reads_by_itself(mc)
+    await mc.stop_auto_message_fetching()
+    cx.frames.clear()
+
+    rm._setup_complete = True  # core behaviour otherwise
     async with rm.radio_operation("normal", suspend_auto_fetch=True):
         pass
     assert GET_MSG in cx.codes()
@@ -319,6 +343,7 @@ async def test_slot_read_classifies_and_retries(protected, monkeypatch):
     rm.reset_channel_send_cache.assert_called_once()
     rm.clear_pending_message_channel_slots.assert_called_once()
     rm.note_channel_slot_loaded.assert_any_call(KEY_A, 0)
+    assert rm.channel_slots_read is (not result["failed"])
     rm.note_channel_slot_loaded.assert_any_call(KEY_B, 3)
     mc.commands.set_channel.assert_not_called()
 

@@ -3,6 +3,10 @@ testing, and post-connect setup ordering.
 """
 
 import asyncio
+import os
+import sys
+import time
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -38,8 +42,7 @@ class TestRadioManagerConnect:
             mock_meshcore.create_serial.assert_awaited_once_with(
                 port="/dev/ttyUSB0",
                 baudrate=115200,
-                auto_reconnect=True,
-                max_reconnect_attempts=10,
+                auto_reconnect=False,
             )
             assert rm.connection_info == "Serial: /dev/ttyUSB0"
             assert rm.meshcore is mock_mc
@@ -66,8 +69,41 @@ class TestRadioManagerConnect:
             rm = RadioManager()
             await rm.connect()
 
-            mock_find.assert_awaited_once_with(115200)
+            mock_find.assert_awaited_once()
+            assert mock_find.await_args.args[0] == 115200
             assert rm.connection_info == "Serial: /dev/ttyACM0"
+
+    @pytest.mark.asyncio
+    async def test_the_search_leaves_the_ports_of_the_other_radios_alone(self, monkeypatch):
+        """Othex: opening a port resets some boards, and it is in use."""
+        from app import radio
+        from app.othex import radios
+        from app.radio import RadioManager
+
+        tried = []
+
+        async def responds(port, _baudrate):
+            tried.append(port)
+            return False
+
+        monkeypatch.setattr(radio, "detect_serial_devices", lambda: ["/dev/ttyX0", "/dev/ttyX1"])
+        monkeypatch.setattr(radio, "test_serial_device", responds)
+        monkeypatch.setattr(radios, "other_serial_ports", AsyncMock(return_value=["/dev/ttyX1"]))
+        monkeypatch.setattr(radio.settings, "serial_port", "")
+        with pytest.raises(RuntimeError, match=r"Not tried, in My radios: /dev/ttyX1\.") as exc:
+            await RadioManager()._connect_serial()
+        assert tried == ["/dev/ttyX0"]
+        assert str(exc.value).startswith("No MeshCore radio found")
+
+        # and that is what the log and the page say, too
+        shown = []
+        manager = RadioManager()
+        monkeypatch.setattr(radio.settings, "tcp_host", "")
+        monkeypatch.setattr(radio.settings, "ble_address", "")
+        monkeypatch.setattr(manager, "_broadcast_reconnect_error_if_needed", shown.append)
+        assert not await manager.reconnect()
+        assert "Could not find a MeshCore radio on any serial port." in shown[0]
+        assert shown[0].endswith(" Not tried, in My radios: /dev/ttyX1.")
 
     @pytest.mark.asyncio
     async def test_connect_serial_autodetect_fails(self):
@@ -110,8 +146,7 @@ class TestRadioManagerConnect:
             mock_meshcore.create_tcp.assert_awaited_once_with(
                 host="192.168.1.100",
                 port=4000,
-                auto_reconnect=True,
-                max_reconnect_attempts=10,
+                auto_reconnect=False,
             )
             assert rm.connection_info == "TCP: 192.168.1.100:4000"
             assert rm.meshcore is mock_mc
@@ -139,8 +174,7 @@ class TestRadioManagerConnect:
             mock_meshcore.create_ble.assert_awaited_once_with(
                 address="AA:BB:CC:DD:EE:FF",
                 pin="123456",
-                auto_reconnect=True,
-                max_reconnect_attempts=15,
+                auto_reconnect=False,
             )
             assert rm.connection_info == "BLE: AA:BB:CC:DD:EE:FF"
             assert rm.meshcore is mock_mc
@@ -549,6 +583,26 @@ class TestManualDisconnectCleanup:
     """Tests for manual disconnect teardown behavior."""
 
     @pytest.mark.asyncio
+    async def test_a_key_read_while_the_disconnect_waits_is_forgotten(self):
+        """Othex: paused in the middle of a set-up that is just reading the key."""
+        from app.keystore import has_private_key, set_private_key
+        from app.radio import RadioManager
+
+        rm = RadioManager()
+        mc = MagicMock()
+        mc.disconnect = AsyncMock()
+        mc.connection_manager = MagicMock(_reconnect_task=None)
+        rm._meshcore = mc
+        await rm._acquire_operation_lock("set-up", blocking=True)
+        leaving = asyncio.create_task(rm.disconnect())
+        await asyncio.sleep(0.05)
+        assert not leaving.done()
+        set_private_key(b"\x01" * 64)  # the late answer
+        rm._release_operation_lock("set-up")
+        await asyncio.wait_for(leaving, 5)
+        assert rm.meshcore is None and not has_private_key()
+
+    @pytest.mark.asyncio
     async def test_disconnect_disables_library_auto_reconnect(self):
         """Manual disconnect should suppress meshcore_py reconnect behavior."""
         from app.keystore import get_private_key, set_private_key
@@ -768,6 +822,226 @@ class TestSerialDeviceProbe:
         # Should still return True despite disconnect failure
         assert result is True
         mock_mc.disconnect.assert_awaited_once()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="pseudo-terminals")
+class TestSerialPortIsClosed:
+    """Othex: a port that was opened and gave no radio is closed, and nothing runs on for it."""
+
+    @pytest.fixture
+    def port(self, monkeypatch):
+        import pty
+        import tty
+
+        import serial
+        from meshcore.serial_cx import SerialConnection
+
+        from app.othex import radios
+
+        monkeypatch.setattr(SerialConnection, "connect", SerialConnection.connect)
+        monkeypatch.setattr(radios, "_serial_guard_installed", False)
+        radios.install_serial_no_reset()
+        opened, real = [], serial.Serial.open
+
+        def open_port(this):
+            time.sleep(self.slow)
+            opened.append(this)
+            return real(this)
+
+        monkeypatch.setattr(serial.Serial, "open", open_port)
+        for line in ("_update_rts_state", "_update_dtr_state"):  # a pseudo-terminal has none
+            monkeypatch.setattr(serial.Serial, line, lambda this: None)
+        ours, theirs = pty.openpty()
+        tty.setraw(ours)
+        tty.setraw(theirs)
+        yield os.ttyname(theirs), ours, opened
+        os.close(ours)
+        os.close(theirs)
+
+    slow = 0.0
+
+    @pytest.mark.parametrize("read_only", [False, True])
+    @pytest.mark.parametrize("slow", [0.0, 0.5])
+    @pytest.mark.asyncio
+    async def test_when_the_time_is_up(self, port, slow, read_only, monkeypatch):
+        """Also when that is while the port is still being opened."""
+        from app import radio
+
+        self.slow = slow
+        monkeypatch.setattr(radio.settings, "radio_read_only", read_only)
+        name, _, opened = port
+        before = asyncio.all_tasks()
+        assert not await radio.test_serial_device(name, 115200, timeout=0.2)
+        assert [s.is_open for s in opened] == [False]
+        assert asyncio.all_tasks() == before
+
+    @pytest.mark.parametrize("read_only", [False, True])
+    @pytest.mark.asyncio
+    async def test_when_the_radio_is_switched_off_while_the_port_still_opens(
+        self, port, read_only, monkeypatch
+    ):
+        """The connect ran out of time and waits for the port; then the radio is stopped."""
+        from app import radio
+        from app.othex import radios
+
+        self.slow = 0.6
+        monkeypatch.setattr(radio.settings, "radio_read_only", read_only)
+        monkeypatch.setattr(radios, "CONNECT_TIMEOUT", 0.1)
+        name, _, opened = port
+        row = {"id": 7, "name": "Bench", "transport": "serial", "address": name, "port": None}
+        link = radios.SecondaryLink(MagicMock(), row)
+        before = asyncio.all_tasks()
+        link.start()
+        await asyncio.sleep(0.3)
+        assert opened == [] and link.connecting
+        await link.stop()
+        assert [s.is_open for s in opened] == [False]
+        assert asyncio.all_tasks() == before
+
+    @pytest.mark.parametrize("cancels", [1, 2, 5])
+    @pytest.mark.asyncio
+    async def test_however_often_it_is_cancelled(self, port, cancels):
+        from app import radio
+
+        self.slow = 0.4
+        name, _, opened = port
+        before = asyncio.all_tasks()
+        task = asyncio.create_task(radio.test_serial_device(name, 115200, timeout=0.05))
+        for _ in range(cancels):
+            await asyncio.sleep(0.06)
+            task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert [s.is_open for s in opened] == [False]
+        assert asyncio.all_tasks() == before
+
+    @pytest.mark.parametrize("way", ["close_link", "disconnect"])
+    @pytest.mark.parametrize("cancel_after", [None, 0.0, 0.05, 0.15])
+    @pytest.mark.asyncio
+    async def test_when_the_radio_takes_nothing_any_more(
+        self, port, way, cancel_after, monkeypatch
+    ):
+        """What is still to be written never leaves; a cancel comes while that is waited for."""
+        from meshcore.serial_cx import SerialConnection
+
+        from app.othex import teardown
+
+        monkeypatch.setattr(teardown, "PORT", 0.3)
+        name, _, opened = port
+        before = asyncio.all_tasks()
+        cx = SerialConnection(name, 115200)
+        await cx.connect()
+        cx.transport.write(b"x" * 2_000_000)  # nobody reads it
+        mc = SimpleNamespace(
+            connection_manager=SimpleNamespace(connection=cx, _is_connected=True),
+            disconnect=AsyncMock(),
+            stop=MagicMock(),
+        )
+        task = asyncio.create_task(getattr(teardown, way)(mc))
+        if cancel_after is None:
+            await task
+        else:
+            await asyncio.sleep(cancel_after)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        assert [s.is_open for s in opened] == [False]
+        await asyncio.sleep(0)
+        assert asyncio.all_tasks() == before
+
+    @pytest.mark.parametrize("way", ["close_link", "disconnect"])
+    @pytest.mark.parametrize("cancel_after", [None, 0.05])
+    @pytest.mark.parametrize("stuck", [False, True])
+    @pytest.mark.asyncio
+    async def test_when_the_driver_is_slow_to_send(
+        self, port, way, cancel_after, stuck, monkeypatch
+    ):
+        """All is written and the library closes the port itself, only later: a second close
+        beside it would fail. A driver that never gets it out is told to drop it."""
+        import gc
+        import threading
+
+        import serial
+        from meshcore.serial_cx import SerialConnection
+
+        from app.othex import teardown
+
+        monkeypatch.setattr(teardown, "PORT", 0.3)
+        dropped = threading.Event()
+
+        def flush(_this):
+            dropped.wait(5 if stuck else 0.4)
+
+        reset = serial.Serial.reset_output_buffer
+
+        def drop(this):
+            reset(this)
+            if stuck:
+                dropped.set()
+
+        name, _, opened = port
+        before, failed = asyncio.all_tasks(), []
+        asyncio.get_running_loop().set_exception_handler(lambda _, what: failed.append(what))
+        cx = SerialConnection(name, 115200)
+        await cx.connect()
+        monkeypatch.setattr(serial.Serial, "flush", flush)
+        monkeypatch.setattr(serial.Serial, "reset_output_buffer", drop)
+        mc = SimpleNamespace(
+            connection_manager=SimpleNamespace(connection=cx, _is_connected=True),
+            disconnect=AsyncMock(),
+            stop=MagicMock(),
+        )
+        task = asyncio.create_task(getattr(teardown, way)(mc))
+        if cancel_after is None:
+            await task
+        else:
+            await asyncio.sleep(cancel_after)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        assert [s.is_open for s in opened] == [False]
+        await asyncio.sleep(0.6)  # a second close would be through by now
+        gc.collect()
+        assert failed == [] and asyncio.all_tasks() == before
+
+    @pytest.mark.asyncio
+    async def test_when_it_answers_with_an_error(self, port, monkeypatch):
+        """The library gives no radio then, and no error."""
+        from app import radio
+        from app.radio import RadioManager
+
+        name, ours, opened = port
+        loop = asyncio.get_running_loop()
+
+        def refuse():
+            os.read(ours, 200)
+            os.write(ours, b"\x3e\x02\x00\x01\x01")
+
+        loop.add_reader(ours, refuse)
+        monkeypatch.setattr(radio.settings, "serial_port", name)
+        before = asyncio.all_tasks()
+        manager = RadioManager()
+        try:
+            async with asyncio.timeout(10):
+                with pytest.raises(radio.RadioSilentError):
+                    await manager._connect_serial()
+        finally:
+            loop.remove_reader(ours)
+        assert [s.is_open for s in opened] == [False]
+        assert asyncio.all_tasks() == before
+        assert manager.othex_serial_port is None and not manager._last_connected
+
+    @pytest.mark.parametrize("way", ["tcp", "ble"])
+    @pytest.mark.asyncio
+    async def test_no_radio_is_no_connection(self, way, monkeypatch):
+        from app import radio
+        from app.radio import RadioManager
+
+        monkeypatch.setattr(radio.MeshCore, f"create_{way}", AsyncMock(return_value=None))
+        manager = RadioManager()
+        with pytest.raises(radio.RadioSilentError):
+            await getattr(manager, f"_connect_{way}")()
+        assert not manager._last_connected and manager.connection_info is None
 
 
 class TestPostConnectSetupOrdering:

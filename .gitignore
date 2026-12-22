@@ -31,6 +31,17 @@ references/
 docker-compose.yml
 docker-compose.yaml
 .docker-certs/
+# Othex: certificates, keys and database copies made with the commands in the docs
+certs/
+*.pem
+*.key
+*.crt
+*.db
+*.db-*
+# Othex: the radio link's log, status and own settings (docs/OTHEX.md)
+othex/radio-link/logs/
+othex/radio-link/**/*.json
+!othex/radio-link/**/*.example.json
 # Othex: the Docker env file (docs/INSTALL.md)
 othex-mesh.env
 

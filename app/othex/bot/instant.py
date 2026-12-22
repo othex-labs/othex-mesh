@@ -18,7 +18,7 @@ import re
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from app.othex.bot.lookup import COINS, METALS, quote_ask
+from app.othex.bot.lookup import COINS, METALS, is_mesh_question, quote_ask
 
 _LEAD = re.compile(
     r"^(?:(?:what|whats|what's|how\s+much)\s+(?:is|are|'s)?\s*|calculate\s+|calc\s+|compute\s+|"
@@ -1407,6 +1407,8 @@ def direct_kind(question: str) -> str:
         return "about"
     if is_instant(raw):  # "5!" keeps its "!"
         return "instant"
+    if is_mesh_question(q):  # "wiki Hill on the mesh": no site is asked for it
+        return ""
     kw = keyword_ask(q)
     if kw is not None:
         return kw[0] if kw[0] in ("prices", "quote") else "keyword"

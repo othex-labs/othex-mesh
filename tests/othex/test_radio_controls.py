@@ -204,6 +204,9 @@ async def test_backup_has_contacts_slots_and_device_but_never_the_key(main_rt, c
             assert (await c.get("/api/othex/radio/backup/export")).status_code == 405
             r = await c.post("/api/othex/radio/backup/export", json={})
             assert r.status_code == 400 and TEST_KEY not in r.text
+            other = {"confirm": True, "device": "ef" * 32}
+            r = await c.post("/api/othex/radio/backup/export", json=other)
+            assert r.status_code == 409 and TEST_KEY not in r.text
             r = await c.post("/api/othex/radio/backup/export", json={"confirm": True})
         assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
         full = r.json()
@@ -344,6 +347,53 @@ async def test_key_replacement_changes_the_confirmed_radio_then_reboots(
         keystore.clear_keys()
 
 
+@pytest.mark.parametrize("ready", [0, 1])
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("private-key/replace", {"private_key": NEW_PRV}),
+        ("advertise", {"location": "off"}),
+    ],
+)
+async def test_nothing_reaches_a_main_radio_that_is_still_starting(
+    main_rt, monkeypatch, path, body, ready
+):
+    """Neither before its start-up is through, nor when it connected anew during the wait."""
+    answers = [True] * ready
+
+    def require_connected():
+        if not answers:
+            raise HTTPException(status_code=423, detail="Radio is initializing")
+        answers.pop()
+
+    monkeypatch.setattr(main_rt.rt, "require_connected", require_connected)
+    async with client() as c:
+        r = await c.post(
+            f"/api/othex/radio/{path}", json={"confirm": True, "device": dev(main_rt), **body}
+        )
+    assert r.status_code == 423, r.text
+    assert radio_writes(main_rt.radio) == [] and main_rt.radio.transmitted == []
+
+
+@pytest.mark.parametrize("key", ["00" * 64, "zz" * 64, "ab" * 63])
+async def test_an_unusable_key_is_refused_before_anything_changes(main_rt, key):
+    from app import keystore
+
+    keystore.set_private_key(bytes.fromhex(NEW_PRV))
+    held = keystore.get_public_key()
+    try:
+        async with client() as c:
+            r = await c.post(
+                "/api/othex/radio/private-key/replace",
+                json={"confirm": True, "device": dev(main_rt), "private_key": key},
+            )
+        assert r.status_code == 400, r.text
+        assert radio_writes(main_rt.radio) == [] and keystore.get_public_key() == held
+        assert dev(main_rt)  # who it is was not forgotten either
+    finally:
+        keystore.clear_keys()
+
+
 async def test_key_replacement_and_advert_refused_in_listen_only(main_rt, monkeypatch):
     monkeypatch.setattr(settings, "radio_read_only", True, raising=False)
     a = dev(main_rt)
@@ -385,18 +435,18 @@ async def test_pause_resume_reveal_and_export_stay_open_in_listen_only(monkeypat
 
 async def test_advert_with_a_changed_location_setting_sends_nothing(main_rt, monkeypatch):
     a = dev(main_rt)
-    info = main_rt.mc.self_info
+    radio = main_rt.radio
     async with client() as c:
-        # confirmed "no location"; another device turned location on since
-        monkeypatch.setitem(info, "adv_loc_policy", 1)
+        # confirmed "no location"; it is on by now, and the app's own copy missed that
+        radio.other["adv_loc"] = 1
+        assert main_rt.mc.self_info["adv_loc_policy"] == 0
         r = await c.post(
             "/api/othex/radio/advertise",
             json={"confirm": True, "device": a, "location": "off", "mode": "flood"},
         )
         assert r.status_code == 409 and "Nothing was sent" in r.json()["detail"]
         # confirmed location 27.9, -82.5; the radio now holds another place
-        monkeypatch.setitem(info, "adv_lat", 28.0)
-        monkeypatch.setitem(info, "adv_lon", -82.5)
+        radio.self_node.lat, radio.self_node.lon = 28.0, -82.5
         r = await c.post(
             "/api/othex/radio/advertise",
             json={
@@ -409,7 +459,7 @@ async def test_advert_with_a_changed_location_setting_sends_nothing(main_rt, mon
         )
         assert r.status_code == 409
         # confirmed for radio A, B connected
-        monkeypatch.setitem(info, "public_key", "ef" * 32)
+        monkeypatch.setitem(main_rt.mc.self_info, "public_key", "ef" * 32)
         r = await c.post(
             "/api/othex/radio/advertise",
             json={"confirm": True, "device": a, "location": "current", "lat": 28.0, "lon": -82.5},
@@ -422,15 +472,27 @@ async def test_advert_with_a_changed_location_setting_sends_nothing(main_rt, mon
     assert main_rt.radio.transmitted == []
 
 
+async def test_advert_needs_the_radios_own_answer(main_rt):
+    from tests.othex.test_radios import _fake_dispatch_failing
+
+    _fake_dispatch_failing(main_rt.radio, 1)  # the radio does not tell its settings
+    async with client() as c:
+        r = await c.post(
+            "/api/othex/radio/advertise",
+            json={"confirm": True, "device": dev(main_rt), "location": "off", "mode": "flood"},
+        )
+    assert r.status_code == 502 and "nothing was sent" in r.json()["detail"]
+    assert main_rt.radio.transmitted == []
+
+
 async def test_advert_matching_the_confirm_is_sent(main_rt, monkeypatch):
     from app import radio_sync
 
     sent = AsyncMock(return_value=True)
     monkeypatch.setattr(radio_sync, "send_advertisement", sent)
-    info = main_rt.mc.self_info
-    monkeypatch.setitem(info, "adv_loc_policy", 1)
-    monkeypatch.setitem(info, "adv_lat", 27.9)
-    monkeypatch.setitem(info, "adv_lon", -82.5)
+    radio = main_rt.radio
+    radio.other["adv_loc"] = 1
+    radio.self_node.lat, radio.self_node.lon = 27.9, -82.5
     async with client() as c:
         r = await c.post(
             "/api/othex/radio/advertise",
@@ -667,16 +729,59 @@ def test_plain_error_keeps_unknown_text():
     assert radioinfo.plain_error("odd failure") == "odd failure"
 
 
-async def test_reveal_failure_when_key_not_read(monkeypatch):
+@pytest.mark.parametrize(
+    "exc,shown",
+    [
+        (
+            RuntimeError(
+                "No MeshCore radio found. Please specify MESHCORE_SERIAL_PORT."
+                " Not tried, in My radios: /dev/ttyX1, /dev/busy."
+            ),
+            "No radio was found on the serial port. Is it plugged in?"
+            " Not tried, in My radios: /dev/ttyX1, /dev/busy.",
+        ),
+        (
+            RuntimeError(
+                "The serial ports in My radios could not be read, so none is tried for the main radio"
+            ),
+            "The serial ports in My radios could not be read, so none is tried for the main radio.",
+        ),
+        (
+            RuntimeError("No MeshCore radio found. Please specify MESHCORE_SERIAL_PORT."),
+            "No radio was found on the serial port. Is it plugged in?",
+        ),
+        ("silent", "The radio did not answer."),
+    ],
+)
+async def test_the_connection_section_says_which_ports_were_not_tried(exc, shown, monkeypatch):
+    """From the failed search to what Settings shows."""
+    from app import radio
+
+    manager = radio.RadioManager()
+    fails = AsyncMock(side_effect=radio.RadioSilentError() if exc == "silent" else exc)
+    monkeypatch.setattr(manager, "connect", fails)
+    monkeypatch.setattr(radioinfo, "radio_runtime", SimpleNamespace(manager=manager))
+    monkeypatch.setattr(radioinfo, "_conn", dict(radioinfo._conn, last_error=None))
+    radioinfo.install_connection_tracker()
+    assert not await manager.reconnect()
+    assert radioinfo._conn["last_error"] == shown
+
+
+async def test_reveal_failure_when_key_not_read(main_rt, monkeypatch):
     from app import keystore
 
     keystore.clear_keys()
     monkeypatch.setattr(settings, "enable_local_private_key_export", True)
     with pytest.raises(HTTPException) as exc:
         await radioinfo.reveal_private_key(
-            radioinfo.RevealRequest(confirm=True, device="ab" * 32), _Resp()
+            radioinfo.RevealRequest(confirm=True, device=dev(main_rt)), _Resp()
         )
     assert exc.value.status_code == 404
+    with pytest.raises(HTTPException) as exc:  # another radio: said first
+        await radioinfo.reveal_private_key(
+            radioinfo.RevealRequest(confirm=True, device="ab" * 32), _Resp()
+        )
+    assert exc.value.status_code == 409
 
 
 class _Resp:

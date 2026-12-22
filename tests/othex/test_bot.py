@@ -62,6 +62,7 @@ def make_engine(settings: BotSettings, *, read_only=False, env=None, name="Base"
     eng.read_only = lambda: read_only
     eng.bots_disabled = lambda: env
     eng.radio_name = lambda: name
+    eng.radio_trouble = lambda: None
     eng.clock = clock
     eng.sleep = clock.sleep
     eng.wall = lambda: datetime(2026, 12, 20, 12, 0).timestamp()
@@ -458,6 +459,24 @@ class TestConsole:
         assert sent == []
         assert eng.rate.last_global is None  # dry run reserves nothing
         assert all(e["test"] for e in eng.log)
+
+    async def test_console_knows_the_users_own_radios(self, bot_db, monkeypatch):
+        """A DM from one of them is answered with DMs off, so the console says so too."""
+        from app.othex.bot import router as bot_router
+
+        eng, _, sent = make_engine(on_settings(dm_enabled=False, dm_allow=[]))
+
+        async def own():
+            return [{"id": 7, "pubkey": ADA, "name": "Travel"}]
+
+        monkeypatch.setattr(bot_router, "engine", eng)
+        monkeypatch.setattr(eng, "own_radios", own)
+        for key, decision in ((ADA, policy.REPLIED), ("ef" * 32, policy.DISABLED)):
+            res = await bot_router.test_console(
+                bot_router.TestRequest(text="ping", sender="Ada", sender_key=key)
+            )
+            assert res["decision"] == decision, res
+        assert sent == []
 
     async def test_console_shows_block_reason_and_reply(self, bot_db, monkeypatch):
         from app.othex.bot import router as bot_router
@@ -1176,6 +1195,7 @@ class TestAuthorizationAtSend:
         eng.settings = eng.settings.model_copy(update={"enabled": False})
         with pytest.raises(SendBlocked):
             await _retry_direct_message_until_acked(
+                othex_sender="aa",
                 contact=SimpleNamespace(public_key=ADA),
                 text="pong",
                 message_id=1,
@@ -1194,25 +1214,41 @@ class TestAuthorizationAtSend:
         from contextlib import asynccontextmanager
         from types import SimpleNamespace
 
+        from app.othex import onair
         from app.othex.bot.engine import GatedRadio
         from app.services import message_send
 
         eng, _, _ = make_engine(on_settings())
         ctx = chan("ping")
         msg = SimpleNamespace(
-            acked=0, sender_timestamp=int(time.time()), conversation_key=CHAN, text="Base: pong"
+            id=1,
+            acked=0,
+            sender_timestamp=int(time.time()),
+            conversation_key=CHAN,
+            text="Base: pong",
         )
 
         async def get_by_id(message_id):
             return msg
 
         async def get_channel(key):
-            return SimpleNamespace(name="#test")
+            return SimpleNamespace(
+                name="#test", flood_scope_override=None, path_hash_mode_override=None
+            )
+
+        async def nothing_against_it(_msg, _route):
+            return None
 
         resends = []
 
         async def fake_scoped_send(**kw):
             resends.append(kw)
+            if len(resends) == stop_after:  # the bot may no longer answer this
+                eng.settings = eng.settings.model_copy(update={"commands": {"ping": False}})
+
+        stop_after = 2
+        monkeypatch.setattr(message_send, "ECHO_WATCHDOG_GAP_SECONDS", 0)
+        monkeypatch.setattr(message_send, "_echo_resend_refusal", nothing_against_it)
 
         monkeypatch.setattr(message_send, "ECHO_WATCHDOG_DELAY_SECONDS", 0)
         monkeypatch.setattr(message_send.MessageRepository, "get_by_id", staticmethod(get_by_id))
@@ -1221,22 +1257,113 @@ class TestAuthorizationAtSend:
             message_send, "send_channel_message_with_effective_scope", fake_scoped_send
         )
 
+        mc = SimpleNamespace(self_info={"name": "Base"})
+
         class Inner:
+            path_hash_mode = 0
+
             @asynccontextmanager
             async def radio_operation(self, name, **kw):
-                yield SimpleNamespace(self_info={"name": "Base"})
+                yield mc
 
-        radio = GatedRadio(Inner(), lambda: eng.gate_now(ctx))
+        def its_radio():
+            return GatedRadio(Inner(), lambda: eng.gate_now(ctx))
+
+        radio = its_radio()
         eng.settings = eng.settings.model_copy(update={"commands": {"ping": False}})
-        await message_send._channel_echo_watchdog(
-            message_id=1, radio_manager=radio, broadcast_fn=None, error_broadcast_fn=None
-        )
+
+        async def watch():
+            await message_send._channel_echo_watchdog(
+                message_id=1,
+                radio_manager=radio,
+                broadcast_fn=None,
+                error_broadcast_fn=None,
+                route=message_send._SendRoute(message_send.SCOPE_UNSET, onair.now(mc)),
+            )
+
+        await watch()
         assert resends == []
         eng.settings = on_settings()
-        await message_send._channel_echo_watchdog(
-            message_id=1, radio_manager=radio, broadcast_fn=None, error_broadcast_fn=None
-        )
-        assert len(resends) == 1
+        await watch()
+        assert resends == []  # refused once, refused for good
+        radio = its_radio()  # another reply
+        await watch()
+        assert len(resends) == 2  # not a third time: withdrawn between two tries
+
+    @pytest.mark.parametrize(
+        "off", [{"enabled": False}, {"commands": {"ping": False}}, {"channels": {}}]
+    )
+    async def test_off_and_on_again_drops_what_still_waits(self, bot_db, monkeypatch, off):
+        from types import SimpleNamespace
+
+        from app.repository import ChannelRepository
+        from app.services import message_send
+        from app.services.radio_runtime import radio_runtime
+
+        eng, _, _ = make_engine(on_settings())
+        radios = []
+
+        async def sent(**kw):
+            radios.append(kw["radio_manager"])
+
+        async def get_channel(_key):
+            return SimpleNamespace(name="#test")
+
+        monkeypatch.setattr(radio_runtime, "require_connected", lambda: None)
+        monkeypatch.setattr(ChannelRepository, "get_by_key", staticmethod(get_channel))
+        monkeypatch.setattr(message_send, "send_channel_message_to_channel", sent)
+        await eng.set_settings(on_settings())
+        await eng._core_send(chan("ping"), "pong")
+        await eng.set_settings(on_settings())  # a save that changes nothing for it
+        assert radios[0].recheck() is None
+        await eng.set_settings(on_settings(**off))
+        await eng.set_settings(on_settings())
+        assert radios[0].recheck() is not None  # its copies are gone, also with the bot on
+        await eng._core_send(chan("ping"), "pong")
+        assert radios[1].recheck() is None
+
+    @pytest.mark.parametrize("queued", [False, True])
+    @pytest.mark.parametrize(
+        "text, off",
+        [
+            ("ping", {"channels": {}}),
+            ("ping", {"commands": {"ping": False}}),
+            ("hello", {"onboarding": {"first_contact": False}}),
+            ("ping", {}),
+        ],
+    )
+    async def test_off_and_on_again_during_the_wait_drops_the_reply(
+        self, bot_db, queued, text, off
+    ):
+        """In the queue or in the delay before it is sent; any other save lets it go out."""
+        limits = {
+            "per_channel_seconds": 0,
+            "cooldown_queue_seconds": 5,
+            "tx_delay_ms": 0 if queued else 250,
+        }
+        on = {"limits": limits, "onboarding": {"first_contact": True}}
+        eng, clock, sent = make_engine(on_settings(**on))
+        await eng.set_settings(on_settings(**on))
+        if queued:
+            await eng.process(chan("ping", sender="Bob"))
+            clock.t += 7
+            sent.clear()
+        waits = []
+
+        async def saved_meanwhile(seconds):
+            await clock.sleep(seconds)
+            waits.append(seconds)
+            await eng.set_settings(on_settings(**{**on, **off}))
+            await eng.set_settings(on_settings(**on))
+
+        eng.sleep = saved_meanwhile
+        out = await eng.process(dm(text) if text == "hello" else chan(text))
+        assert waits == [3.0 if queued else 0.25]
+        assert (len(sent), out.decision) == ((0, policy.DISABLED) if off else (1, policy.REPLIED))
+        assert eng._waiting == {}
+        clock.t += 100
+        eng.sleep = clock.sleep  # what comes in after it is on again is answered
+        assert (await eng.process(chan("ping", sender="Cleo"))).decision == policy.REPLIED
 
     async def test_switching_off_cancels_pending_replies_and_retries(self, bot_db):
         import asyncio
@@ -1412,7 +1539,9 @@ class TestGateAtTransmit:
         eng, _, _ = make_engine(on_settings())
         ctx = dm("ping")
         cmds = FakeCommands()
-        mc = SimpleNamespace(commands=cmds, get_contact_by_key_prefix=lambda p: None)
+        mc = SimpleNamespace(
+            commands=cmds, self_info={"public_key": "aa"}, get_contact_by_key_prefix=lambda p: None
+        )
 
         class Inner:
             @asynccontextmanager
@@ -1439,6 +1568,54 @@ class TestGateAtTransmit:
             )
         assert cmds.calls == ["add_contact"]  # never transmitted
         assert message_send._pending_outgoing_timestamp_reservations == {}
+
+    @pytest.mark.parametrize(
+        ("name", "sent"), [("Base", True), ("Ping [A]", False), ("A much longer radio name", False)]
+    )
+    async def test_the_radio_got_another_name_before_the_send(
+        self, bot_db, monkeypatch, name, sent
+    ):
+        """The reply was split for the name before: nothing of it goes out cut off."""
+        from contextlib import asynccontextmanager
+        from types import SimpleNamespace
+
+        from app.othex.bot import engine
+        from app.repository import ChannelRepository
+        from app.services import message_send, radio_runtime
+
+        await ChannelRepository.upsert(key=CHAN, name="#test")
+        eng, _, _ = make_engine(on_settings())
+        cmds = FakeCommands()
+        mc = SimpleNamespace(commands=cmds, self_info={"name": "Base", "public_key": BOB})
+        tried = []
+
+        class Inner:
+            path_hash_mode = 0
+            path_hash_mode_supported = False
+            firmware_ver_code = 0
+
+            def require_connected(self):
+                return mc
+
+            @asynccontextmanager
+            async def radio_operation(self, _name, **_kw):
+                yield mc
+
+        async def send(*, text, radio_manager, **_kw):
+            eng.radio_name = lambda: name  # renamed after the split
+            async with radio_manager.radio_operation("send") as m:
+                tried.append(text)
+                await m.commands.send_chan_msg(chan=0, msg=text, timestamp=1)
+
+        monkeypatch.setattr(radio_runtime, "radio_runtime", Inner())
+        monkeypatch.setattr(message_send, "send_channel_message_to_channel", send)
+        text = "x" * (engine.MAX_PAYLOAD_BYTES - len("Base: "))
+        if sent:
+            await eng._core_send(chan("ping"), text)
+        else:
+            with pytest.raises(engine.SendBlocked):
+                await eng._core_send(chan("ping"), text)
+        assert len(cmds.calls) == (1 if sent else 0), tried
 
     async def test_core_channel_switched_off_before_send_keeps_db_clean(self, bot_db):
         from contextlib import asynccontextmanager
@@ -1734,7 +1911,7 @@ class TestBuildReplyFailure:
         eng.llm = BrokenLlm()
         with pytest.raises(RuntimeError):
             await eng.process(chan("ask why?"))
-        assert eng.rate.last_global is None and eng.rate.last_user == {}
+        assert eng.rate.last_global is None and eng.rate.user_slots == {}
         assert await store.llm_calls_on(eng.day(s), store.GLOBAL) == 0
         assert eng.log[-1]["decision"] == policy.ERROR and sent == []
 

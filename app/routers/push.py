@@ -12,6 +12,7 @@ from app.push.send import send_push
 from app.push.vapid import get_vapid_claims, get_vapid_private_key, get_vapid_public_key
 from app.repository.push_subscriptions import PushSubscriptionRepository
 from app.repository.settings import AppSettingsRepository
+from app.safe_log import describe  # Othex
 
 logger = logging.getLogger(__name__)
 
@@ -142,10 +143,10 @@ async def test_push(subscription_id: str) -> dict:
                 detail="Subscription is stale (VAPID key mismatch or expired). "
                 "Re-enable push from a conversation header.",
             ) from None
-        logger.warning("Test push failed: %s", e)
+        logger.warning("Test push failed: %s", describe(e))
         raise HTTPException(status_code=422, detail=f"Push delivery failed: {e}") from None
     except Exception as e:
-        logger.warning("Test push failed: %s", e)
+        logger.warning("Test push failed: %s", describe(e))
         raise HTTPException(status_code=422, detail=f"Push delivery failed: {e}") from None
 
 

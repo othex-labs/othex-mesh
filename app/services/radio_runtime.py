@@ -55,14 +55,26 @@ class RadioRuntime:
             raise HTTPException(status_code=423, detail="Radio is initializing")
         if not self.is_connected:
             raise HTTPException(status_code=423, detail="Radio not connected")
+        # Othex: a start-up that failed is tried again; until then it is not ready (/health)
+        if not getattr(self, "is_setup_complete", True):
+            raise HTTPException(status_code=423, detail="Radio is initializing")
         mc = self.meshcore
         if mc is None:
             raise HTTPException(status_code=423, detail="Radio not connected")
         return mc
 
     @asynccontextmanager
-    async def radio_operation(self, name: str, **kwargs):
+    async def radio_operation(self, name: str, *, also_starting: bool = False, **kwargs):
+        """Othex: refused while the radio's start-up is not through, checked once the radio
+        is held: it may have connected anew during the wait. ``also_starting``: for reading
+        what a radio that does not get through it says."""
         async with self.manager.radio_operation(name, **kwargs) as mc:
+            if not also_starting and not getattr(self, "is_setup_complete", True):
+                if not kwargs.get("blocking", True):  # background work: next time
+                    from app.radio import RadioOperationBusyError
+
+                    raise RadioOperationBusyError(f"Radio is initializing ({name})")
+                raise HTTPException(status_code=423, detail="Radio is initializing")
             yield mc
 
     async def start_connection_monitor(self) -> None:

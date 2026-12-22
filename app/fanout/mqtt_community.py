@@ -10,6 +10,7 @@ from typing import Any
 
 from app.fanout.base import FanoutModule
 from app.fanout.community_mqtt import CommunityMqttPublisher, _format_raw_packet
+from app.safe_log import describe, where  # Othex
 
 logger = logging.getLogger(__name__)
 
@@ -179,4 +180,4 @@ async def _publish_community_packet(
         await publisher.publish(topic, packet)
 
     except Exception as e:
-        logger.warning("Community MQTT broadcast error: %s", e, exc_info=True)
+        logger.warning("Community MQTT broadcast error: %s (%s)", describe(e), where(e))

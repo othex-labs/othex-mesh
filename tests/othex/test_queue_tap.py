@@ -129,7 +129,7 @@ async def connect(test_db, monkeypatch):
     # a lock two tasks waited for belongs to the event loop of that test
     monkeypatch.setattr(radio_manager, "_operation_lock", None)
 
-    async def run(radio: SlowRadio, *, listen: bool = False) -> SlowRadio:
+    async def run(radio: SlowRadio, *, listen: bool = False, key_export=None) -> SlowRadio:
         radios.append(radio)
         monkeypatch.setattr(settings, "othex_protect_radio", listen, raising=False)
         await radio.mc.dispatcher.start()
@@ -148,7 +148,7 @@ async def connect(test_db, monkeypatch):
         )
         radio.mc.commands.set_flood_scope = AsyncMock()
         with (
-            patch("app.keystore.export_and_store_private_key", new=AsyncMock()),
+            patch("app.keystore.export_and_store_private_key", new=key_export or AsyncMock()),
             patch("app.radio_sync.sync_radio_time", new=AsyncMock()),
             patch(
                 "app.repository.AppSettingsRepository.get",
@@ -1169,6 +1169,36 @@ async def test_with_the_sync_skipped_the_queue_and_its_slots_stay(connect, monke
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("skip_sync", [False, True])
+async def test_a_bot_reply_leaves_the_slots_of_queued_messages_alone(
+    connect, monkeypatch, skip_sync
+):
+    from app.othex.bot.engine import GatedRadio
+    from app.services import message_send
+    from app.services.radio_runtime import radio_runtime
+
+    _quick(monkeypatch)
+    monkeypatch.setattr(settings, "skip_post_connect_sync", skip_sync, raising=False)
+    radio = await connect(SlowRadio({0: PRIVATE}, [(0, "Heron: just us")], [None] * 3))
+    radio.mc._self_info = {"name": "Base", "public_key": "ab" * 32}
+    said = radio.mc.commands.send_chan_msg = AsyncMock(return_value=Event(EventType.OK, {}))
+    # not `radio_runtime` itself: the wrapper a bot sends through
+    await message_send.send_channel_message_to_channel(
+        channel=await ChannelRepository.get_by_key(PUBLIC),
+        channel_key_upper=PUBLIC,
+        key_bytes=bytes.fromhex(PUBLIC),
+        text="pong",
+        radio_manager=GatedRadio(radio_runtime, lambda: None),
+        broadcast_fn=MagicMock(),
+        error_broadcast_fn=MagicMock(),
+        now_fn=time.time,
+        temp_radio_slot=0,
+    )
+    assert said.await_args.kwargs["chan"] == 1
+    assert radio.slots == {0: PRIVATE, 1: PUBLIC}
+
+
+@pytest.mark.asyncio
 async def test_a_send_with_no_free_slot_waits_for_the_queue(connect, monkeypatch):
     from fastapi import HTTPException
 
@@ -1398,6 +1428,35 @@ async def test_a_setup_that_ends_half_way_still_finishes_the_queue(connect, monk
     radio = SlowRadio({1: PRIVATE}, [(1, "Heron: kept")], [None])
     with pytest.raises(TimeoutError):
         await connect(radio)
+    await _until(lambda: _fetching(radio))
+    assert await _stored() == [(PRIVATE, "Heron: kept")]
+
+
+@pytest.mark.asyncio
+async def test_the_next_try_reads_nothing_before_it_knows_the_slots(connect, monkeypatch):
+    """The reader that the half-finished try left on does not go on beside the next one."""
+    from app.othex import queue_tap
+    from app.services import radio_lifecycle
+
+    monkeypatch.setattr(radio_lifecycle, "POST_CONNECT_SETUP_TIMEOUT_SECONDS", 0.5)
+    monkeypatch.setattr(queue_tap, "FINISH_DELAY", 0.2)
+    radio = SlowRadio({1: PRIVATE}, [], [None])
+    with pytest.raises(TimeoutError):
+        await connect(radio, listen=True)
+    await _until(lambda: _fetching(radio))
+
+    async def arrives_meanwhile(_mc):
+        radio.queue.append((1, "Heron: kept"))
+        await radio.mc.dispatcher.dispatch(Event(EventType.MESSAGES_WAITING, {}))
+        await asyncio.sleep(0.1)
+        raise OSError("the radio does not answer")
+
+    reads = radio.reads
+    with pytest.raises(OSError):
+        await connect(radio, listen=True, key_export=arrives_meanwhile)
+    assert not _fetching(radio) and radio.reads == reads
+    assert [text for _, text in radio.queue] == ["Heron: kept"] and await _stored() == []
+    await connect(radio, listen=True)  # the try that gets through has it, in its own channel
     await _until(lambda: _fetching(radio))
     assert await _stored() == [(PRIVATE, "Heron: kept")]
 

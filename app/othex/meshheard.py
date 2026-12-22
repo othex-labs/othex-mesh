@@ -293,9 +293,10 @@ async def lookups_state() -> tuple[bool, int]:
     # A change made meanwhile (or the switch going off at once) is newer than this read.
     if _enabled is None:
         _enabled = on and not _offs_waiting
-    if _rev is None:
-        _rev = rev
-    return _enabled, _rev
+    if _rev is not None:
+        return bool(_enabled), _rev
+    _rev = rev
+    return bool(_enabled), rev
 
 
 def _cancel_planned() -> None:

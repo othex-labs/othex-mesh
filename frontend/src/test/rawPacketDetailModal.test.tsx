@@ -55,7 +55,7 @@ const BOT_PACKET: RawPacket = {
   id: 1,
   observation_id: 10,
   timestamp: 1_700_000_000,
-  data: '15833fa002860ccae0eed9ca78b9ab0775d477c1f6490a398bf4edc75240',
+  data: '1583a10001b20002c30003ca4fd731bebe0a08e478a552ad2ae724e79010',
   decrypted: false,
   payload_type: 'GroupText',
   rssi: -72,
@@ -101,11 +101,11 @@ describe('RawPacketDetailModal', () => {
     expect(pathFieldBox).not.toBeNull();
 
     const pathField = within(pathFieldBox as HTMLElement);
-    expect(pathField.getByText('3FA002 →')).toHaveClass('whitespace-nowrap');
-    expect(pathField.getByText('860CCA →')).toHaveClass('whitespace-nowrap');
-    expect(pathField.getByText('E0EED9')).toHaveClass('whitespace-nowrap');
+    expect(pathField.getByText('A10001 →')).toHaveClass('whitespace-nowrap');
+    expect(pathField.getByText('B20002 →')).toHaveClass('whitespace-nowrap');
+    expect(pathField.getByText('C30003')).toHaveClass('whitespace-nowrap');
 
-    const pathRun = screen.getByText('3F A0 02 86 0C CA E0 EE D9');
+    const pathRun = screen.getByText('A1 00 01 B2 00 02 C3 00 03');
     const idleClassName = pathRun.className;
 
     fireEvent.mouseEnter(pathFieldBox as HTMLElement);

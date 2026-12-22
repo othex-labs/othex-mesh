@@ -42,13 +42,15 @@ interface SettingsModalBaseProps {
   open: boolean;
   pageMode?: boolean;
   config: RadioConfig | null;
+  configError?: string | null; // Othex: the last read failed, `config` may be old
+  onReadConfig?: () => Promise<void>; // Othex
   health: HealthStatus | null;
   appSettings: AppSettings | null;
   onClose: () => void;
-  onSave: (update: RadioConfigUpdate) => Promise<void>;
-  onSaveAppSettings: (update: AppSettingsUpdate) => Promise<void>;
-  onSetPrivateKey: (key: string) => Promise<void>;
-  onReboot: () => Promise<void>;
+  onSave: (update: RadioConfigUpdate, device?: string) => Promise<void>;
+  onSaveAppSettings: (update: AppSettingsUpdate, device?: string) => Promise<void>;
+  onSetPrivateKey: (key: string, device?: string) => Promise<void>; // Othex: device
+  onReboot: (device?: string) => Promise<void>; // Othex: device
   onDisconnect: () => Promise<void>;
   onReconnect: () => Promise<void>;
   onAdvertise: (mode: RadioAdvertMode) => Promise<void>;

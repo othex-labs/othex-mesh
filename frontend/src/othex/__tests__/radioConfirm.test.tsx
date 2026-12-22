@@ -110,12 +110,43 @@ describe('withRadioConfirms', () => {
     expect(raw.onAdvertise).toHaveBeenCalledWith('flood');
     expect(yes.mock.calls[0][0].sends).toMatch(/flood advert .* Rowan/);
     await w.onSave({ name: 'x' });
-    expect(raw.onSave).toHaveBeenCalledWith({ name: 'x' });
+    expect(raw.onSave).toHaveBeenCalledWith({ name: 'x' }, undefined);
     expect(yes.mock.calls[1][0].detail).toBe('Name: x');
     yes.mockClear();
     await w.onSaveAppSettings({ known_regions: ['a'] });
     expect(yes).not.toHaveBeenCalled();
     expect(raw.onSaveAppSettings).toHaveBeenCalledWith({ known_regions: ['a'] });
+  });
+});
+
+describe('writes are bound to the radio that was confirmed', () => {
+  it('also when another radio connects while the question is open', async () => {
+    const raw = handlers();
+    const ctx = { config: { name: 'Rowan', public_key: 'aa11' } as never };
+    const w = withRadioConfirms(
+      raw,
+      'Rowan',
+      async () => {
+        ctx.config = { name: 'Other', public_key: 'bb22' } as never;
+        return true;
+      },
+      ctx
+    );
+    await w.onSave({ name: 'x' });
+    await w.onSaveAppSettings({ flood_scope: 'west' }); // written to the radio
+    await w.onSaveAppSettings({ advert_interval: 3600 }); // kept on the server
+    await w.onReboot();
+    expect(raw.onSave).toHaveBeenCalledWith({ name: 'x' }, 'aa11');
+    expect(vi.mocked(raw.onSaveAppSettings).mock.calls).toEqual([
+      [{ flood_scope: 'west' }, 'aa11'],
+      [{ advert_interval: 3600 }],
+    ]);
+    expect(raw.onReboot).toHaveBeenLastCalledWith('aa11');
+    // a new private key means a new public key: the reboot after it cannot name the old one
+    await w.onSetPrivateKey('k');
+    await w.onReboot();
+    expect(raw.onSetPrivateKey).toHaveBeenCalledWith('k', 'aa11');
+    expect(raw.onReboot).toHaveBeenLastCalledWith(undefined);
   });
 });
 

@@ -94,7 +94,7 @@ const WHERE: Record<NonNullable<SlotCell['where']>, string> = {
 };
 
 /**
- * Othex: the main radio's channel slots as a grid. Put and Clear use the
+ * Othex: one radio's channel slots as a grid (the main radio's without `radioId`). Put and Clear use the
  * existing one-slot plan + confirm endpoints; Restore brings a channel that
  * was removed from the app back into it (the radio is not changed).
  */
@@ -103,11 +103,14 @@ export function SlotMap({
   confirm,
   locked,
   radioName,
+  radioId = null,
 }: {
   channels: Channel[];
   confirm: (req: ConfirmRequest) => Promise<boolean>;
   locked: boolean;
   radioName: string;
+  /** One of the profile's other radios; null: the main radio. */
+  radioId?: number | null;
 }) {
   const [map, setMap] = useState<SlotLayout | null>(null);
   const [dismissed, setDismissed] = useState<DismissedChannel[]>([]);
@@ -117,12 +120,12 @@ export function SlotMap({
 
   const load = useCallback(async () => {
     const [m, d] = await Promise.all([
-      refreshChannelSlots(null),
+      refreshChannelSlots(radioId),
       channelRadioApi.dismissed().catch(() => [] as DismissedChannel[]),
     ]);
     setMap(m);
     setDismissed(Array.isArray(d) ? d.filter((r) => r && typeof r.key === 'string') : []);
-  }, []);
+  }, [radioId]);
 
   useEffect(() => {
     void load();
@@ -150,7 +153,7 @@ export function SlotMap({
     if (!ok) return;
     setBusy(true);
     try {
-      await clearChannelSlot(c.key, c.slot, null, map.device);
+      await clearChannelSlot(c.key, c.slot, radioId, map.device);
       toast.success(`Cleared slot ${c.slot} on ${label}`);
     } catch (err) {
       toast.error(`Slot ${c.slot} was not cleared`, {
@@ -181,7 +184,7 @@ export function SlotMap({
     if (!ch) return;
     setBusy(true);
     try {
-      if (await putChannelOnRadio(ch, null)) setPutKey('');
+      if (await putChannelOnRadio(ch, radioId)) setPutKey('');
     } finally {
       setBusy(false);
       void load();

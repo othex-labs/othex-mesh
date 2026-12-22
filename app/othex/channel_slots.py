@@ -15,10 +15,14 @@ import time
 import weakref
 from collections.abc import Iterable
 from pathlib import Path
+from typing import Any
 
 from app.othex.queue_tap import ABSENT
 
 logger = logging.getLogger(__name__)
+
+UNPLACED_KEEP_DAYS = 90
+UNPLACED_KEEP_MAX = 1000
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS othex_settings (
@@ -345,6 +349,20 @@ UNKNOWN = "could not be read"
 EMPTY = "holds no channel any more"
 
 
+async def prune_unplaced(now: float) -> int:
+    """Drop messages kept aside past their keep window, and the oldest past the limit."""
+    async with _db().tx() as conn:
+        await conn.execute(UNPLACED)
+        cur = await conn.execute(
+            "DELETE FROM othex_unplaced WHERE received_at < ? OR id <= "
+            "(SELECT id FROM othex_unplaced ORDER BY id DESC LIMIT 1 OFFSET ?)",
+            (int(now) - UNPLACED_KEEP_DAYS * 86400, UNPLACED_KEEP_MAX),
+        )
+        gone = cur.rowcount
+        await cur.close()
+    return gone
+
+
 async def keep_aside(
     mc, idx: int, text: str, sender_timestamp: int | None, why: str = CHANGED
 ) -> None:
@@ -425,7 +443,7 @@ def keep_given_keys() -> None:
     from meshcore import EventType
     from meshcore.commands.device import DeviceCommands
 
-    library = DeviceCommands.set_channel
+    library: Any = DeviceCommands.set_channel
     if getattr(library, "__othex_keeps_key__", False):
         return
 

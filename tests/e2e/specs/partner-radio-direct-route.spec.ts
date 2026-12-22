@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page } from '@playwright/test';
 import {
   createContact,
   deleteContact,
@@ -9,19 +9,28 @@ import {
 import {
   E2E_PARTNER_RADIO_PUBKEY,
   E2E_PARTNER_RADIO_NAME,
+  E2E_PARTNER_RADIO_READY,
 } from '../helpers/env';
 
 const PARTNER_RADIO_NOTICE =
-  `Partner-radio hardware test. Requires a nearby node "${E2E_PARTNER_RADIO_NAME}" ` +
-  `(${E2E_PARTNER_RADIO_PUBKEY.slice(0, 12)}...) that will ACK DMs from this radio. ` +
-  `Set E2E_USE_PARTNER_RADIO_FOR_DM_ACK_TEST=1 to run, and override ` +
-  `E2E_PARTNER_RADIO_PUBKEY / E2E_PARTNER_RADIO_NAME to match your hardware.`;
+  'Partner-radio hardware test: needs a nearby node of yours that will ACK DMs from this ' +
+  'radio. Set E2E_USE_PARTNER_RADIO_FOR_DM_ACK_TEST=1, E2E_PARTNER_RADIO_PUBKEY (64 hex ' +
+  'characters) and E2E_PARTNER_RADIO_NAME to run it.';
+
+/** Radio controls > Announce; every advert asks first. */
+async function sendZeroHopAdvert(page: Page) {
+  await page.getByRole('button', { name: 'Zero-hop advert', exact: true }).click();
+  await page.getByRole('button', { name: 'Send advert', exact: true }).click();
+  await expect(page.getByText('Zero-hop advert sent')).toBeVisible({ timeout: 15_000 });
+}
 
 function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 test.describe('Partner-radio direct-route learning via DM ACK', () => {
+  test.skip(!E2E_PARTNER_RADIO_READY, PARTNER_RADIO_NOTICE);
+
   test('zero-hop adverts then DM ACK learns a direct route', { tag: '@partner-radio' }, async ({
     page,
   }, testInfo) => {
@@ -50,24 +59,12 @@ test.describe('Partner-radio direct-route learning via DM ACK', () => {
       )
       .toBe(-1);
 
-    await page.goto('/#settings/radio');
+    await page.goto('/#othex/radio');
     await expect(page.getByRole('status', { name: 'Radio OK' })).toBeVisible();
-
-    const zeroHopButton = page.getByRole('button', { name: 'Send Zero-Hop Advertisement' });
-    await expect(zeroHopButton).toBeVisible();
-
-    await zeroHopButton.click();
-    await expect(page.getByText('Zero-hop advertisement sent')).toBeVisible({ timeout: 15_000 });
-
+    await page.getByRole('button', { name: /^Announce/ }).click();
+    await sendZeroHopAdvert(page);
     await page.waitForTimeout(5_000);
-
-    await zeroHopButton.click();
-    await expect(page.getByText('Zero-hop advertisement sent')).toBeVisible({ timeout: 15_000 });
-
-    await page.getByRole('button', { name: /Back to Chat/i }).click();
-    await expect(page.getByRole('button', { name: /Back to Chat/i })).toBeHidden({
-      timeout: 15_000,
-    });
+    await sendZeroHopAdvert(page);
 
     const searchInput = page.getByLabel('Search conversations');
     await searchInput.fill(E2E_PARTNER_RADIO_PUBKEY.slice(0, 12));

@@ -228,22 +228,58 @@ class TestDebugEndpoint:
         assert not hasattr(env, "basic_auth_username")
 
     def test_support_snapshot_sanitizes_radio_probe_location_fields(self):
-        """Debug radio probe should redact advertised lat/lon from self_info."""
+        """Only named facts of the radio's own answers get into the snapshot."""
         from app.routers.debug import _sanitize_radio_probe_self_info
 
         sanitized = _sanitize_radio_probe_self_info(
             {
-                "name": "FlightlessTestNode",
-                "adv_lat": 47.786445,
-                "adv_lon": -122.344011,
+                "name": "Rowan Test Node",
+                "public_key": "ab" * 32,
+                "adv_lat": 3.786445,
+                "adv_lon": -4.344011,
                 "radio_freq": 910.525,
+                "something_new": "unknown",
             }
         )
 
-        assert sanitized == {
-            "name": "FlightlessTestNode",
+        assert sanitized == {"radio_freq": 910.525}
+
+    @pytest.mark.asyncio
+    async def test_support_snapshot_says_nothing_private_about_the_radio(self, test_db, client):
+        """The page of the snapshot tells people they can post the part before the logs."""
+        from meshcore import EventType
+
+        mc = MagicMock()
+        mc.start_auto_message_fetching = AsyncMock()
+        mc.stop_auto_message_fetching = AsyncMock()
+        mc.self_info = {
+            "name": "Rowan Test Node",
+            "public_key": "ab" * 32,
+            "adv_lat": 3.786445,
+            "adv_lon": -4.344011,
             "radio_freq": 910.525,
+            "radio_sf": 7,
         }
+        device = {"model": "Test board", "ver": "v1.9", "ble_pin": 482913, "max_channels": 2}
+        answer = MagicMock(type=EventType.DEVICE_INFO, payload=device)
+        mc.commands.send_device_query = AsyncMock(return_value=answer)
+        nothing = MagicMock(type=EventType.ERROR, payload={})
+        for name in ("get_stats_core", "get_stats_radio", "get_contacts", "get_channel"):
+            setattr(mc.commands, name, AsyncMock(return_value=nothing))
+
+        with (
+            patch.object(radio_manager, "_meshcore", mc),
+            patch.object(radio_manager, "_setup_complete", True),
+        ):
+            response = await client.get("/api/debug")
+        assert response.status_code == 200
+        body = response.json()
+        probe = body["radio_probe"]
+        assert probe["performed"] is True
+        assert (probe["device_info"]["model"], probe["self_info"]["radio_sf"]) == ("Test board", 7)
+        shown = response.text.split("STOP COPYING")[0]
+        for private in ("482913", "ble_pin", "ab" * 32, "Rowan Test Node", "3.786", "4.344"):
+            assert private not in shown, private
 
     def test_support_snapshot_only_keeps_erroring_fanouts_in_health_summary(self):
         """Debug health summary should only include fanouts with non-empty last_error."""

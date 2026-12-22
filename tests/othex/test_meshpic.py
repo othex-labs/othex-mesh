@@ -65,6 +65,15 @@ GIF = _gif(GIF_LOOP, GIF_CONTROL, GIF_FRAME, GIF_CONTROL, GIF_FRAME)
 WEBP = _webp(_webp_chunk(b"VP8 ", b"\x00" * 32))
 
 
+def test_the_docker_image_keeps_the_session_in_the_data_folder():
+    """Else it is gone with every update of the container."""
+    root = Path(__file__).resolve().parents[2]
+    lines = (root / "Dockerfile").read_text(encoding="utf-8").splitlines()
+    assert "ENV MESHCORE_OTHEX_MESHPIC_STATE=/app/data/meshpic-session.json" in lines
+    compose = (root / "docker-compose.example.yml").read_text(encoding="utf-8")
+    assert ":/app/data" in compose
+
+
 @pytest.fixture
 def mock(monkeypatch, tmp_path):
     m = MeshpicMock()

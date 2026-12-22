@@ -138,6 +138,8 @@ describe('radio facts', () => {
   it('caps TX power and offers chips up to the limit', () => {
     expect(txPowerError('30', 22)).toMatch(/22/);
     expect(txPowerError('20', 22)).toBeNull();
+    expect(txPowerError('0', 22)).toBeNull();
+    expect(txPowerError('-1', 22)).toBe('Enter 0 dBm or more.');
     const chips = txPowerChips(22);
     expect(Math.max(...chips)).toBe(22);
   });
@@ -486,6 +488,14 @@ describe('my radios card', () => {
     expect(
       radioCardState({ ...base, ready: false, sync: { stage: 'slots', done: 12, total: 40 } }).text
     ).toBe('Starting (reading slots 12/40)');
+    // the main radio is not online until its set-up is done
+    const sync = { stage: 'setup', done: 0, total: null };
+    expect(radioCardState({ ...base, online: false, ready: false, sync }).text).toMatch(
+      /^Starting/
+    );
+    expect(radioCardState({ ...base, online: false, ready: false, sync: null }).text).not.toMatch(
+      /^Starting/
+    );
   });
 
   it('lists only the facts it knows', () => {

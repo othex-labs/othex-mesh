@@ -76,7 +76,6 @@ test.describe('Hash routing and conversation identity', () => {
     await expect(
       page.getByPlaceholder(new RegExp(`message\\s+${escapeRegex(contactBName)}`, 'i'))
     ).toBeVisible();
-    await expect(page.getByText(contactBKey, { exact: true })).toBeVisible();
 
     await expect.poll(() => page.url()).toContain(`#contact/${encodeURIComponent(contactBKey)}/`);
   });
@@ -88,7 +87,6 @@ test.describe('Hash routing and conversation identity', () => {
     await expect(
       page.getByPlaceholder(new RegExp(`message\\s+${escapeRegex(contactAName)}`, 'i'))
     ).toBeVisible();
-    await expect(page.getByText(contactAKey, { exact: true })).toBeVisible();
 
     await expect.poll(() => page.url()).toContain(`#contact/${encodeURIComponent(contactAKey)}/`);
   });

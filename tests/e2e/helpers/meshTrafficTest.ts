@@ -11,7 +11,7 @@
  * know the failure may be due to low mesh traffic rather than a real bug.
  *
  * Call `await nudgeEchoBot()` at the start of any @mesh-traffic test to
- * send a trigger message to an echo bot on #flightless. If the bot is in
+ * send a trigger message to an echo bot on #othex-e2e. If the bot is in
  * radio range it will generate an incoming packet, potentially saving the
  * full 3-minute wait. The nudge is best-effort — tests still rely on the
  * long polling timeout for environments without the bot.
@@ -33,7 +33,7 @@ const TRAFFIC_ADVISORY =
  * silently ignored — the test will fall back to waiting for organic mesh
  * traffic.
  *
- * Configure the channel via E2E_ECHO_CHANNEL (default: #flightless).
+ * Configure the channel via E2E_ECHO_CHANNEL (default: #othex-e2e).
  */
 export async function nudgeEchoBot(): Promise<void> {
   try {

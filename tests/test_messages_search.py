@@ -216,11 +216,11 @@ class TestMessageSearch:
 
     @pytest.mark.asyncio
     async def test_search_channel_operator_matches_channel_name(self, test_db):
-        await ChannelRepository.upsert(key=CHAN_KEY, name="#flightless", is_hashtag=True)
+        await ChannelRepository.upsert(key=CHAN_KEY, name="#lantern", is_hashtag=True)
         await ChannelRepository.upsert(key=OTHER_CHAN_KEY, name="#other", is_hashtag=True)
         await MessageRepository.create(
             msg_type="CHAN",
-            text="hello flightless",
+            text="hello lantern",
             conversation_key=CHAN_KEY,
             sender_timestamp=100,
             received_at=100,
@@ -233,8 +233,8 @@ class TestMessageSearch:
             received_at=101,
         )
 
-        results = await MessageRepository.get_all(q='channel:"#flightless"')
-        assert [message.text for message in results] == ["hello flightless"]
+        results = await MessageRepository.get_all(q='channel:"#lantern"')
+        assert [message.text for message in results] == ["hello lantern"]
 
     @pytest.mark.asyncio
     async def test_search_channel_operator_matches_quoted_name_with_spaces(self, test_db):
@@ -280,7 +280,7 @@ class TestMessageSearch:
 
     @pytest.mark.asyncio
     async def test_search_scope_operators_and_free_text_are_combined(self, test_db):
-        await ChannelRepository.upsert(key=CHAN_KEY, name="#flightless", is_hashtag=True)
+        await ChannelRepository.upsert(key=CHAN_KEY, name="#lantern", is_hashtag=True)
         await MessageRepository.create(
             msg_type="CHAN",
             text="hello operator",
@@ -306,9 +306,7 @@ class TestMessageSearch:
             sender_name="Bob",
         )
 
-        results = await MessageRepository.get_all(
-            q='user:Alice channel:"#flightless" hello operator'
-        )
+        results = await MessageRepository.get_all(q='user:Alice channel:"#lantern" hello operator')
         assert [message.text for message in results] == ["hello operator"]
 
 

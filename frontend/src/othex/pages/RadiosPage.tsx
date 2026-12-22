@@ -13,6 +13,7 @@ import { Input } from '../../components/ui/input';
 
 import { openOthexPage } from '../navStore';
 import { getRadiosState, RADIOS_URL, refreshRadios, type OthexRadio } from '../radioChoice';
+import { DefaultRadioSetting } from '../settings/DefaultRadioSetting';
 import { useRadios } from '../useRadios';
 import { PageHeader } from '../ui';
 import { RadioCard, RadioCardSkeleton, type CardRadio } from '../radio/RadioCard';
@@ -146,6 +147,65 @@ function ProfileName({ name, onSaved }: { name: string | null; onSaved: () => vo
   );
 }
 
+/** The radio's own label, changed in place: it is what every switcher and list shows. */
+function RenameRadio({ radio, onDone }: { radio: OthexRadio; onDone: () => void }) {
+  const id = useId();
+  const [value, setValue] = useState(radio.label);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  const label = value.trim();
+
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    setMsg(null);
+    try {
+      await send(`${RADIOS_URL}/${radio.id}`, 'PATCH', { label });
+      await refreshRadios();
+      onDone();
+    } catch (err) {
+      setMsg((err as Error).message);
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form onSubmit={save} className="mt-2">
+      <label htmlFor={id} className="text-sm text-muted-foreground">
+        Name in this app
+      </label>
+      <div className="mt-1 flex flex-wrap gap-2">
+        <Input
+          id={id}
+          value={value}
+          maxLength={40}
+          autoFocus
+          onChange={(e) => setValue(e.target.value)}
+          className="min-h-[44px] min-w-0 flex-1 basis-40"
+        />
+        <Button
+          type="submit"
+          disabled={busy || !label || label === radio.label}
+          className="min-h-[44px] disabled:opacity-40"
+        >
+          Save
+        </Button>
+        <Button type="button" variant="ghost" className="min-h-[44px]" onClick={onDone}>
+          Cancel
+        </Button>
+      </div>
+      <p className="mt-1 text-sm text-muted-foreground">
+        Only this app shows it. The radio keeps its node name.
+      </p>
+      {msg && (
+        <p role="status" className="mt-1 text-sm text-muted-foreground">
+          {msg}
+        </p>
+      )}
+    </form>
+  );
+}
+
 function RadioItem({
   radio,
   profileName,
@@ -157,6 +217,7 @@ function RadioItem({
   onRemove: (r: OthexRadio) => void;
   stale: boolean;
 }) {
+  const [renaming, setRenaming] = useState(false);
   return (
     <RadioCard radio={radio} where={where(radio)} stale={stale}>
       <div className="mt-1 flex flex-wrap items-center gap-x-3 text-sm text-muted-foreground">
@@ -175,31 +236,40 @@ function RadioItem({
           Last problem: {radio.last_error}
         </p>
       )}
-      {/* 1.2.0: the main radio's controls are one tap away */}
-      {radio.is_primary && (
-        <div className="mt-2">
+      {renaming && <RenameRadio radio={radio} onDone={() => setRenaming(false)} />}
+      {/* every radio's controls are one tap away */}
+      <div className="mt-2 flex flex-wrap gap-x-1">
+        <Button
+          type="button"
+          variant="ghost"
+          className="min-h-[44px] px-3 font-normal text-primary"
+          aria-label={`Radio controls for ${radio.label}`}
+          onClick={() => openOthexPage({ page: 'radio', arg: String(radio.id) })}
+        >
+          Radio controls
+        </Button>
+        {!renaming && (
           <Button
             type="button"
             variant="ghost"
-            className="min-h-[44px] px-3 font-normal text-primary"
-            onClick={() => openOthexPage({ page: 'radio' })}
+            className="min-h-[44px] px-3 font-normal text-muted-foreground"
+            aria-label={`Rename ${radio.label}`}
+            onClick={() => setRenaming(true)}
           >
-            Radio controls
+            Rename
           </Button>
-        </div>
-      )}
-      {!radio.is_primary && (
-        <div className="mt-2">
+        )}
+        {!radio.is_primary && (
           <Button
             type="button"
             variant="ghost"
-            className="min-h-[44px] px-3 text-muted-foreground"
+            className="min-h-[44px] px-3 font-normal text-muted-foreground"
             onClick={() => onRemove(radio)}
           >
             Remove
           </Button>
-        </div>
-      )}
+        )}
+      </div>
     </RadioCard>
   );
 }
@@ -421,6 +491,16 @@ export default function RadiosPage() {
               <p role="status" className="mt-2 text-sm text-muted-foreground">
                 {removeMsg}
               </p>
+            )}
+
+            {data.radios.length > 1 && (
+              <div className="mt-6 space-y-2">
+                <DefaultRadioSetting />
+                <p className="text-sm text-muted-foreground">
+                  To message one of your radios from another, or the bot from any of them, send an
+                  advert from both once (Radio controls, Announce), so each radio knows the other.
+                </p>
+              </div>
             )}
 
             <p className="mt-6 text-sm text-muted-foreground">{data.note}</p>

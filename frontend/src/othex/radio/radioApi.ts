@@ -1,5 +1,8 @@
 /** Othex: client for the Radio controls endpoints under /api/othex/radio. */
 
+import { api } from '../../api';
+import type { RadioConfig, RadioConfigUpdate } from '../../types';
+import { othexDetailText } from '../apiErrors';
 import { useOthexData, type RadioWriteStatus } from '../networkApi';
 
 const BASE = './api/othex';
@@ -18,7 +21,7 @@ async function call<T>(path: string, signal?: AbortSignal, init?: RequestInit): 
     let detail = res.statusText;
     try {
       const body = (await res.json()) as { detail?: unknown };
-      if (typeof body.detail === 'string') detail = body.detail;
+      if (body.detail) detail = othexDetailText(body.detail);
     } catch {
       // keep statusText
     }
@@ -165,11 +168,11 @@ export const radioApi = {
   resume: () => call<ConnectionState>('/radio/resume', undefined, { method: 'POST' }),
   /** The backup without channel keys or channel links. */
   backup: (signal?: AbortSignal) => call<RadioBackup>('/radio/backup', signal),
-  /** The backup with channel keys and links; only after the operator confirmed. */
-  backupExport: () =>
+  /** The backup with channel keys and links; only after a confirm, bound to that radio. */
+  backupExport: (device: string) =>
     call<RadioBackup>('/radio/backup/export', undefined, {
       method: 'POST',
-      body: JSON.stringify({ confirm: true }),
+      body: JSON.stringify({ confirm: true, device }),
     }),
   /** Only after the operator confirmed; bound to the confirmed radio; never cached or logged. */
   revealPrivateKey: (device: string) =>
@@ -198,6 +201,49 @@ export const radioApi = {
       body: JSON.stringify({ confirm: true, ...req }),
     }),
 };
+
+/** The calls a Radio controls section makes for one radio. */
+export interface RadioOps {
+  readConfig: (signal?: AbortSignal) => Promise<RadioConfig>;
+  advertise: (req: AdvertRequest) => Promise<{ status: string }>;
+  autoadd: (signal?: AbortSignal) => Promise<AutoAddSettings>;
+  saveAutoadd: (req: AutoAddSave) => Promise<AutoAddSettings>;
+}
+
+export const MAIN_RADIO_OPS: RadioOps = {
+  readConfig: () => api.getRadioConfig(),
+  advertise: (req) => radioApi.advertise(req),
+  autoadd: (signal) => radioApi.autoadd(signal),
+  saveAutoadd: (req) => radioApi.saveAutoadd(req),
+};
+
+export interface ExtraRadioOps extends RadioOps {
+  /** Writes only `update` to the confirmed radio; answers with what it holds afterwards. */
+  saveConfig: (device: string, update: RadioConfigUpdate) => Promise<RadioConfig>;
+  reboot: (device: string) => Promise<{ status: string }>;
+}
+
+/** The same controls for one of the profile's other radios. */
+export function extraRadioOps(id: number): ExtraRadioOps {
+  const base = `/radios/${id}`;
+  const post = <T>(path: string, body: object) =>
+    call<T>(`${base}${path}`, undefined, {
+      method: 'POST',
+      body: JSON.stringify({ confirm: true, ...body }),
+    });
+  return {
+    readConfig: (signal) => call<RadioConfig>(`${base}/config`, signal),
+    saveConfig: (device, update) =>
+      call<RadioConfig>(`${base}/config`, undefined, {
+        method: 'PATCH',
+        body: JSON.stringify({ confirm: true, device, update }),
+      }),
+    reboot: (device) => post('/reboot', { device }),
+    advertise: (req) => post('/advertise', req),
+    autoadd: (signal) => call<AutoAddSettings>(`${base}/autoadd`, signal),
+    saveAutoadd: (req) => post('/autoadd', req),
+  };
+}
 
 export interface RadioPageState {
   writeStatus: RadioWriteStatus;

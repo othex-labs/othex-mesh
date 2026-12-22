@@ -43,6 +43,11 @@ from app.othex import autoadd as _autoadd  # noqa: E402
 
 router.include_router(_autoadd.router)
 
+# Othex: the radio controls for each extra radio.
+from app.othex import radio_controls as _radio_controls  # noqa: E402
+
+router.include_router(_radio_controls.router)
+
 # Othex 1.1: node favorites and private notes (app database only).
 from app.othex import nodemeta as _nodemeta  # noqa: E402
 

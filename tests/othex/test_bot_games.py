@@ -845,6 +845,81 @@ class TestHelpAndQuiet:
         t.eng.send = send
         assert await coins("ch:cy") == 400
 
+    async def test_switched_off_while_the_reply_waits_for_the_radio(self, bot_db, monkeypatch):
+        """The bet counts when the reply still goes out, and only then."""
+        from app.othex.bot.engine import SendBlocked
+
+        monkeypatch.setattr(games, "rng", Rig(randrange=0))  # red loses
+        t = Table()
+        await t.one("!bal")
+        for goes_out, left in ((False, 500), (True, 400)):
+            waiting, radio_free = asyncio.Event(), asyncio.Event()
+
+            async def send(_ctx, _text, ok=goes_out, at=waiting, free=radio_free):
+                at.set()
+                await free.wait()
+                if not ok:
+                    raise SendBlocked(policy.DISABLED, "turned off before sending")
+
+            t.eng.send = send
+            task = asyncio.create_task(t.eng.process(chan("!roulette 100 red", "Ada", ADA)))
+            await asyncio.wait_for(waiting.wait(), 5)
+            task.cancel()
+            await asyncio.sleep(0.01)
+            radio_free.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            assert await coins() == left
+
+    async def test_a_radio_that_is_not_connected_costs_no_coins(self, bot_db, monkeypatch):
+        monkeypatch.setattr(games, "rng", Rig(randrange=0))  # red loses
+        t = Table()
+        await t.one("!bal")
+        t.eng.send = t.eng._core_send
+        out, _ = await t.say("!roulette 100 red")
+        assert out is not None and out.decision != policy.REPLIED
+        assert await coins() == 500
+
+    @pytest.mark.parametrize("during", ["save", "undo"])
+    async def test_switched_off_while_the_coins_are_written(self, bot_db, monkeypatch, during):
+        """Saved or given back as a whole, also when it is switched off once more meanwhile."""
+        from app.othex.bot.engine import SendBlocked
+
+        monkeypatch.setattr(games, "rng", Rig(randrange=0))  # red loses
+        t = Table()
+        await t.one("!bal")
+        put, writing, go_on, sends = store.player_put, asyncio.Event(), asyncio.Event(), []
+        writes = []
+
+        async def slow_put(*args):
+            writes.append(args)
+            slow = len(writes) == (1 if during == "save" else 2)
+            if slow and during == "undo":
+                writing.set()
+                await go_on.wait()
+            await put(*args)
+            if slow and during == "save":
+                writing.set()
+                await go_on.wait()
+
+        async def refuse(_ctx, _text):
+            sends.append(_text)
+            raise SendBlocked(policy.DISABLED, "turned off before sending")
+
+        monkeypatch.setattr(store, "player_put", slow_put)
+        t.eng.send = refuse
+        task = asyncio.create_task(t.eng.process(chan("!roulette 100 red", "Ada", ADA)))
+        await asyncio.wait_for(writing.wait(), 5)
+        for _ in range(2):
+            task.cancel()
+            await asyncio.sleep(0.01)
+        go_on.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert len(sends) == (0 if during == "save" else 1)
+        assert await coins() == 500
+        assert not t.eng.games_lock.locked()
+
     async def test_nothing_is_sent_unprompted(self, bot_db, monkeypatch):
         monkeypatch.setattr(games, "rng", Rig(sample=[1, 2, 3]))
         rig_deck(monkeypatch, "10♠", "6♥", "9♣", "7♦")

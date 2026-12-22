@@ -33,7 +33,7 @@ describe('messageContainsMention', () => {
   });
 
   it('handles emojis in names', () => {
-    expect(messageContainsMention('Hey @[FlightlessDt🥝] nice!', 'FlightlessDt🥝')).toBe(true);
+    expect(messageContainsMention('Hey @[RowanDt🥝] nice!', 'RowanDt🥝')).toBe(true);
     expect(messageContainsMention('Hey @[🎉Party🎉]', '🎉Party🎉')).toBe(true);
   });
 

@@ -93,7 +93,7 @@ describe('Integration: Channel Message Events', () => {
 
     expect(result.added).toBe(true);
     expect(state.messages).toHaveLength(1);
-    expect(state.messages[0].text).toContain('Flightless🥝');
+    expect(state.messages[0].text).toContain('Rowan Node🥝');
   });
 
   it('increments unread count when conversation is not active', () => {

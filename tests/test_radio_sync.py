@@ -1804,13 +1804,13 @@ class TestChannelSendCacheAudit:
     @pytest.mark.asyncio
     async def test_audit_channel_send_cache_accepts_matching_radio_state(self, test_db):
         chan_key = "ab" * 16
-        await ChannelRepository.upsert(key=chan_key, name="#flightless")
+        await ChannelRepository.upsert(key=chan_key, name="#lantern")
         radio_manager.note_channel_slot_loaded(chan_key, 0)
 
         ok_result = MagicMock()
         ok_result.type = EventType.CHANNEL_INFO
         ok_result.payload = {
-            "channel_name": "#flightless",
+            "channel_name": "#lantern",
             "channel_secret": bytes.fromhex(chan_key),
         }
 
@@ -1842,7 +1842,7 @@ class TestChannelSendCacheAudit:
     @pytest.mark.asyncio
     async def test_audit_channel_send_cache_resets_and_toasts_on_mismatch(self, test_db):
         chan_key = "cd" * 16
-        await ChannelRepository.upsert(key=chan_key, name="#flightless")
+        await ChannelRepository.upsert(key=chan_key, name="#lantern")
         radio_manager.note_channel_slot_loaded(chan_key, 0)
 
         mismatch_result = MagicMock()

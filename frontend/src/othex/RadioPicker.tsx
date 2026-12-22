@@ -3,6 +3,7 @@ import { useId } from 'react';
 import { cn } from '@/lib/utils';
 
 import { hasManyRadios, setChosenRadio } from './radioChoice';
+import { canPickRadio, radioOptionLabel } from './RadioSwitcher';
 import { useChosenRadio, useRadios } from './useRadios';
 
 const AUTO = 'auto';
@@ -45,8 +46,8 @@ export function RadioPicker({
       >
         <option value={AUTO}>Best radio (auto)</option>
         {radios.radios.map((r) => (
-          <option key={r.id} value={String(r.id)} disabled={!r.online && r.id !== chosen}>
-            {r.online ? r.label : `${r.label} (offline)`}
+          <option key={r.id} value={String(r.id)} disabled={!canPickRadio(r, chosen)}>
+            {radioOptionLabel(r)}
           </option>
         ))}
       </select>

@@ -1,6 +1,7 @@
 // Othex: the line under the composer: which radio sends (a quiet select, the one
 // radio choice in the composer) and whether it is ready, and a "Switch to Auto"
-// when the picked radio is offline. Never switches by itself.
+// when the picked radio is offline (until the next refresh, so the pick comes back).
+// Never switches by itself.
 
 import { setChosenRadio, type OthexRadiosState } from '../radioChoice';
 import { RadioPicker } from '../RadioPicker';
@@ -31,7 +32,7 @@ export function ComposerFooter({
       {offerAuto && (
         <button
           type="button"
-          onClick={() => setChosenRadio(null)}
+          onClick={() => setChosenRadio(null, { remember: false })}
           className="inline-flex min-h-[44px] items-center rounded-md px-2 text-[0.8125rem] text-primary hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
           Switch to Auto

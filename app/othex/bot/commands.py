@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 
 from app.othex.bot import registry
 from app.othex.bot.instant import direct_kind
+from app.othex.bot.lookup import is_mesh_question
 
 if TYPE_CHECKING:
     from app.othex.bot.config import BotSettings
@@ -68,7 +69,7 @@ _NAME_JUNK = re.compile(r"[^\w\s-]", re.UNICODE)
 # Texts shaped like a bot's reply (this bot's own formats, and the usual
 # "pong" / "ack" answers of other mesh bots) are never treated as commands.
 # "(2/3) " marks a reply's later parts; "bot on" ... are the admin replies;
-# "zany-bot: ..." is another bot's help with its own one-word label.
+# "acme-bot: ..." is another bot's help with its own one-word label.
 _BOT_REPLY = re.compile(
     r"^(?:pong\b|ack\b|othex bot:|[a-z][a-z0-9_-]{0,30}: |[^:]{1,80}: -?\d+[FC], "
     r"|\(\d+/\d+\) |bot (?:on|paused|resumed|muted|is not paused)\b)",
@@ -143,7 +144,7 @@ def _name_key(name: str) -> str:
 
 def _name_keys(names: tuple[str, ...] | list[str]) -> list[str]:
     """Names this bot answers to: each name without emoji, and its first word
-    ("zany-bot" also answers to "zany", an explicit short name). Longest first."""
+    ("acme-bot" also answers to "acme", an explicit short name). Longest first."""
     keys: set[str] = set()
     for name in names:
         key = _name_key(name)
@@ -337,6 +338,8 @@ def parse_command(
             route = None  # "weather Orlando tomorrow": a forecast, asked
         if route and not (route["arg"] or "").strip(" ?!.,"):
             route = None  # "ask weather?": no place, so the model answers for here
+        if route and is_mesh_question(arg):
+            route = None  # "ask weather near Hill on the mesh": no site is asked for it
         if route and registry.resolve("weather"):
             # "ask wx 33603", "ask weather Miami", "ask forecast Tampa" and
             # "ask temp 33602" are the weather command (no LLM, no LLM quota).

@@ -386,6 +386,7 @@ async def read_channel_slots(mc, radio_manager) -> dict:
         # Sends reuse the slot the radio already has; never load or evict one.
         radio_manager.note_channel_slot_loaded(key_hex, idx)
         channels += 1
+    radio_manager.channel_slots_read = not failed
     return {"channels": channels, "failed": failed}
 
 
