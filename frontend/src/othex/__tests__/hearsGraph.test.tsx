@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, within } from '@testing-library/react';
 
-const nav = vi.hoisted(() => ({ openNodePage: vi.fn() }));
-vi.mock('../nav', () => nav);
+const nav = vi.hoisted(() => ({ openNodePage: vi.fn(), openMapFocus: vi.fn() }));
+vi.mock('../nav', () => ({ openMapFocus: nav.openMapFocus }));
+vi.mock('../navStore', () => ({ openNodePage: nav.openNodePage }));
 
 import { HearsGraph, hearsList } from '../HearsGraph';
 import type { NetworkGraph } from '../networkApi';
@@ -67,9 +68,26 @@ describe('HearsGraph', () => {
       '0.3'
     );
     fireEvent.click(screen.getByRole('button', { name: 'Open node' }));
-    expect(nav.openNodePage).toHaveBeenCalledWith(FERN);
+    expect(nav.openNodePage).toHaveBeenCalledWith(FERN, 'network');
+    // Fern has no position, so there is no map action.
+    expect(screen.queryByRole('button', { name: 'Show on map' })).toBeNull();
     fireEvent.click(fern);
     expect(screen.queryByTestId('othex-hears-selected')).not.toBeInTheDocument();
+  });
+
+  it('offers Show on map for a node with a position', () => {
+    const placed: NetworkGraph = {
+      ...GRAPH,
+      nodes: GRAPH.nodes.map((n) =>
+        n.public_key === RIDGE ? { ...n, lat: 27.95, lon: -82.46 } : n
+      ),
+    };
+    render(<HearsGraph graph={placed} />);
+    const graph = screen.getByTestId('othex-hears-graph');
+    expect(graph.getAttribute('class')).toMatch(/clamp\(220px/);
+    fireEvent.click(within(graph).getByRole('button', { name: 'Ridge Relay' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Show on map' }));
+    expect(nav.openMapFocus).toHaveBeenCalledWith(RIDGE);
   });
 
   it('offers the same data as a list', () => {

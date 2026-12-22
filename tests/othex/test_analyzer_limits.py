@@ -13,6 +13,10 @@ from app.othex import analyzer
 HASH = "c0ffee00c0ffee00"
 
 
+async def _switch_on() -> bool:
+    return True
+
+
 @pytest.fixture
 def respond(monkeypatch):
     """Install a handler; returns a setter for the next response."""
@@ -23,6 +27,7 @@ def respond(monkeypatch):
 
     analyzer.clear_cache()
     monkeypatch.setattr(analyzer, "_transport", httpx.MockTransport(handler))
+    monkeypatch.setattr(analyzer, "lookups_on", _switch_on)  # the switch ships off
 
     def set_response(fn):
         state["fn"] = fn

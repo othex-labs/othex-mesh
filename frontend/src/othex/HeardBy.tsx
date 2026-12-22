@@ -1,6 +1,13 @@
 import { useEffect, useState } from 'react';
 
 import { cn } from '@/lib/utils';
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from '../components/ui/sheet';
 
 import { hasManyRadios } from './radioChoice';
 import { useRadios } from './useRadios';
@@ -172,6 +179,68 @@ function describe(row: HeardRow): string {
   return bits.length ? `${row.label}: ${bits.join(', ')}` : row.label;
 }
 
+const KIND_LABEL: Record<HeardRow['kind'], string> = {
+  heard: 'Heard',
+  received: 'Received',
+  sent: 'Sent',
+};
+
+/** One radio's line in the heard-by list: "Heard · 2 hops · SNR 6 dB · RSSI -90 dBm". */
+export function heardRowDetail(row: HeardRow): string {
+  const bits: string[] = [KIND_LABEL[row.kind]];
+  if (row.kind !== 'sent' && row.path_len !== null) {
+    bits.push(
+      row.path_len === 0 ? 'direct' : `${row.path_len} hop${row.path_len === 1 ? '' : 's'}`
+    );
+  }
+  if (row.snr !== null) bits.push(`SNR ${row.snr} dB`);
+  if (row.rssi !== null) bits.push(`RSSI ${row.rssi} dBm`);
+  return bits.join(' · ');
+}
+
+/** Every radio that heard, received or sent the message, one row each. */
+export function HeardBySheet({
+  rows,
+  open,
+  onOpenChange,
+}: {
+  rows: HeardRow[];
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
+  return (
+    <Sheet open={open} onOpenChange={onOpenChange}>
+      <SheetContent
+        side="bottom"
+        className="rounded-t-othex border-0 bg-surface-1 p-0 md:bottom-6 md:left-1/2 md:right-auto md:w-[420px] md:-translate-x-1/2 md:rounded-othex"
+        data-testid="heard-by-sheet"
+      >
+        <SheetHeader className="px-4 pb-1 pt-4 text-left">
+          <SheetTitle className="text-base font-normal">Radios</SheetTitle>
+          <SheetDescription className="text-sm">
+            {rows.length === 1
+              ? 'One radio has this message.'
+              : `${rows.length} radios have this message.`}
+          </SheetDescription>
+        </SheetHeader>
+        <ul className="flex flex-col gap-1 px-2 pb-4 pt-1">
+          {rows.map((row) => (
+            <li
+              key={`${row.radio_id}:${row.kind}`}
+              className="flex min-h-11 flex-col justify-center rounded-othex bg-surface-2 px-3 py-2"
+            >
+              <span className="break-words text-sm text-foreground">{row.label}</span>
+              <span className="text-xs tabular-nums text-muted-foreground">
+                {heardRowDetail(row)}
+              </span>
+            </li>
+          ))}
+        </ul>
+      </SheetContent>
+    </Sheet>
+  );
+}
+
 /** The short text the chat shows, or null when there is nothing to say. */
 export function heardByText(rows: HeardRow[], outgoing: boolean, isDirect: boolean): string | null {
   if (rows.length === 0) return null;
@@ -205,16 +274,34 @@ export function HeardBy({ messageId, outgoing, type, version = '', className }: 
   const radios = useRadios();
   const many = hasManyRadios(radios);
   const rows = useHeardBy(messageId, version, many);
+  const [open, setOpen] = useState(false);
   if (!many || !rows) return null;
   const text = heardByText(rows, outgoing, type === 'PRIV');
   if (!text) return null;
+  // 1.2.0: a button, so phones (no hover tooltip) can open the full list too. It
+  // looks 24 px tall in the meta line; an empty ::after reaches 10 px above and
+  // below, so the tap target is 44 px.
   return (
-    <span
-      className={cn('ml-2 whitespace-nowrap text-[0.8125rem] text-muted-foreground', className)}
-      title={rows.map(describe).join('\n')}
-    >
-      {text}
-    </span>
+    <>
+      <button
+        type="button"
+        className={cn(
+          'relative ml-2 inline-flex min-h-6 items-center whitespace-nowrap rounded px-0.5 align-baseline text-[0.8125rem] text-muted-foreground',
+          "after:absolute after:inset-x-0 after:-inset-y-2.5 after:content-['']",
+          'hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+          className
+        )}
+        title={rows.map(describe).join('\n')}
+        aria-haspopup="dialog"
+        onClick={(e) => {
+          e.stopPropagation();
+          setOpen(true);
+        }}
+      >
+        {text}
+      </button>
+      <HeardBySheet rows={rows} open={open} onOpenChange={setOpen} />
+    </>
   );
 }
 

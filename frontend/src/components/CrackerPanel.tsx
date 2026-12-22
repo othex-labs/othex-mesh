@@ -432,7 +432,7 @@ export function CrackerPanel({
   };
 
   return (
-    <div className="flex flex-col h-full p-3 gap-3 bg-background border-t border-border overflow-auto">
+    <div className="flex flex-col h-full p-3 gap-3 bg-surface-1 overflow-auto">
       <div className="flex items-center gap-3 flex-wrap">
         <div className="flex items-center gap-2">
           <label htmlFor="cracker-max-length" className="text-sm text-muted-foreground">

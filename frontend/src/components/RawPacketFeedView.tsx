@@ -114,6 +114,19 @@ interface FeedFilterControlsProps {
  * driven entirely by `className` (no base `flex`) to avoid a Tailwind
  * `flex`/`hidden` conflict.
  */
+/** Filter checkboxes: the teal accent of the Othex theme. */
+const FEED_CHECKBOX = 'rounded accent-[hsl(var(--accent-teal))]';
+
+/**
+ * 1.2.0: the full two-pane layout (stats open, filters inline) needs a pane of
+ * 960 px or more on a screen at least 500 px high. Below that the controls stay
+ * compact and stats and filters start closed.
+ */
+export const PACKETS_WIDE_QUERY = '(min-width: 960px) and (min-height: 500px)';
+// The matching CSS variant, [@media(min-width:960px)_and_(min-height:500px)], is
+// written out in full in each className: Tailwind only compiles class names it can
+// read whole in the source, so it must never be built from a constant.
+
 function FeedFilterControls({
   className,
   allTypesEnabled,
@@ -128,7 +141,7 @@ function FeedFilterControls({
   hexInvalid,
 }: FeedFilterControlsProps) {
   return (
-    <div className={cn('mt-2 flex-wrap items-center gap-x-1 gap-y-1', className)}>
+    <div className={cn('mt-2 flex-wrap items-center gap-x-3 gap-y-1', className)}>
       <div className="relative">
         <input
           type="text"
@@ -157,18 +170,18 @@ function FeedFilterControls({
           type="checkbox"
           checked={allTypesEnabled}
           onChange={onToggleAll}
-          className="rounded"
+          className={FEED_CHECKBOX}
         />
         All
       </label>
       {KNOWN_PAYLOAD_TYPES.map((type) => (
-        <span key={type} className="inline-flex items-center text-sm">
-          <label className="flex min-h-11 cursor-pointer items-center gap-1.5 pl-2 text-foreground">
+        <span key={type} className="inline-flex items-center gap-1 text-sm">
+          <label className="flex min-h-11 cursor-pointer items-center gap-1 text-foreground">
             <input
               type="checkbox"
               checked={enabledTypes.has(type)}
               onChange={() => onToggleType(type)}
-              className="rounded"
+              className={FEED_CHECKBOX}
             />
             {type}
           </label>
@@ -186,7 +199,7 @@ function FeedFilterControls({
           type="checkbox"
           checked={autoScroll}
           onChange={(event) => onAutoScrollChange(event.target.checked)}
-          className="rounded"
+          className={FEED_CHECKBOX}
         />
         Autoscroll
       </label>
@@ -219,14 +232,18 @@ const WINDOW_LABELS: Record<RawPacketStatsWindow, string> = {
   session: 'Session',
 };
 
-function formatTimestamp(timestampMs: number): string {
-  return new Date(timestampMs).toLocaleString([], {
-    month: 'short',
-    day: 'numeric',
+/** "Since 04:43:32" today, "Since Dec 20, 04:43:32" for an earlier day (24 h clock). */
+export function formatSinceLabel(timestampMs: number, nowMs = Date.now()): string {
+  const started = new Date(timestampMs);
+  const time = started.toLocaleTimeString([], {
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
+    hourCycle: 'h23',
   });
+  if (started.toDateString() === new Date(nowMs).toDateString()) return `Since ${time}`;
+  const day = started.toLocaleDateString([], { month: 'short', day: 'numeric' });
+  return `Since ${day}, ${time}`;
 }
 
 function formatDuration(seconds: number): string {
@@ -361,7 +378,7 @@ function getCoverageMessage(
   if (!stats.windowFullyCovered) {
     return {
       tone: 'warning',
-      message: `This window is only covered for ${formatDuration(stats.coverageSeconds)} of frontend-collected history.`,
+      message: `${formatDuration(stats.coverageSeconds)} of the selected ${WINDOW_LABELS[stats.window].toLowerCase()} recorded`,
     };
   }
 
@@ -374,10 +391,8 @@ function getCoverageMessage(
 function StatTile({ label, value, detail }: { label: string; value: string; detail?: string }) {
   return (
     <div className="break-inside-avoid rounded-lg border border-border/70 bg-card/80 p-3">
-      <div className="text-[0.625rem] uppercase tracking-wider font-medium text-muted-foreground">
-        {label}
-      </div>
-      <div className="mt-1 text-xl font-semibold tabular-nums text-foreground">{value}</div>
+      <div className="text-xs text-muted-foreground">{label}</div>
+      <div className="mt-1 text-xl tabular-nums text-foreground">{value}</div>
       {detail ? <div className="mt-1 text-xs text-muted-foreground">{detail}</div> : null}
     </div>
   );
@@ -406,7 +421,7 @@ function RankedBars({
 
   return (
     <section className="mb-4 break-inside-avoid rounded-lg border border-border/70 bg-card/70 p-3">
-      <h3 className="text-sm font-semibold text-foreground">{title}</h3>
+      <h3 className="text-sm text-foreground">{title}</h3>
       {items.length === 0 ? (
         <p className="mt-3 text-sm text-muted-foreground">{emptyLabel}</p>
       ) : (
@@ -476,7 +491,7 @@ function NeighborList({
 
   return (
     <section className="mb-4 break-inside-avoid rounded-lg border border-border/70 bg-card/70 p-3">
-      <h3 className="text-sm font-semibold text-foreground">{title}</h3>
+      <h3 className="text-sm text-foreground">{title}</h3>
       {sortedItems.length === 0 ? (
         <p className="mt-3 text-sm text-muted-foreground">{emptyLabel}</p>
       ) : (
@@ -535,7 +550,7 @@ function TimelineChart({
   return (
     <section className="mb-4 break-inside-avoid rounded-lg border border-border/70 bg-card/70 p-3">
       <div className="flex items-center justify-between gap-3">
-        <h3 className="text-sm font-semibold text-foreground">Traffic Timeline</h3>
+        <h3 className="text-sm text-foreground">Traffic Timeline</h3>
         <div className="flex flex-wrap justify-end gap-2 text-[0.6875rem] text-muted-foreground">
           {typeOrder.map((type) => (
             <span key={type} className="inline-flex items-center gap-1">
@@ -549,7 +564,7 @@ function TimelineChart({
         </div>
       </div>
       <div className="mt-2">
-        <ResponsiveContainer width="100%" height={110}>
+        <ResponsiveContainer width="100%" height={128}>
           <BarChart data={data} margin={{ top: 4, right: 0, bottom: 0, left: -24 }}>
             <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" vertical={false} />
             <XAxis
@@ -589,7 +604,7 @@ export function RawPacketFeedView({ contacts, channels }: RawPacketFeedViewProps
   const { packets, statsSession: rawPacketStatsSession } = useRawPacketFeedThrottled();
   const [statsOpen, setStatsOpen] = useState(() =>
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-      ? window.matchMedia('(min-width: 768px)').matches
+      ? window.matchMedia(PACKETS_WIDE_QUERY).matches
       : false
   );
   const [selectedWindow, setSelectedWindow] = useState<RawPacketStatsWindow>('10m');
@@ -655,7 +670,7 @@ export function RawPacketFeedView({ contacts, channels }: RawPacketFeedViewProps
 
   const isWide = () =>
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-      ? window.matchMedia('(min-width: 768px)').matches
+      ? window.matchMedia(PACKETS_WIDE_QUERY).matches
       : false;
 
   // Small screens: filters and stats are one-open-at-a-time.
@@ -755,8 +770,8 @@ export function RawPacketFeedView({ contacts, channels }: RawPacketFeedViewProps
       <div className="pb-2">
         {/* Title and live count on one row; actions underneath. */}
         <PageHeader
-          title="Raw Packet Feed"
-          summary={`Collecting stats since ${formatTimestamp(rawPacketStatsSession.sessionStartedAt)}`}
+          title="Packets"
+          summary={formatSinceLabel(rawPacketStatsSession.sessionStartedAt)}
           actions={<span className="text-sm tabular-nums text-muted-foreground">{countLabel}</span>}
         />
         <div className="flex flex-wrap items-center gap-2 px-4">
@@ -774,14 +789,14 @@ export function RawPacketFeedView({ contacts, channels }: RawPacketFeedViewProps
           </Button>
           <Button
             type="button"
-            className="min-h-11 md:hidden"
+            className="min-h-11 [@media(min-width:960px)_and_(min-height:500px)]:hidden"
             onClick={handleToggleMobileFilters}
             aria-expanded={mobileFiltersOpen}
           >
             {mobileFiltersOpen ? 'Hide Filters' : 'Show Filters'}
           </Button>
           <div
-            className="ml-auto flex min-h-11 items-center gap-2 text-xs tabular-nums text-muted-foreground"
+            className="ml-auto flex min-h-11 items-center gap-2 text-xs tabular-nums text-muted-foreground max-sm:ml-0 max-sm:w-full"
             data-testid="snr-meter"
           >
             <span>SNR</span>
@@ -798,24 +813,8 @@ export function RawPacketFeedView({ contacts, channels }: RawPacketFeedViewProps
           </div>
         </div>
 
-        {mobileFiltersOpen && (
-          <FeedFilterControls
-            className="flex px-4 md:hidden"
-            allTypesEnabled={allTypesEnabled}
-            enabledTypes={enabledTypes}
-            onToggleAll={handleToggleAll}
-            onToggleType={handleToggleType}
-            onOnly={handleOnly}
-            autoScroll={autoScroll}
-            onAutoScrollChange={setAutoScroll}
-            hexFilter={hexFilter}
-            onHexFilterChange={setHexFilter}
-            hexInvalid={hexInvalid}
-          />
-        )}
-
         <FeedFilterControls
-          className="hidden px-4 md:flex"
+          className="hidden px-4 [@media(min-width:960px)_and_(min-height:500px)]:flex"
           allTypesEnabled={allTypesEnabled}
           enabledTypes={enabledTypes}
           onToggleAll={handleToggleAll}
@@ -829,8 +828,44 @@ export function RawPacketFeedView({ contacts, channels }: RawPacketFeedViewProps
         />
       </div>
 
-      <div className="flex min-h-0 flex-1 flex-col md:flex-row">
-        <div className={cn('min-h-0 min-w-0 flex-1', statsOpen && 'md:border-r md:border-border')}>
+      {/* Compact pane: the filters scroll in their own box and give way to the rows,
+          which always keep 96 px (one packet) however short the screen is. */}
+      {mobileFiltersOpen && (
+        <div
+          className="min-h-0 shrink overflow-y-auto overscroll-contain pb-2 [@media(min-width:960px)_and_(min-height:500px)]:hidden"
+          data-testid="packets-filters"
+        >
+          <FeedFilterControls
+            className="flex px-4"
+            allTypesEnabled={allTypesEnabled}
+            enabledTypes={enabledTypes}
+            onToggleAll={handleToggleAll}
+            onToggleType={handleToggleType}
+            onOnly={handleOnly}
+            autoScroll={autoScroll}
+            onAutoScrollChange={setAutoScroll}
+            hexFilter={hexFilter}
+            onHexFilterChange={setHexFilter}
+            hexInvalid={hexInvalid}
+          />
+        </div>
+      )}
+
+      {/* Stats sit beside the rows only on the wide pane (PACKETS_WIDE_QUERY); below
+          it they take over the pane while shown (Hide Stats brings the rows back), so
+          a short screen never squeezes both. No divider line: the stats panel has its
+          own surface. */}
+      <div
+        className="flex min-h-[96px] flex-1 flex-col [@media(min-width:960px)_and_(min-height:500px)]:min-h-0 [@media(min-width:960px)_and_(min-height:500px)]:flex-row"
+        data-testid="packets-body"
+      >
+        <div
+          className={cn(
+            'min-h-0 min-w-0 flex-1',
+            statsOpen && 'hidden [@media(min-width:960px)_and_(min-height:500px)]:block'
+          )}
+          data-testid="packets-rows"
+        >
           <RawPacketList
             packets={filteredPackets}
             channels={channels}
@@ -842,21 +877,20 @@ export function RawPacketFeedView({ contacts, channels }: RawPacketFeedViewProps
         </div>
 
         <aside
+          data-testid="packets-stats"
           className={cn(
-            'shrink-0 overflow-hidden border-t border-border transition-all duration-300 md:border-l md:border-t-0',
+            'min-h-0 overflow-hidden transition-all duration-300 [@media(min-width:960px)_and_(min-height:500px)]:shrink-0',
             statsOpen
-              ? 'max-h-[42rem] md:max-h-none md:w-1/2 md:min-w-[30rem]'
-              : 'max-h-0 md:w-0 md:min-w-0 border-transparent'
+              ? 'flex-1 [@media(min-width:960px)_and_(min-height:500px)]:flex-none [@media(min-width:960px)_and_(min-height:500px)]:w-1/2 [@media(min-width:960px)_and_(min-height:500px)]:min-w-[30rem]'
+              : 'max-h-0 [@media(min-width:960px)_and_(min-height:500px)]:w-0 [@media(min-width:960px)_and_(min-height:500px)]:min-w-0'
           )}
         >
           {statsOpen ? (
-            <div className="h-full overflow-y-auto bg-background p-4 [contain:layout_paint]">
+            <div className="h-full overflow-y-auto bg-surface-1 p-4 [contain:layout_paint]">
               <div className="break-inside-avoid rounded-lg border border-border/70 bg-card/70 p-3">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    <div className="text-[0.625rem] uppercase tracking-wider font-medium text-muted-foreground">
-                      Coverage
-                    </div>
+                    <div className="text-xs text-muted-foreground">Coverage</div>
                     <div
                       className={cn(
                         'mt-1 text-sm',
@@ -875,7 +909,7 @@ export function RawPacketFeedView({ contacts, channels }: RawPacketFeedViewProps
                       onChange={(event) =>
                         setSelectedWindow(event.target.value as RawPacketStatsWindow)
                       }
-                      className="rounded-md border border-input bg-background px-2 py-1 text-sm"
+                      className="min-h-11 rounded-othex border-0 bg-surface-2 px-3 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                       aria-label="Stats window"
                     >
                       {RAW_PACKET_STATS_WINDOWS.map((option) => (
@@ -902,22 +936,22 @@ export function RawPacketFeedView({ contacts, channels }: RawPacketFeedViewProps
                   detail={`${stats.packetCount.toLocaleString()} total in window`}
                 />
                 <StatTile
-                  label="Unique Sources"
+                  label="Unique sources"
                   value={stats.uniqueSources.toLocaleString()}
                   detail="Distinct identified senders"
                 />
                 <StatTile
-                  label="Decrypt Rate"
+                  label="Decrypt rate"
                   value={formatPercent(stats.decryptRate)}
                   detail={`${stats.decryptedCount.toLocaleString()} decrypted / ${stats.undecryptedCount.toLocaleString()} locked`}
                 />
                 <StatTile
-                  label="Path Diversity"
+                  label="Path diversity"
                   value={stats.distinctPaths.toLocaleString()}
                   detail={`${formatPercent(stats.pathBearingRate)} path-bearing packets`}
                 />
                 <StatTile
-                  label="Strongest Neighbor"
+                  label="Strongest neighbor"
                   value={strongestNeighbor?.label ?? '-'}
                   detail={strongestNeighborDetail ?? 'No neighbor RSSI sample in window'}
                 />

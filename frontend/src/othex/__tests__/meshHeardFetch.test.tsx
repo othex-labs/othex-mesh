@@ -11,6 +11,7 @@ import { OwnDelivery } from '../chat/DeliveryChip';
 import {
   applyAnalyzerSwitchEvent,
   applyMeshHeardEvent,
+  noteMeshHeardSocketOpen,
   peekMeshHeard,
   refreshMeshHeard,
   resetMeshHeardForTests,
@@ -336,6 +337,7 @@ describe('asking again', () => {
   });
 
   it('a conversation opened again asks for open records, not finished ones', async () => {
+    noteMeshHeardSocketOpen(); // the live connection is up
     fetchMock.mockResolvedValue(
       reply([rec(), rec({ message_id: 8, done: false, checks: 1, ask_again_in: 60 })])
     );
@@ -398,15 +400,21 @@ describe('the live connection comes back', () => {
     renderHook(() => useWebSocket({}));
     act(() => MockWebSocket.instances[0].onopen?.());
     await act(() => vi.advanceTimersByTimeAsync(50));
-    expect(meshCalls()).toHaveLength(1); // the first connect is not a reconnect
+    // The first connect reads again what was fetched before it (a switch change before
+    // it was never heard), and the switch with it (not known yet: asked once more).
+    await act(() => vi.advanceTimersByTimeAsync(1_000)); // the switch read, then its asks
+    const afterFirst = meshCalls().length;
+    expect(afterFirst).toBeGreaterThan(1);
+    expect(ids(meshCalls()[afterFirst - 1])).toBe('7,8');
     act(() => MockWebSocket.instances[0].close());
     await act(() => vi.advanceTimersByTimeAsync(5_000));
     const again = MockWebSocket.instances[MockWebSocket.instances.length - 1];
     expect(again).not.toBe(MockWebSocket.instances[0]);
+    const beforeBack = meshCalls().length;
     act(() => again.onopen?.());
     await act(() => vi.advanceTimersByTimeAsync(50));
-    expect(meshCalls()).toHaveLength(2); // one batch for every shown message
-    expect(ids(meshCalls()[1])).toBe('7,8');
+    expect(meshCalls()).toHaveLength(beforeBack + 1); // one batch for every shown message
+    expect(ids(meshCalls()[beforeBack])).toBe('7,8');
   });
 
   it('a record known only from an event is cleared too when the switch went off meanwhile', async () => {

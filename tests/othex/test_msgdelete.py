@@ -12,7 +12,7 @@ from fastapi import FastAPI, HTTPException
 from meshcore import EventType
 
 import app.services.message_send as message_send_service
-from app.othex import msgdelete, radio_store
+from app.othex import meshobs, msgdelete, radio_store
 from app.repository import ChannelRepository, MessageRepository, RawPacketRepository
 from app.repository.settings import StatisticsRepository
 
@@ -404,6 +404,26 @@ async def test_purge_drops_heard_rows_a_late_echo_left(mdb):
             assert (await cur.fetchone())[0] == 0
 
 
+async def test_purge_drops_a_dms_delivery_record(mdb, monkeypatch):
+    monkeypatch.setattr(meshobs, "db", mdb)
+    meshobs.reset_cache()
+    await meshobs.ensure_schema()
+    mid = await _dm(text="gone soon")
+    keep = await _dm(text="stays")
+    async with mdb.tx() as conn:
+        for m in (mid, keep):
+            await conn.execute(
+                "INSERT INTO othex_dm_delivery (message_id, contact_key, sent_ms) VALUES (?, ?, 1)",
+                (m, PEER),
+            )
+    deleted = await msgdelete.delete_message(mid)
+    await msgdelete.purge(now=deleted["deleted_at"] + msgdelete.PURGE_AFTER)
+    async with mdb.readonly() as conn:
+        async with conn.execute("SELECT message_id FROM othex_dm_delivery") as cur:
+            assert [r[0] for r in await cur.fetchall()] == [keep]
+    meshobs.reset_cache()
+
+
 # ------------------------------------------------------------------ pending sends
 
 
@@ -415,6 +435,7 @@ def _radio_manager(mc):
         yield mc
 
     rm.radio_operation = op
+    rm.othex_note_filled = AsyncMock()
     return rm
 
 

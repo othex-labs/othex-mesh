@@ -1,3 +1,7 @@
+import { ExternalLink } from 'lucide-react';
+
+import { ANALYZER_URL, useAnalyzerLookupsOn } from '../networkApi';
+
 interface Credit {
   name: string;
   url: string;
@@ -52,10 +56,10 @@ const CREDITS: Credit[] = [
   },
 ];
 
-const ANALYZER_URL = 'https://analyzer.mc.flmesh.us';
-
 /** Othex: open source credits and data sources. */
 export default function CreditsPage() {
+  // 1.2.0: the analyzer is credited either way; its link shows only while lookups are on
+  const lookupsOn = useAnalyzerLookupsOn();
   return (
     <div className="flex-1 overflow-y-auto">
       <div className="mx-auto max-w-2xl px-4 py-6 md:px-6 md:py-8">
@@ -87,16 +91,24 @@ export default function CreditsPage() {
         <h2 className="mt-10 text-base font-medium text-foreground">Data sources</h2>
         <ul className="mt-2 space-y-6">
           <li>
-            <a
-              href={ANALYZER_URL}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex min-h-[44px] items-center text-base font-medium text-primary hover:underline"
-            >
-              Florida mesh analyzer
-            </a>
+            {lookupsOn ? (
+              <a
+                href={ANALYZER_URL}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex min-h-[44px] items-center gap-1 text-base font-medium text-primary hover:underline"
+              >
+                Florida mesh analyzer
+                <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+              </a>
+            ) : (
+              <p className="flex min-h-[44px] items-center text-base text-foreground">
+                Florida mesh analyzer
+              </p>
+            )}
             <p className="text-sm text-foreground">
-              Used read-only through its API (analyzer.mc.flmesh.us).
+              Used read-only through its API ({ANALYZER_URL.replace(/^https?:\/\//, '')}), only
+              while analyzer lookups are on.
             </p>
           </li>
           <li>

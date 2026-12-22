@@ -277,6 +277,68 @@ describe('ContactInfoPane', () => {
     });
   });
 
+  it('Othex: View node opens the node page; the analyzer link waits for lookups', async () => {
+    const { getOthexRoute, resetOthexNavForTests } = await import('../othex/navStore');
+    const { resetAnalyzerLookupsForTests } = await import('../othex/networkApi');
+    resetAnalyzerLookupsForTests();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() =>
+        Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ enabled: false }) })
+      )
+    );
+    const contact = createContact();
+    getContactAnalytics.mockResolvedValue(createAnalytics(contact));
+    const onClose = vi.fn();
+
+    render(<ContactInfoPane {...baseProps} onClose={onClose} contactKey={contact.public_key} />);
+
+    const view = await screen.findByRole('button', { name: 'View node' });
+    expect(screen.queryByRole('link', { name: /mesh analyzer/ })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Favorite chat' })).toHaveAttribute(
+      'aria-pressed',
+      'false'
+    );
+    view.click();
+    expect(onClose).toHaveBeenCalled();
+    expect(getOthexRoute()).toEqual({ page: 'node', arg: contact.public_key.toLowerCase() });
+    resetOthexNavForTests();
+    resetAnalyzerLookupsForTests();
+    vi.unstubAllGlobals();
+  });
+
+  it('Othex: the analyzer link sits below View node while lookups are on', async () => {
+    const { resetAnalyzerLookupsForTests } = await import('../othex/networkApi');
+    resetAnalyzerLookupsForTests();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() =>
+        Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({ enabled: true }) })
+      )
+    );
+    const contact = createContact();
+    getContactAnalytics.mockResolvedValue(createAnalytics(contact));
+
+    render(<ContactInfoPane {...baseProps} contactKey={contact.public_key} />);
+
+    const link = await screen.findByRole('link', { name: /Open in mesh analyzer/ });
+    expect(link).toHaveAttribute('href', expect.stringContaining('aa'.repeat(32)));
+    const links = screen.getByTestId('othex-contact-node-links');
+    expect(links.firstElementChild).toHaveTextContent('View node');
+    resetAnalyzerLookupsForTests();
+    vi.unstubAllGlobals();
+  });
+
+  it('Othex: no View node for a prefix-only sender', async () => {
+    const contact = createContact({ public_key: 'aabbccddeeff' });
+    getContactAnalytics.mockResolvedValue(createAnalytics(contact));
+
+    render(<ContactInfoPane {...baseProps} contactKey={contact.public_key} />);
+
+    await screen.findByText(/don.t have their full/);
+    expect(screen.queryByRole('button', { name: 'View node' })).toBeNull();
+  });
+
   it('fires the key search callback from the keyed pane', async () => {
     const contact = createContact();
     getContactAnalytics.mockResolvedValue(createAnalytics(contact));

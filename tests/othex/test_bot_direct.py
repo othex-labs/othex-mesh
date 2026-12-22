@@ -72,9 +72,9 @@ def test_instant_answers(question, answer):
 @pytest.mark.parametrize(
     "question",
     [
-        "33076",  # a ZIP code, not a number to read back
-        "954-555-1234",  # a phone number
-        "33076-1234",
+        "33602",  # a ZIP code, not a number to read back
+        "813-555-1234",  # a phone number
+        "33602-1234",
         "12/25",  # a date
         "what is 2+2 and why",
         "what is love",
@@ -283,8 +283,8 @@ async def test_a_failed_quote_says_busy():
 @pytest.mark.parametrize(
     ("text", "place", "units"),
     [
-        ("33076?", "33076", "imperial"),
-        ("33076 in celsius", "33076", "metric"),
+        ("33602?", "33602", "imperial"),
+        ("33602 in celsius", "33602", "metric"),
         ("Miami in c", "Miami", "metric"),
         ("Paris, fahrenheit", "Paris", "imperial"),
         ("Washington DC", "Washington DC", "imperial"),
@@ -297,12 +297,12 @@ def test_place_and_units(text, place, units):
 @pytest.mark.parametrize(
     ("place", "split"),
     [
-        ("boca raton fl", ("boca raton", "Florida")),
+        ("fort myers fl", ("fort myers", "Florida")),
         ("Austin, Texas", ("Austin", "Texas")),
         ("Kansas City MO", ("Kansas City", "Missouri")),
         ("New York", ("New York", None)),
         ("Florida", ("Florida", None)),
-        ("33076", ("33076", None)),
+        ("33602", ("33602", None)),
     ],
 )
 def test_split_state(place, split):
@@ -310,8 +310,8 @@ def test_split_state(place, split):
 
 
 def test_weather_ask_forms():
-    assert parse_command("ask wether 33076").name == "weather"
-    assert parse_command("ask weather in 33076?").name == "weather"
+    assert parse_command("ask wether 33602").name == "weather"
+    assert parse_command("ask weather in 33602?").name == "weather"
     assert parse_command("ask whether it will rain").name == "ask"
     # No place: the model answers for the bot's own area.
     assert parse_command("ask weather?").name == "ask"

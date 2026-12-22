@@ -1,9 +1,9 @@
-import { test, expect } from '@playwright/test';
-import { createChannel, deleteChannel, getChannels } from '../helpers/api';
+import { test, expect } from "@playwright/test";
+import { createChannel, deleteChannel, getChannels } from "../helpers/api";
 
-test.describe('Favorites persistence', () => {
-  let channelName = '';
-  let channelKey = '';
+test.describe("Favorites persistence", () => {
+  let channelName = "";
+  let channelKey = "";
 
   test.beforeAll(async () => {
     channelName = `#e2efav${Date.now().toString().slice(-6)}`;
@@ -19,18 +19,20 @@ test.describe('Favorites persistence', () => {
     }
   });
 
-  test('add and remove favorite channel with persistence across reload', async ({ page }) => {
-    await page.goto('/');
-    await expect(page.getByRole('status', { name: 'Radio OK' })).toBeVisible();
+  test("add and remove favorite channel with persistence across reload", async ({
+    page,
+  }) => {
+    await page.goto("/");
+    await expect(page.getByRole("status", { name: "Radio OK" })).toBeVisible();
 
     await page.getByText(channelName, { exact: true }).first().click();
 
-    const addFavoriteButton = page.getByTitle('Add to favorites');
-    await expect(addFavoriteButton).toBeVisible();
-    await addFavoriteButton.click();
+    const favoriteButton = page.getByRole("button", { name: "Favorite chat" });
+    await expect(favoriteButton).toHaveAttribute("aria-pressed", "false");
+    await favoriteButton.click();
 
-    await expect(page.getByTitle('Remove from favorites')).toBeVisible();
-    await expect(page.getByText('Favorites')).toBeVisible();
+    await expect(favoriteButton).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByText("Favorites")).toBeVisible();
     await expect
       .poll(async () => {
         const channels = await getChannels();
@@ -39,13 +41,13 @@ test.describe('Favorites persistence', () => {
       .toBe(true);
 
     await page.reload();
-    await expect(page.getByRole('status', { name: 'Radio OK' })).toBeVisible();
+    await expect(page.getByRole("status", { name: "Radio OK" })).toBeVisible();
     await page.getByText(channelName, { exact: true }).first().click();
-    await expect(page.getByTitle('Remove from favorites')).toBeVisible();
-    await expect(page.getByText('Favorites')).toBeVisible();
+    await expect(favoriteButton).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByText("Favorites")).toBeVisible();
 
-    await page.getByTitle('Remove from favorites').click();
-    await expect(page.getByTitle('Add to favorites')).toBeVisible();
+    await favoriteButton.click();
+    await expect(favoriteButton).toHaveAttribute("aria-pressed", "false");
     await expect
       .poll(async () => {
         const channels = await getChannels();
@@ -54,7 +56,7 @@ test.describe('Favorites persistence', () => {
       .toBe(false);
     // The test channel should no longer appear under the Favorites header —
     // but the Favorites section itself may remain if radio-synced contacts are favorited.
-    const channelsSectionHeader = page.getByText('Channels');
+    const channelsSectionHeader = page.getByText("Channels");
     await expect(channelsSectionHeader).toBeVisible();
     // Verify the channel now appears in the non-favorites Channels section
     const channelEntry = page.getByText(channelName, { exact: true }).first();

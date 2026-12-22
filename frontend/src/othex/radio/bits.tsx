@@ -10,15 +10,18 @@ export function Chips<T extends string | number>({
   onChange,
   label,
   disabled,
+  className,
 }: {
   options: { value: T; label: string }[];
   value: T | null;
   onChange: (value: T) => void;
   label: string;
   disabled?: boolean;
+  /** Replaces the wrapping row, e.g. a 2/3-column grid on phones. */
+  className?: string;
 }) {
   return (
-    <div role="radiogroup" aria-label={label} className="flex flex-wrap gap-2">
+    <div role="radiogroup" aria-label={label} className={cn('flex flex-wrap gap-2', className)}>
       {options.map((o) => {
         const on = o.value === value;
         return (

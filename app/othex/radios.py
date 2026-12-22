@@ -36,6 +36,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from app.othex import radio_store as store
+from app.othex.queue_tap import open_tap, queue_tap
 
 logger = logging.getLogger(__name__)
 
@@ -250,20 +251,18 @@ SAME_AS_PRIMARY = "Same connection as the main radio; not started"
 
 
 def _slot_state(payload: dict) -> str:
-    """'empty' only for the full empty form (no name, 16 zero bytes); 'occupied'
-    for a name with a non-zero 16-byte secret; anything else is 'unknown'."""
+    """'empty' only for the full empty form (no name, 16 zero bytes); 'occupied' for a
+    non-zero 16-byte secret, with a name or without (the radio receives on it either
+    way); anything else is 'unknown'."""
     name = payload.get("channel_name")
     secret = payload.get("channel_secret")
     if not isinstance(name, str) or not isinstance(secret, (bytes, bytearray)):
         return "unknown"
     if len(secret) != CHANNEL_SECRET_LEN:
         return "unknown"
-    name = name.strip("\x00")
-    if not name and not any(secret):
-        return "empty"
-    if name and any(secret):
+    if any(secret):
         return "occupied"
-    return "unknown"
+    return "unknown" if name.strip("\x00") else "empty"
 
 
 def _path_info(raw: bytes) -> tuple[str, int | None]:
@@ -348,17 +347,42 @@ class SecondaryRuntime:
         key = channel_key.upper()
         if key in link.slot_by_key:
             return link.slot_by_key[key], False, None
-        for idx in sorted(link.slot_empty):
-            if idx not in link.key_by_slot:
-                # pending until the write is confirmed: a lost answer must not leave
-                # it looking free for the next send
-                link.slot_empty.discard(idx)
-                link.slot_unknown.add(idx)
-                return idx, True, None
+        if (idx := self._free_slot()) is not None:
+            # pending until the write is confirmed: a lost answer must not leave
+            # it looking free for the next send
+            link.slot_empty.discard(idx)
+            link.slot_unknown.add(idx)
+            if link.queue_unread:
+                link.slots_filled.add(idx)
+            return idx, True, None
         detail = f"{link.label} has no free channel slot for this channel"
         if link.slot_unknown:
             detail += " (some slots could not be read, so they are left alone)"
+        elif link.slots_held:
+            detail += " while messages for its earlier channels wait on the radio"
         raise HTTPException(status_code=422, detail=detail)
+
+    def _free_slot(self) -> int | None:
+        link = self._link
+        # those it held as the main radio come last: what is queued for them at the next
+        # connect may be from either channel
+        for idx in sorted(link.slot_empty, key=lambda i: (i in link.slots_saved, i)):
+            if idx not in link.key_by_slot and idx not in link.slots_held:
+                return idx
+        return None
+
+    async def othex_note_filled(self, mc, key: str) -> None:
+        """Before a send loads an empty slot with messages left on the radio: one of them
+        may name it, by a channel nobody knows any more. Raises when it cannot be saved."""
+        from app.othex import channel_slots
+
+        link = self._link
+        if key in link.slot_by_key or not link.queue_unread:
+            return
+        noted = None  # in this radio's own name, also when another one noted it before
+        while (slot := self._free_slot()) not in (None, noted):
+            await channel_slots.fill(mc, slot)
+            noted = slot
 
     def note_channel_slot_loaded(self, channel_key: str, slot: int) -> None:
         self._link.set_slot(slot, channel_key.upper(), prefer=True)
@@ -402,6 +426,15 @@ class SecondaryLink:
         self.slot_empty: set[int] = set()
         self.slot_unknown: set[int] = set()
         self.slots_complete = False  # every slot of a known slot count was read
+        # what empty slots held before they were cleared, while the queue may still name
+        # them (this was the main radio then): no send gets one of these
+        self.slots_held: dict[int, str] = {}
+        # what any slot held before it was cleared: when it holds another channel by now, a
+        # queued message may be from either
+        self.slots_before: dict[int, str] = {}
+        self.slots_saved: dict[int, str] = {}  # the same, also once the queue is read out
+        # empty ones a send was given with the queue unread (``channel_slots.filled``)
+        self.slots_filled: set[int] = set()
         self.max_channels: int | None = None  # as the radio reported it this connection
         # Othex: what the radio said about itself at connect, and how far start-up is
         self.device: dict[str, Any] = {}
@@ -435,6 +468,11 @@ class SecondaryLink:
         key = (info or {}).get("public_key") if isinstance(info, dict) else None
         return key.lower() if isinstance(key, str) and key else None
 
+    @property
+    def queue_unread(self) -> bool:
+        """The radio still has, or may have, messages from before this connection."""
+        return self.drain_stopped or queue_tap(self.mc) is not None
+
     # -------------------------------------------------------------- channel slots
     def remap_slots(self, prefer: dict[str, int] | None = None) -> None:
         """Send on the lowest slot holding a key, unless a slot was just loaded."""
@@ -463,6 +501,8 @@ class SecondaryLink:
         self.slot_empty = set()
         self.slot_unknown = set()
         self.slots_complete = False
+        self.slots_held = {}
+        self.slots_before = {}
         # Othex: the card facts are this radio's only once it answers again
         self.device = {}
         self.battery_mv = None
@@ -540,6 +580,7 @@ class SecondaryLink:
     async def _open(self):
         """Connect, holding the instance first so _close() can always tear it down."""
         mc = self._build()
+        mc.othex_extra = self.id  # see channel_slots
         self.mc = mc
         self._wrap_reset_path(mc)
         return await asyncio.wait_for(mc.connect(), CONNECT_TIMEOUT)
@@ -575,6 +616,7 @@ class SecondaryLink:
             await self._read_device()
             await self._apply_flood_scope()
             await self._sync_channels()
+            await self._recall_slots()
             self._sync_step("contacts", 0, None)
             await self._sync_contacts()
             self._sync_step("queue", 0, None)
@@ -589,10 +631,22 @@ class SecondaryLink:
                 )
                 self.drained = 0
             else:
-                from app.othex.push_alerts import queued_on_radio
+                tap = open_tap(mc, dict(self.key_by_slot))
+                self.drained = await self._drain_queue(tap)
+                if tap.unread:
+                    self._finish_queue(tap)
+        if queue_tap(mc) is None:
+            await self._go_live(mc)
+        self.sync_stage = None
+        self.ready = True
+        _broadcast(await self.manager.status_of(self.id))
+        logger.info("Radio %s online (%d queued messages drained)", self.label, self.drained)
+        return True
 
-                with queued_on_radio():  # no chime for the backlog
-                    self.drained = await self._drain_queue()
+    async def _go_live(self, mc) -> None:
+        """The queue is read out (or stays on the radio): new messages from here on."""
+        from meshcore import EventType
+
         self._subs.append(mc.subscribe(EventType.CONTACT_MSG_RECV, self._on_contact_msg))
         self._subs.append(mc.subscribe(EventType.CHANNEL_MSG_RECV, self._on_channel_msg))
         if self.drain_stopped:
@@ -600,11 +654,6 @@ class SecondaryLink:
             logger.warning("Radio %s: queue reading stopped, live packets only", self.label)
         else:
             await mc.start_auto_message_fetching()
-        self.sync_stage = None
-        self.ready = True
-        _broadcast(await self.manager.status_of(self.id))
-        logger.info("Radio %s online (%d queued messages drained)", self.label, self.drained)
-        return True
 
     async def _wait_lost(self) -> None:
         while not self._stop.is_set() and not self._lost.is_set():
@@ -614,6 +663,20 @@ class SecondaryLink:
                 break
 
     async def _close(self) -> None:
+        from app.othex import teardown
+        from app.othex.channel_slots import keep_unplaced
+        from app.othex.push_alerts import queued_on_radio
+        from app.othex.queue_tap import store_rest
+
+        tap = queue_tap(self.mc)
+        if tap is not None and tap.task is not None:
+            tap.task.cancel()  # asks for nothing more
+        if self.mc is not None:
+            await teardown.close_link(self.mc)  # what came in so far reaches the tap
+        if tap is not None:
+            with contextlib.suppress(Exception), queued_on_radio():
+                # already off the radio: store them now
+                await store_rest(tap, self._store_queued, lambda e: keep_unplaced(tap.mc, e))
         mc, self.mc = self.mc, None
         was_online = self.online
         self.online = False
@@ -627,6 +690,9 @@ class SecondaryLink:
         self.slot_empty = set()
         self.slot_unknown = set()
         self.slots_complete = False
+        self.slots_held = {}
+        self.slots_before = {}
+        self.slots_filled = set()
         self.sync_stage = None
         if mc is not None:
             try:
@@ -755,6 +821,7 @@ class SecondaryLink:
         queued messages are not guessed at.
         """
         from app.othex.chanradio import is_dismissed
+        from app.othex.readonly import slot_channel_name
         from app.repository import ChannelRepository
 
         by_slot: dict[int, str] = {}
@@ -783,8 +850,8 @@ class SecondaryLink:
             if state == "empty":
                 empty.add(idx)
                 continue
-            name = payload.get("channel_name") or ""
             key = bytes(payload["channel_secret"]).hex().upper()
+            name = slot_channel_name(payload.get("channel_name"), key)
             by_slot[idx] = key
             # a radio channel removed from the app only stays out (chanradio.py)
             if await ChannelRepository.get_by_key(key) is None and not await is_dismissed(key):
@@ -801,12 +868,40 @@ class SecondaryLink:
         self.remap_slots()
         self.slots_complete = (known_count or reached_end) and not unknown
 
+    async def _recall_slots(self) -> None:
+        """What slots held if this was the main radio, which clears them: messages in a queue
+        that was not read out since may name them by that. Raises when it cannot be loaded or
+        noted: the connect is tried again, and nothing is read off the radio."""
+        from app.othex import channel_slots
+
+        mc = self.mc
+        memory = await channel_slots.load(mc)
+        if memory:
+            await channel_slots.note_extra(mc)
+        known = {*self.key_by_slot, *self.slot_empty, *self.slot_unknown}
+        for idx in sorted({*memory, *channel_slots.wanted(mc)} - known):
+            state, payload = await self._read_slot(idx)
+            if state == "occupied":
+                self.set_slot(idx, bytes(payload["channel_secret"]).hex().upper())
+            elif state == "empty":
+                self.slot_empty.add(idx)
+            elif state == "unknown" and idx in memory:
+                self.slot_unknown.add(idx)  # the queue stays on the radio
+        self.slots_held = {i: key for i, key in memory.items() if i not in self.key_by_slot}
+        self.slots_before = self.slots_saved = memory
+        self.slots_filled = await channel_slots.filled(mc)
+        for idx, key in self.key_by_slot.items():
+            channel_slots.note_read(mc, idx, key)
+        channel_slots.note_memory(mc, memory, self.slots_filled)
+        for idx in self.slot_empty:
+            channel_slots.note_read(mc, idx, channel_slots.FREE)
+
     async def _key_for_slot(self, idx: Any) -> str | None:
         """Channel key held in slot ``idx``; a slot not mapped yet is read once more."""
         if not isinstance(idx, int) or isinstance(idx, bool):
             return None
         key = self.key_by_slot.get(idx)
-        if key is not None or self.mc is None:
+        if key is not None or self.mc is None or not self.mc.is_connected:
             return key
         state, payload = await self._read_slot(idx)
         if state == "absent":
@@ -891,43 +986,69 @@ class SecondaryLink:
         commands.reset_path = reset_path  # pyright: ignore[reportOptionalMemberAccess]
 
     # -------------------------------------------------------------- queued messages
-    async def _drain_queue(self) -> int:
-        """Pull messages the radio stored while nobody was connected.
-
-        Reading a queued message removes it from the radio, so the drain stops at
-        the first message that cannot be stored or mapped to a channel; the rest
-        stay on the radio.
-        """
+    async def _store_queued(self, event) -> bool:
         from meshcore import EventType
 
-        count = 0
-        for _ in range(DRAIN_LIMIT):
-            try:
-                res = await self.mc.commands.get_msg(timeout=2.0)
-            except TimeoutError:
-                break
-            except Exception:
-                logger.warning("Radio %s: queue drain failed", self.label, exc_info=True)
-                break
-            if res is None or res.type in (EventType.NO_MORE_MSGS, EventType.ERROR):
-                break
-            if res.type not in (EventType.CHANNEL_MSG_RECV, EventType.CONTACT_MSG_RECV):
-                continue
-            try:
-                if res.type == EventType.CHANNEL_MSG_RECV:
-                    stored = await self._store_channel(res.payload or {})
-                else:
-                    stored = await self._store_dm(res.payload or {})
-            except Exception:
-                logger.warning(
-                    "Radio %s: could not store a queued message", self.label, exc_info=True
-                )
-                stored = False
-            if not stored:
-                self._halt_queue("Stopped reading queued messages: one could not be stored")
-                break
-            count += 1
+        if event.type == EventType.CHANNEL_MSG_RECV:
+            return await self._store_channel(event.payload or {})
+        return await self._store_dm(event.payload or {})
+
+    async def _drain_queue(self, tap) -> int:
+        """Pull messages the radio stored while nobody was connected.
+
+        Reading a queued message removes it from the radio, so each one is stored
+        before the next is read, and the drain stops at the first message that cannot
+        be stored or mapped to a channel; the rest stay on the radio.
+        """
+        from app.othex import channel_slots
+        from app.othex.push_alerts import queue_done, queued_on_radio
+
+        def stop() -> bool:
+            self._halt_queue("Stopped reading queued messages: one could not be stored")
+            return True
+
+        with queued_on_radio(self.mc):  # no chime for the backlog
+            count = await tap.read(
+                self._store_queued,
+                stop,
+                limit=DRAIN_LIMIT,
+            )
+            if not tap.unread:
+                queue_done()
+                if not self.drain_stopped:  # else the rest is still on the radio
+                    self.slots_held = {}
+                    self.slots_before = {}
+                    self.slots_filled = set()
+                    await channel_slots.forget_filled(tap.mc)
         return count
+
+    def _finish_queue(self, tap) -> None:
+        """Read the rest of a queue whose first read was cut short, in the background."""
+        from app.othex.queue_tap import finish_later
+
+        mc = tap.mc
+
+        async def read_again() -> None:
+            async with self.op_lock:
+                if self.mc is mc and queue_tap(mc) is tap:
+                    self.drained += await self._drain_queue(tap)
+
+        async def finished() -> None:
+            async with self.op_lock:
+                if self.mc is mc:
+                    await self._go_live(mc)
+            await self._broadcast_status()
+
+        tap.task = asyncio.create_task(
+            finish_later(
+                tap,
+                current=lambda: self.mc is mc,
+                connected=lambda: bool(mc.is_connected),
+                read_again=read_again,
+                finished=finished,
+                store=self._store_queued,
+            )
+        )
 
     def _halt_queue(self, reason: str) -> None:
         self.drain_stopped = True
@@ -954,19 +1075,57 @@ class SecondaryLink:
         row is added, and the core app's duplicate handling (path and echo counts) is
         not run a second time.
         """
+        from app.othex import channel_slots
         from app.radio_sync import _split_channel_sender_and_text
         from app.repository import ChannelRepository, MessageRepository
         from app.services.messages import create_fallback_channel_message
         from app.websocket import broadcast_event
 
-        key = await self._key_for_slot(payload.get("channel_idx"))
-        if key is None:
-            return False
         received_at = _now()
         ts = payload.get("sender_timestamp")
         sender_timestamp = ts if ts is not None else received_at
         sender_name, text = _split_channel_sender_and_text(payload.get("text", ""))
         full = f"{sender_name}: {text}" if sender_name else text
+        idx = payload.get("channel_idx")
+        mc = self.mc
+        tap = queue_tap(mc)
+        # a queued message belongs to the channel its slot held at connect; one that came
+        # in since is stored from its raw packet, under the channel the slot holds now
+        key = tap.slots.get(idx) if tap is not None else None
+        now_key = self.key_by_slot.get(idx) if key is not None else None
+        if (
+            now_key is not None
+            and now_key != key
+            and await channel_slots.stored_under(full, sender_timestamp) == now_key
+        ):
+            key = now_key
+        if key is None:
+            key = await self._key_for_slot(idx)
+        before = self.slots_before.get(idx) if isinstance(idx, int) else None
+        if key is None and isinstance(idx, int):
+            # empty, or it cannot be asked: any channel may have had this slot
+            key = await channel_slots.stored_under(full, sender_timestamp)
+            if key is None:
+                gone = mc is None or not mc.is_connected
+                empty = idx in self.slot_empty
+                why = channel_slots.UNREAD if gone else channel_slots.UNKNOWN
+                await channel_slots.keep_aside(
+                    mc, idx, full, sender_timestamp, channel_slots.EMPTY if empty else why
+                )
+                return gone or empty  # else the rest stays on the radio
+        elif key is not None and (
+            idx in self.slots_filled or (before and before.upper() != key.upper())
+        ):
+            # from either of two channels, or from any, unless its raw packet told
+            told = await channel_slots.stored_under(full, sender_timestamp)
+            if told is None or (
+                idx not in self.slots_filled and told.upper() not in (key.upper(), before.upper())
+            ):
+                await channel_slots.keep_aside(mc, idx, full, sender_timestamp)
+                return True
+            key = told
+        if key is None:
+            return False
         async with self._ingest_lock:
             existing = await MessageRepository.get_by_content(
                 msg_type="CHAN", conversation_key=key, text=full, sender_timestamp=sender_timestamp
@@ -1107,8 +1266,11 @@ class SecondaryLink:
         await on_ack(event)
 
     async def _on_contact_msg(self, event) -> None:
+        from app.othex.push_alerts import adopt_running_drain
+
         try:
-            stored = await self._store_dm(event.payload or {})
+            with adopt_running_drain():  # a late reply to a drain cut short is queued too
+                stored = await self._store_dm(event.payload or {})
         except Exception:
             logger.warning("Radio %s: could not store a DM", self.label, exc_info=True)
             stored = False
@@ -1116,8 +1278,11 @@ class SecondaryLink:
             await self._halt_fetching("Stopped reading messages: a direct message was not stored")
 
     async def _on_channel_msg(self, event) -> None:
+        from app.othex.push_alerts import adopt_running_drain
+
         try:
-            stored = await self._store_channel(event.payload or {})
+            with adopt_running_drain():
+                stored = await self._store_channel(event.payload or {})
         except Exception:
             logger.warning("Radio %s: could not store a channel message", self.label, exc_info=True)
             stored = False
@@ -1142,6 +1307,7 @@ class SecondaryLink:
             logger.warning("Radio %s: path update failed", self.label, exc_info=True)
 
     async def _on_rx_log(self, event) -> None:
+        from app.othex.meshobs import current_radio
         from app.packet_processor import process_raw_packet
 
         payload = event.payload or {}
@@ -1154,7 +1320,11 @@ class SecondaryLink:
             async with self._ingest_lock:
                 if await heard_own_send(self.id, raw, snr, rssi):
                     return
-                result = await process_raw_packet(raw_bytes=raw, snr=snr, rssi=rssi)
+                token = current_radio.set(self.id)  # Othex 1.2.0: stats know who heard it
+                try:
+                    result = await process_raw_packet(raw_bytes=raw, snr=snr, rssi=rssi)
+                finally:
+                    current_radio.reset(token)
                 await note_rx(self.id, raw, result, snr, rssi, "heard")
         except Exception:
             logger.warning("Radio %s: packet handling failed", self.label, exc_info=True)
@@ -1228,7 +1398,20 @@ async def heard_own_send(radio_id: int, raw: bytes, snr: float | None, rssi: int
         return False
     await manager.note_seen(radio_id)
     await record_heard(message_id, radio_id, "heard", path="", path_len=0, snr=snr, rssi=rssi)
+    _offer_heard(raw, snr, rssi, radio_id)
     return True
+
+
+def _offer_heard(raw: bytes, snr: float | None, rssi: int | None, radio_id: int) -> None:
+    """Othex 1.2.0: the stats count this reception too; the core handler, which
+    feeds them, is skipped for it. The main radio is recorded as itself (no id)."""
+    from app.othex import meshobs
+
+    token = meshobs.current_radio.set(None if radio_id == manager.primary_id else radio_id)
+    try:
+        meshobs.offer({"timestamp": int(time.time()), "data": raw.hex(), "snr": snr, "rssi": rssi})
+    finally:
+        meshobs.current_radio.reset(token)
 
 
 async def primary_heard_own_send(raw: bytes, snr: float | None, rssi: int | None) -> bool:

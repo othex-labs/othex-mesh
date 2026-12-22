@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   Cable,
   ChartNetwork,
   CheckCheck,
   ChevronDown,
   ChevronRight,
+  Clock,
   LockOpen,
   Logs,
   Map,
@@ -76,18 +77,20 @@ function nextSortOrder(section: SidebarSortableSection, current: SortOrder): Sor
   return current === 'alpha' ? 'recent' : 'alpha';
 }
 
-// Compact glyph/text shown on the toggle for the current order.
-function sortOrderLabel(order: SortOrder): string {
+// Compact icon/text shown on the toggle for the current order.
+// Othex 1.2.0: a 16px clock for "recent" instead of the tiny stopwatch character.
+function sortOrderLabel(order: SortOrder): ReactNode {
+  const clock = <Clock className="h-4 w-4" aria-hidden="true" data-testid="sort-clock" />;
   switch (order) {
     case 'alpha':
       return 'A-Z';
     case 'type-recent':
-      return 'Type ⏱';
+      return <>Type {clock}</>;
     case 'type-alpha':
       return 'Type A-Z';
     case 'recent':
     default:
-      return '⏱';
+      return clock;
   }
 }
 
@@ -674,7 +677,7 @@ export function Sidebar({
           key: 'tool-raw',
           active: isActive('raw', 'raw'),
           icon: <Logs className="h-4 w-4" />,
-          label: 'Packet Feed',
+          label: 'Packets',
           onClick: () =>
             handleSelectConversation({
               type: 'raw',
@@ -686,7 +689,7 @@ export function Sidebar({
           key: 'tool-map',
           active: isActive('map', 'map'),
           icon: <Map className="h-4 w-4" />,
-          label: 'Node Map',
+          label: 'Map',
           onClick: () =>
             handleSelectConversation({
               type: 'map',
@@ -698,7 +701,7 @@ export function Sidebar({
           key: 'tool-visualizer',
           active: isActive('visualizer', 'visualizer'),
           icon: <ChartNetwork className="h-4 w-4" />,
-          label: 'Mesh Visualizer',
+          label: 'Mesh visualizer',
           onClick: () =>
             handleSelectConversation({
               type: 'visualizer',
@@ -794,7 +797,7 @@ export function Sidebar({
           <div className="ml-auto flex items-center gap-1.5">
             {sortSection && sectionSortOrder && (
               <button
-                className="min-h-[44px] min-w-[44px] whitespace-nowrap rounded bg-transparent px-2 text-xs text-muted-foreground/70 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1 whitespace-nowrap rounded bg-transparent px-2 text-xs text-muted-foreground/70 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 onClick={() => handleSortToggle(sortSection)}
                 aria-label={`Sort ${title} ${sortOrderDescription(
                   nextSortOrder(sortSection, sectionSortOrder)
@@ -959,7 +962,7 @@ export function Sidebar({
 
   return (
     <nav
-      className="sidebar flex h-full min-h-0 w-full flex-col overflow-hidden bg-card md:w-64"
+      className="sidebar flex h-full min-h-0 w-full flex-col overflow-hidden bg-card md:w-64 min-[1440px]:w-72"
       aria-label="Conversations"
     >
       {/* Header: new conversation, and search inside messages */}
@@ -1002,7 +1005,8 @@ export function Sidebar({
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className={cn(
-                'h-11 rounded-othex border-0 bg-surface-2 text-base md:h-9 md:text-sm',
+                // 44 px at every width (a main control); only the text gets smaller.
+                'h-11 rounded-othex border-0 bg-surface-2 text-base md:text-sm',
                 searchQuery ? 'pr-11' : 'pr-3'
               )}
             />

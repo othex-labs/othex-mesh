@@ -263,8 +263,9 @@ async def _store_direct_message(
             await contact_repository.update_last_contacted(update_last_contacted_key, received_at)
             # Incoming DMs are direct RF evidence that this contact transmitted;
             # outgoing DMs are our own send and must not bump the contact's
-            # last_seen.
-            if not outgoing:
+            # last_seen. Othex: nor does one the radio kept while nothing was
+            # connected: it is stored at reconnect time, not when it was heard.
+            if not outgoing and not _othex_queued_on_radio():
                 await contact_repository.touch_last_seen(update_last_contacted_key, received_at)
 
         return message
@@ -273,6 +274,12 @@ async def _store_direct_message(
         async with _decrypted_dm_store_lock:
             return await store()
     return await store()
+
+
+def _othex_queued_on_radio() -> bool:
+    from app.othex.push_alerts import in_queue_drain
+
+    return in_queue_drain()
 
 
 async def ingest_decrypted_direct_message(

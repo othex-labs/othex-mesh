@@ -17,6 +17,7 @@ import type { LocalLabel } from '../utils/localLabel';
 import {
   SETTINGS_SECTION_ICONS,
   SETTINGS_SECTION_LABELS,
+  SETTINGS_SECTION_ORDER,
   type SettingsSection,
 } from './settings/settingsConstants';
 
@@ -35,6 +36,7 @@ import { parseHashSettingsSection } from '../utils/urlHash';
 import { scrollBehavior } from '../othex/useReducedMotion';
 import { cn } from '@/lib/utils';
 import { PageSkeleton } from '../othex/ui';
+import { PHONE_NAV_QUERY } from '../othex/layout';
 
 interface SettingsModalBaseProps {
   open: boolean;
@@ -114,7 +116,7 @@ export function SettingsModal(props: SettingsModalProps) {
 
   const getIsMobileLayout = () => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
-    return window.matchMedia('(max-width: 767px)').matches;
+    return window.matchMedia(PHONE_NAV_QUERY).matches;
   };
 
   const [isMobileLayout, setIsMobileLayout] = useState(getIsMobileLayout);
@@ -137,7 +139,8 @@ export function SettingsModal(props: SettingsModalProps) {
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
 
-    const query = window.matchMedia('(max-width: 767px)');
+    // Othex: the phone layout wherever the settings sidebar is in the drawer
+    const query = window.matchMedia(PHONE_NAV_QUERY);
     const onChange = (event: MediaQueryListEvent) => {
       setIsMobileLayout(event.matches);
     };
@@ -219,7 +222,7 @@ export function SettingsModal(props: SettingsModalProps) {
         aria-expanded={openSection === section}
         onClick={() => toggleSection(section)}
       >
-        <span className="inline-flex items-center gap-2 font-medium" role="heading" aria-level={3}>
+        <span className="inline-flex items-center gap-2" role="heading" aria-level={3}>
           <Icon className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
           <span>{SETTINGS_SECTION_LABELS[section]}</span>
         </span>
@@ -254,151 +257,103 @@ export function SettingsModal(props: SettingsModalProps) {
     config?.name
   );
 
+  const appSettingsSkeleton = (
+    <PageSkeleton
+      label="Loading app settings"
+      rows={3}
+      header={false}
+      className={sectionContentClass}
+    />
+  );
+
+  const renderSectionBody = (section: SettingsSection): ReactNode => {
+    switch (section) {
+      case 'radio':
+        // Othex: the radio's settings live on the Radio page; only the connection stays here
+        return (
+          <RadioSettingsCard
+            health={health}
+            onDisconnect={othexRadio.onDisconnect}
+            onReconnect={othexRadio.onReconnect}
+            className={sectionContentClass}
+          />
+        );
+      case 'sounds':
+        // Othex: message sounds and alerts, kept on this device
+        return (
+          <SoundSettings contacts={contacts} channels={channels} className={sectionContentClass} />
+        );
+      case 'images':
+        // Othex: images (meshpic links), kept on this device
+        return <MeshpicSettings className={sectionContentClass} />;
+      case 'analyzer':
+        // Othex 1.1.7: analyzer lookups after our own channel sends (server-wide)
+        return <AnalyzerSettings className={sectionContentClass} />;
+      case 'local':
+        return (
+          <SettingsLocalSection
+            onLocalLabelChange={onLocalLabelChange}
+            contacts={contacts}
+            channels={channels}
+            className={sectionContentClass}
+          />
+        );
+      case 'radio-app':
+        return appSettings ? (
+          <SettingsRadioAppSection
+            appSettings={appSettings}
+            onSaveAppSettings={onSaveAppSettings}
+            blockedKeys={blockedKeys}
+            blockedNames={blockedNames}
+            onToggleBlockedKey={onToggleBlockedKey}
+            onToggleBlockedName={onToggleBlockedName}
+            contacts={contacts}
+            onBulkDeleteContacts={onBulkDeleteContacts}
+            trackedTelemetryRepeaters={trackedTelemetryRepeaters}
+            onToggleTrackedTelemetry={onToggleTrackedTelemetry}
+            trackedTelemetryContacts={trackedTelemetryContacts}
+            onToggleTrackedTelemetryContact={onToggleTrackedTelemetryContact}
+            className={sectionContentClass}
+          />
+        ) : (
+          appSettingsSkeleton
+        );
+      case 'database':
+        return appSettings ? (
+          <SettingsDatabaseSection
+            appSettings={appSettings}
+            health={health}
+            onSaveAppSettings={onSaveAppSettings}
+            onHealthRefresh={onHealthRefresh}
+            className={sectionContentClass}
+          />
+        ) : (
+          appSettingsSkeleton
+        );
+      case 'fanout':
+        return (
+          <SettingsFanoutSection
+            health={health}
+            onHealthRefresh={onHealthRefresh}
+            className={sectionContentClass}
+          />
+        );
+      case 'statistics':
+        return <SettingsStatisticsSection className={sectionContentClass} />;
+      case 'about':
+        return <SettingsAboutSection health={health} className={sectionContentClass} />;
+    }
+  };
+
   return (
     <div className={settingsContainerClass} ref={containerRef} data-settings-body="">
-      {shouldRenderSection('radio') && (
-        <section className={sectionWrapperClass} data-section="radio">
-          {renderSectionHeader('radio')}
-          {/* Othex: the radio's settings live on the Radio page; only the connection stays here */}
-          {isSectionVisible('radio') && (
-            <RadioSettingsCard
-              health={health}
-              onDisconnect={othexRadio.onDisconnect}
-              onReconnect={othexRadio.onReconnect}
-              className={sectionContentClass}
-            />
-          )}
+      {/* Othex 1.2.0: one section order (SETTINGS_SECTION_ORDER) on phones and desktop */}
+      {SETTINGS_SECTION_ORDER.filter(shouldRenderSection).map((section) => (
+        <section key={section} className={sectionWrapperClass} data-section={section}>
+          {renderSectionHeader(section)}
+          {isSectionVisible(section) && renderSectionBody(section)}
         </section>
-      )}
-
-      {/* Othex: message sounds and alerts, kept on this device */}
-      {shouldRenderSection('sounds') && (
-        <section className={sectionWrapperClass} data-section="sounds">
-          {renderSectionHeader('sounds')}
-          {isSectionVisible('sounds') && (
-            <SoundSettings
-              contacts={contacts}
-              channels={channels}
-              className={sectionContentClass}
-            />
-          )}
-        </section>
-      )}
-
-      {/* Othex: images (meshpic links), kept on this device */}
-      {shouldRenderSection('images') && (
-        <section className={sectionWrapperClass} data-section="images">
-          {renderSectionHeader('images')}
-          {isSectionVisible('images') && <MeshpicSettings className={sectionContentClass} />}
-        </section>
-      )}
-
-      {/* Othex 1.1.7: analyzer lookups after our own channel sends (server-wide) */}
-      {shouldRenderSection('analyzer') && (
-        <section className={sectionWrapperClass} data-section="analyzer">
-          {renderSectionHeader('analyzer')}
-          {isSectionVisible('analyzer') && <AnalyzerSettings className={sectionContentClass} />}
-        </section>
-      )}
-
-      {shouldRenderSection('local') && (
-        <section className={sectionWrapperClass} data-section="local">
-          {renderSectionHeader('local')}
-          {isSectionVisible('local') && (
-            <SettingsLocalSection
-              onLocalLabelChange={onLocalLabelChange}
-              contacts={contacts}
-              channels={channels}
-              className={sectionContentClass}
-            />
-          )}
-        </section>
-      )}
-
-      {shouldRenderSection('radio-app') && (
-        <section className={sectionWrapperClass} data-section="radio-app">
-          {renderSectionHeader('radio-app')}
-          {isSectionVisible('radio-app') &&
-            (appSettings ? (
-              <SettingsRadioAppSection
-                appSettings={appSettings}
-                onSaveAppSettings={onSaveAppSettings}
-                blockedKeys={blockedKeys}
-                blockedNames={blockedNames}
-                onToggleBlockedKey={onToggleBlockedKey}
-                onToggleBlockedName={onToggleBlockedName}
-                contacts={contacts}
-                onBulkDeleteContacts={onBulkDeleteContacts}
-                trackedTelemetryRepeaters={trackedTelemetryRepeaters}
-                onToggleTrackedTelemetry={onToggleTrackedTelemetry}
-                trackedTelemetryContacts={trackedTelemetryContacts}
-                onToggleTrackedTelemetryContact={onToggleTrackedTelemetryContact}
-                className={sectionContentClass}
-              />
-            ) : (
-              <PageSkeleton
-                label="Loading app settings"
-                rows={3}
-                header={false}
-                className={sectionContentClass}
-              />
-            ))}
-        </section>
-      )}
-
-      {shouldRenderSection('database') && (
-        <section className={sectionWrapperClass} data-section="database">
-          {renderSectionHeader('database')}
-          {isSectionVisible('database') &&
-            (appSettings ? (
-              <SettingsDatabaseSection
-                appSettings={appSettings}
-                health={health}
-                onSaveAppSettings={onSaveAppSettings}
-                onHealthRefresh={onHealthRefresh}
-                className={sectionContentClass}
-              />
-            ) : (
-              <PageSkeleton
-                label="Loading app settings"
-                rows={3}
-                header={false}
-                className={sectionContentClass}
-              />
-            ))}
-        </section>
-      )}
-
-      {shouldRenderSection('fanout') && (
-        <section className={sectionWrapperClass} data-section="fanout">
-          {renderSectionHeader('fanout')}
-          {isSectionVisible('fanout') && (
-            <SettingsFanoutSection
-              health={health}
-              onHealthRefresh={onHealthRefresh}
-              className={sectionContentClass}
-            />
-          )}
-        </section>
-      )}
-
-      {shouldRenderSection('statistics') && (
-        <section className={sectionWrapperClass} data-section="statistics">
-          {renderSectionHeader('statistics')}
-          {isSectionVisible('statistics') && (
-            <SettingsStatisticsSection className={sectionContentClass} />
-          )}
-        </section>
-      )}
-
-      {shouldRenderSection('about') && (
-        <section className={sectionWrapperClass} data-section="about">
-          {renderSectionHeader('about')}
-          {isSectionVisible('about') && (
-            <SettingsAboutSection health={health} className={sectionContentClass} />
-          )}
-        </section>
-      )}
+      ))}
     </div>
   );
 }

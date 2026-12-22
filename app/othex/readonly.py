@@ -280,9 +280,28 @@ def halt_queue(radio_manager, reason: str) -> None:
 
 
 async def _read_slot(mc, idx: int) -> tuple[str, dict]:
-    """One slot: ('channel', payload), ('empty', {}), ('absent', {}) or ('failed', {})."""
+    """One slot: ('channel', payload), ('empty', {}), ('absent', {}) or ('failed', {}).
+
+    A key without a name is a channel too: the radio receives on it.
+    'absent' is what an error says, and an error names no slot: it may be a late answer
+    about another one, so it is no proof (``read_slots`` asks again, and no send gets
+    such a slot).
+
+    An answer that names another slot came late, and the one for this slot is right
+    behind it: let it pass and ask again, or every slot after it would be misread."""
+    for _ in range(3):
+        state, payload = await _ask_slot(mc, idx)
+        if state != "other":
+            return state, payload
+        await asyncio.sleep(0.3)
+    return "failed", {}
+
+
+async def _ask_slot(mc, idx: int) -> tuple[str, dict]:
     from meshcore.events import EventType
 
+    if getattr(mc, "is_connected", True) is False:
+        return "failed", {}  # the link is down: no answer will come, do not wait for one
     try:
         result = await mc.commands.get_channel(idx)
     except Exception as exc:  # noqa: BLE001
@@ -292,16 +311,49 @@ async def _read_slot(mc, idx: int) -> tuple[str, dict]:
         return "failed", {}
     payload = result.payload if isinstance(result.payload, dict) else {}
     if result.type == EventType.ERROR:
-        # the radio says it has no such slot; a timeout or other error is a failure
-        return ("absent" if payload.get("error_code") == _ERR_NOT_FOUND else "failed"), {}
-    if result.type != EventType.CHANNEL_INFO or payload.get("channel_idx", idx) != idx:
-        return "failed", {}  # not an answer for this slot
-    name = payload.get("channel_name") or ""
-    if not name.strip("\x00"):
+        # The radio says it has no such slot (old firmware sends its error without a
+        # code or reason); a timeout or other error is a failure.
+        absent = payload == {} or payload.get("error_code") == _ERR_NOT_FOUND
+        return ("absent" if absent else "failed"), {}
+    if result.type != EventType.CHANNEL_INFO:
+        return "failed", {}
+    if payload.get("channel_idx", idx) != idx:
+        return "other", {}
+    secret = bytes(payload.get("channel_secret") or b"")
+    if len(secret) != _SECRET_LEN:
+        return "failed", {}  # cut short: neither a key nor proof that the slot is empty
+    if not any(secret) and not (payload.get("channel_name") or "").strip("\x00"):
         return "empty", {}
-    if len(bytes(payload.get("channel_secret") or b"")) != _SECRET_LEN:
-        return "failed", {}  # incomplete slot: do not guess its key
     return "channel", payload
+
+
+async def read_slots(mc, slots):
+    """Read slots one by one, yielding (slot, state, payload) once for each.
+
+    One that fails is asked a second time, and so is one the radio denies: that error may
+    be the late answer for another slot. While asks went unanswered it needs a third no."""
+    left, missed = list(slots), False
+    for attempt in range(3):
+        again = []
+        for idx in left:
+            state, payload = await _read_slot(mc, idx)
+            missed = missed or state == "failed"
+            if (state in ("failed", "absent") and attempt == 0) or (
+                state == "absent" and missed and attempt == 1
+            ):
+                again.append(idx)
+            else:
+                yield idx, state, payload
+        left = again
+
+
+def slot_channel_name(name: str | None, key: str) -> str:
+    """The name for a channel read from a slot; one without a name gets one from its key."""
+    from app.channel_constants import PUBLIC_CHANNEL_KEY, PUBLIC_CHANNEL_NAME
+
+    if name := (name or "").strip("\x00"):
+        return name
+    return PUBLIC_CHANNEL_NAME if key == PUBLIC_CHANNEL_KEY else f"Unnamed {key[:4]}"
 
 
 async def read_channel_slots(mc, radio_manager) -> dict:
@@ -310,31 +362,30 @@ async def read_channel_slots(mc, radio_manager) -> dict:
     Returns {"channels": slots holding a channel, "failed": [slot indexes not read]}.
     A slot that fails is read once more before it counts as failed.
     """
+    from app.othex import channel_slots
+    from app.othex.queue_tap import ABSENT
     from app.radio_sync import get_radio_channel_limit, upsert_channel_from_radio_slot
 
     radio_manager.reset_channel_send_cache()
     radio_manager.clear_pending_message_channel_slots()
     channels = 0
     failed: list[int] = []
-    slots = list(range(get_radio_channel_limit(radio_manager.max_channels)))
-    for _attempt in range(2):
-        failed = []
-        for idx in slots:
-            state, payload = await _read_slot(mc, idx)
-            if state == "failed":
-                failed.append(idx)
-            if state != "channel":
-                continue
+    slots = range(get_radio_channel_limit(radio_manager.max_channels))
+    async for idx, state, payload in read_slots(mc, slots):
+        if state == "failed":
+            failed.append(idx)
+            continue
+        key_hex = None
+        if state == "channel":
             key_hex = await upsert_channel_from_radio_slot(payload, on_radio=True)
-            if key_hex is None:
-                continue
-            radio_manager.remember_pending_message_channel_slot(key_hex, idx)
-            # Sends reuse the slot the radio already has; never load or evict one.
-            radio_manager.note_channel_slot_loaded(key_hex, idx)
-            channels += 1
-        if not failed:
-            break
-        slots = failed  # one retry pass: a dropped answer on a busy link is common
+        said = key_hex or (ABSENT if state == "absent" else channel_slots.FREE)
+        channel_slots.note_read(mc, idx, said)
+        if key_hex is None:
+            continue
+        radio_manager.remember_pending_message_channel_slot(key_hex, idx)
+        # Sends reuse the slot the radio already has; never load or evict one.
+        radio_manager.note_channel_slot_loaded(key_hex, idx)
+        channels += 1
     return {"channels": channels, "failed": failed}
 
 

@@ -11,7 +11,7 @@ vi.mock('../api', () => ({
   isAbortError: (err: unknown) => err instanceof DOMException && err.name === 'AbortError',
 }));
 
-import { SearchView } from '../components/SearchView';
+import { excerptAroundMatch, SearchView } from '../components/SearchView';
 import { resetSearchStateForTest } from '../othex/chat/search';
 
 function createSearchResult(overrides: Partial<Message> = {}): Message {
@@ -275,6 +275,30 @@ describe('SearchView', () => {
     );
     expect(screen.getByText('hello', { selector: 'mark' })).toBeInTheDocument();
     expect(screen.queryByText('user:Alice', { selector: 'mark' })).not.toBeInTheDocument();
+  });
+
+  it('Othex: centers a long message on its first match, with ellipses', async () => {
+    const before = 'word '.repeat(40);
+    const after = ' more'.repeat(40);
+    mockGetMessages.mockResolvedValue([
+      createSearchResult({ text: `${before}the gateway is down${after}` }),
+    ]);
+
+    render(<SearchView {...defaultProps} />);
+    await typeAndWaitForResults('gateway');
+
+    const mark = screen.getByText('gateway', { selector: 'mark' });
+    const preview = mark.parentElement!;
+    expect(preview.textContent).toMatch(/…word .*gateway.* more…$/);
+    expect(preview.textContent!.length).toBeLessThan(120);
+  });
+
+  it('Othex: leaves short messages and early matches alone', () => {
+    expect(excerptAroundMatch('hello world', 'world')).toBe('hello world');
+    const long = `gateway first ${'x '.repeat(80)}`;
+    expect(excerptAroundMatch(long, 'gateway')).toBe(long);
+    expect(excerptAroundMatch(long, '')).toBe(long);
+    expect(excerptAroundMatch(`${'y '.repeat(80)}tail end`, 'tail')).toMatch(/^….*tail end$/);
   });
 
   it('runs a prefilled search immediately', async () => {

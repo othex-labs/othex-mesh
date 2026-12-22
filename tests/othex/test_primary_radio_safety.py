@@ -293,7 +293,8 @@ async def test_slot_read_classifies_and_retries(protected, monkeypatch):
         if idx == 0:
             return _channel_event(0, KEY_A)
         if idx == 1:
-            return Event(EventType.CHANNEL_INFO, {"channel_idx": 1, "channel_name": ""})
+            empty = {"channel_idx": 1, "channel_name": "", "channel_secret": bytes(16)}
+            return Event(EventType.CHANNEL_INFO, empty)
         if idx == 2:
             return Event(EventType.ERROR, {"error_code": 2})  # no such slot
         if idx == 3:  # dropped once, then answers
@@ -314,7 +315,7 @@ async def test_slot_read_classifies_and_retries(protected, monkeypatch):
     with patch("app.radio_sync.upsert_channel_from_radio_slot", upsert):
         result = await readonly.read_channel_slots(mc, rm)
     assert result == {"channels": 2, "failed": [4, 5]}
-    assert calls == {0: 1, 1: 1, 2: 1, 3: 2, 4: 2, 5: 2}
+    assert calls == {0: 1, 1: 1, 2: 3, 3: 2, 4: 6, 5: 2}  # a denial is asked again
     rm.reset_channel_send_cache.assert_called_once()
     rm.clear_pending_message_channel_slots.assert_called_once()
     rm.note_channel_slot_loaded.assert_any_call(KEY_A, 0)
@@ -322,12 +323,15 @@ async def test_slot_read_classifies_and_retries(protected, monkeypatch):
     mc.commands.set_channel.assert_not_called()
 
 
-async def test_short_secret_is_a_failed_read():
+@pytest.mark.parametrize("name", ["#x", ""])
+@pytest.mark.parametrize("secret", [b"\x01" * 8, bytes(8), b""])
+async def test_short_secret_is_a_failed_read(name, secret):
+    """A frame cut short says neither what the slot holds nor that it is empty."""
     mc = MagicMock()
     mc.commands.get_channel = AsyncMock(
         return_value=Event(
             EventType.CHANNEL_INFO,
-            {"channel_idx": 0, "channel_name": "#x", "channel_secret": b"\x01" * 8},
+            {"channel_idx": 0, "channel_name": name, "channel_secret": secret},
         )
     )
     assert await readonly._read_slot(mc, 0) == ("failed", {})

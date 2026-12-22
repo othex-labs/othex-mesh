@@ -195,6 +195,13 @@ def is_own(message: Any, keys: set[str]) -> bool:
 # ------------------------------------------------------------------ actions
 
 
+def _stats_changed() -> None:
+    """The stats views cache their reads: a delete or purge shows right away."""
+    from app.othex import meshstats
+
+    meshstats.reset_cache()
+
+
 def _broadcast(event: str, data: dict) -> None:
     try:
         from app.websocket import broadcast_event
@@ -225,6 +232,7 @@ async def delete_message(message_id: int) -> dict:
                 (message_id, deleted_at, message.type, message.conversation_key),
             )
         _deleted.add(message_id)
+    _stats_changed()
     logger.info("Othex: message %d deleted from the archive (undo for 24 h)", message_id)
     result = _result(message, deleted_at)
     _broadcast(DELETED_EVENT, result)
@@ -251,6 +259,7 @@ async def restore_message(message_id: int) -> dict:
         async with db.tx() as conn:
             await conn.execute(f"DELETE FROM {TABLE} WHERE message_id = ?", (message_id,))
         _deleted.discard(message_id)
+    _stats_changed()
     logger.info("Othex: message %d restored to the archive", message_id)
     payload = {
         "message_id": message_id,
@@ -323,8 +332,15 @@ async def purge(now: int | None = None) -> int:
                     "DELETE FROM othex_mesh_heard "
                     f"WHERE message_id IN (SELECT message_id FROM {PURGED_TABLE})"
                 )
+            if await _has_table(conn, "othex_dm_delivery"):
+                # the stats' delivery record of a purged DM (a late ACK may write one too)
+                await conn.execute(
+                    "DELETE FROM othex_dm_delivery "
+                    f"WHERE message_id IN (SELECT message_id FROM {PURGED_TABLE})"
+                )
         _deleted.difference_update(ids)
     if ids:
+        _stats_changed()
         logger.info("Othex: %d deleted message(s) removed for good", len(ids))
     return len(ids)
 

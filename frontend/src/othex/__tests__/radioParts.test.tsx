@@ -5,6 +5,7 @@ import type { Contact } from '../../types';
 import { loginOutcomeFrom } from '../../hooks/useRepeaterDashboard';
 import { encodeQr } from '../qr';
 import { radioCardFacts, radioCardState, type CardRadio } from '../radio/RadioCard';
+import { getOthexRoute, resetOthexNavForTests } from '../navStore';
 import { RadioSummaryCard } from '../radio/RadioSummaryCard';
 import {
   autoAddChanges,
@@ -188,6 +189,23 @@ describe('summary card', () => {
     expect(within(card).getByText(/150 of 350/)).toBeInTheDocument();
     expect(within(card).getByText(/4\.01 V/)).toBeInTheDocument();
   });
+
+  it('wraps a long name instead of cutting it, and opens Network (1.2.0)', () => {
+    render(
+      <RadioSummaryCard
+        config={null}
+        health={{ radio_connected: true, radio_state: 'connected' } as never}
+        summary={null}
+        radioName="Acme Ridge Hilltop Relay With A Very Long Name"
+      />
+    );
+    const name = screen.getByText('Acme Ridge Hilltop Relay With A Very Long Name');
+    expect(name.className).toContain('line-clamp-2');
+    expect(name.className).not.toContain('truncate');
+    fireEvent.click(screen.getByRole('button', { name: 'Network' }));
+    expect(getOthexRoute()).toEqual({ page: 'network' });
+    resetOthexNavForTests();
+  });
 });
 
 describe('signal and routes', () => {
@@ -322,6 +340,25 @@ describe('repeater login', () => {
     );
     expect(screen.getByRole('button', { name: 'Firmware version' })).toBeDisabled();
     expect(command).not.toHaveBeenCalled();
+  });
+
+  it('offers View node for a full key and opens the node page', () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([]) }))
+    );
+    render(
+      <RepeaterTools
+        contacts={[contact({ public_key: KEY('a'), name: 'Acme Hilltop' })]}
+        confirm={vi.fn()}
+        disabled={false}
+        me={{ name: 'Acme Ridge', publicKey: null }}
+      />
+    );
+    fireEvent.click(screen.getByTestId('othex-repeater-row'));
+    fireEvent.click(screen.getByRole('button', { name: 'View node' }));
+    expect(getOthexRoute()).toEqual({ page: 'node', arg: KEY('a') });
+    resetOthexNavForTests();
   });
 
   it('sends nothing when the login confirm is declined', async () => {
@@ -499,6 +536,16 @@ describe('auto-add helpers', () => {
     expect(maxHopsLabel(4)).toBe('Up to 3 hops');
     expect(maxHopsLabel(64)).toBe('Up to 63 hops');
     expect(maxHopsChips(0).map((c) => c.value)).toEqual([0, 1, 2, 3, 4, 6, 9]);
+    // 1.2.0: short chip words under the "Maximum hops" heading (stored n = n-1 hops)
+    expect(maxHopsChips(0).map((c) => c.label)).toEqual([
+      'Any',
+      'Direct',
+      '1 hop',
+      '2 hops',
+      '3 hops',
+      '5 hops',
+      '8 hops',
+    ]);
     // the radio's own value is kept as a choice
     expect(maxHopsChips(5).map((c) => c.value)).toEqual([0, 1, 2, 3, 4, 5, 6, 9]);
     expect(maxHopsChips(null)).toHaveLength(7);
@@ -523,7 +570,7 @@ describe('auto-add helpers', () => {
       'Add every type off → on',
       'Repeaters on → off',
       'Room servers off → on',
-      'How far away Up to 3 hops → Direct only',
+      'Maximum hops 3 hops → Direct',
     ]);
     // a value the radio does not report is never sent
     const unknown = { ...READ, max_hops: null, adds_every_type: null };

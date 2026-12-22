@@ -54,4 +54,16 @@ describe('CrackerPanel', () => {
 
     expect(maxLengthInput.value).toBe('');
   });
+
+  it('sits on a subtle surface with no divider line above it', async () => {
+    const { container } = render(
+      <CrackerPanel channels={[]} onChannelCreate={vi.fn()} visible={false} />
+    );
+    await waitFor(() => {
+      expect(mockedApi.getUndecryptedPacketCount).toHaveBeenCalled();
+    });
+    const root = container.firstElementChild as HTMLElement;
+    expect(root).toHaveClass('bg-surface-1');
+    expect(root.className).not.toMatch(/(^|\s)(border-[tb]|border)(\s|$)/);
+  });
 });

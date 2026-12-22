@@ -96,6 +96,13 @@ def _othex_queue_drain() -> bool:
     return in_queue_drain()
 
 
+def _othex_capture(data: dict) -> None:
+    # Othex 1.2.0: mesh stats. A queue append only; never blocks or raises.
+    from app.othex.meshobs import offer
+
+    offer(data)
+
+
 def _othex_deleted(data: dict) -> bool:
     from app.othex.msgdelete import is_deleted
 
@@ -133,6 +140,7 @@ def broadcast_event(event_type: str, data: dict, *, realtime: bool = True) -> No
 
             asyncio.create_task(push_manager.dispatch_message(ws_data))  # Othex: ws_data
         elif event_type == "raw_packet":
+            _othex_capture(data)
             asyncio.create_task(fanout_manager.broadcast_raw(data))
         elif event_type == "contact":
             asyncio.create_task(fanout_manager.broadcast_contact(data))

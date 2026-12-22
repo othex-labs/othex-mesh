@@ -88,7 +88,7 @@ If you enable Basic Auth, protect the app with HTTPS. HTTP Basic credentials are
 | `MESHCORE_OTHEX_BOT_KEY_FILE` | | File holding the AI key for the bot's `ask` (mode 600, outside the checkout). No key ships. |
 | `MESHCORE_OTHEX_BOT_LLM_URL` | OpenCode Go | Base URL of any OpenAI-compatible chat completions endpoint for `ask`. The model is picked on the Bot page. |
 | `MESHCORE_OTHEX_MESHPIC_STATE` | `~/.config/othex-mesh/meshpic-session.json` | Where the meshpic.org image session is kept (mode 600). |
-| `MESHCORE_SKIP_POST_CONNECT_SYNC` | false | Skip every read after connecting (contacts, channels, the message queue), so the queue stays on the radio. |
+| `MESHCORE_SKIP_POST_CONNECT_SYNC` | false | Skip every read after connecting (contacts, channels, the message queue), so the queue stays on the radio. A channel you send on takes a slot of the radio that no other channel gets; with every slot in use, sending on another channel is refused. |
 
 The rest of the advanced settings (message poll fallback, channel slot reconfigure, autoevict, private key export) are in [README_ADVANCED.md](../README_ADVANCED.md). How each Othex setting behaves is in [OTHEX.md](OTHEX.md).
 

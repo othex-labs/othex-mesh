@@ -11,6 +11,7 @@ import {
 } from '../../components/ui/dialog';
 import { Input } from '../../components/ui/input';
 
+import { openOthexPage } from '../navStore';
 import { getRadiosState, RADIOS_URL, refreshRadios, type OthexRadio } from '../radioChoice';
 import { useRadios } from '../useRadios';
 import { PageHeader } from '../ui';
@@ -170,7 +171,22 @@ function RadioItem({
         </p>
       )}
       {!radio.online && radio.last_error && (
-        <p className="mt-1 text-sm text-muted-foreground">Last problem: {radio.last_error}</p>
+        <p className="mt-1 text-sm text-muted-foreground [overflow-wrap:anywhere]">
+          Last problem: {radio.last_error}
+        </p>
+      )}
+      {/* 1.2.0: the main radio's controls are one tap away */}
+      {radio.is_primary && (
+        <div className="mt-2">
+          <Button
+            type="button"
+            variant="ghost"
+            className="min-h-[44px] px-3 font-normal text-primary"
+            onClick={() => openOthexPage({ page: 'radio' })}
+          >
+            Radio controls
+          </Button>
+        </div>
       )}
       {!radio.is_primary && (
         <div className="mt-2">

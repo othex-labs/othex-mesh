@@ -7,6 +7,11 @@ import {
   filterNodeList,
   hopsText,
   isStale,
+  mergeNeighbors,
+  NODE_FILTERS,
+  NODE_SORTS,
+  relayCounts,
+  relaysText,
   signalBars,
   sortNodes,
   STALE_AFTER_SECONDS,
@@ -107,6 +112,46 @@ describe('nodeList', () => {
     ).toEqual(['Ridge Relay', 'Fern Hollow']);
     // No place for us: every distance is blank, so the tie order (last heard) holds.
     expect(sortNodes(ALL, 'distance', null)[0].name).toBe('Ridge Relay');
+  });
+
+  it('sorts by traffic carried, merged by key, non-carriers last', () => {
+    const relays = relayCounts([
+      { public_key: ridge.public_key!.toUpperCase(), carried: 5 },
+      { public_key: attic.public_key!, carried: 9 },
+      { public_key: ridge.public_key!, carried: 7 },
+    ]);
+    expect(relays.get(ridge.public_key!.toLowerCase())).toBe(12);
+    const sorted = sortNodes(ALL, 'traffic', null, relays).map((n) => n.name);
+    expect(sorted.slice(0, 2)).toEqual(['Ridge Relay', 'Attic Room']);
+    expect(sortNodes(ALL, 'traffic', null, null)).toHaveLength(4);
+    expect(NODE_SORTS.find((s) => s.id === 'traffic')?.label).toBe('Carries most traffic');
+    expect(relaysText(1)).toBe('1 relay');
+    expect(relaysText(1200)).toBe('1,200 relays');
+    expect(relaysText(null)).toBe('—');
+  });
+
+  it('merges map neighbors heard both ways into one marker', () => {
+    const a = 'AB'.repeat(32);
+    const merged = mergeNeighbors([
+      { public_key: a, name: null, lat: 1, lon: 2, snr: 3 },
+      { public_key: a.toLowerCase(), name: 'Ridge Relay', lat: 1, lon: 2, snr: 7 },
+      { public_key: 'cd'.repeat(32), name: 'No place', lat: null, lon: null, snr: 1 },
+      { public_key: 'ef'.repeat(32), name: 'No reading', lat: 1, lon: 1, snr: null },
+    ]);
+    expect(merged).toEqual([
+      {
+        lat: 1,
+        lon: 2,
+        name: 'Ridge Relay',
+        pubkey_prefix: 'ab'.repeat(6),
+        public_key: 'ab'.repeat(32),
+        snr: 7,
+      },
+    ]);
+  });
+
+  it('calls week-old nodes quiet', () => {
+    expect(NODE_FILTERS.find((f) => f.id === 'stale')?.label).toBe('Quiet · 7d');
   });
 
   it('does not change the input array', () => {

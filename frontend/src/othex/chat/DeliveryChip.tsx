@@ -3,7 +3,7 @@
 // "· mesh 33" links to the mesh analyzer's page for the packet.
 
 import type { MouseEvent } from 'react';
-import { Check, CheckCheck, Clock, RotateCcw } from 'lucide-react';
+import { Check, CheckCheck, Clock, ExternalLink, RotateCcw } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
 import type { Message } from '../../types';
@@ -11,9 +11,17 @@ import { useMeshHeard } from './meshHeard';
 import { offersResend, sentLabel, type DeliveryLabel } from './messageMeta';
 
 const TAP =
-  'h-11 -my-3 rounded-md px-1 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
+  'h-11 -my-2 rounded-md px-1 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
 
 function MeshLink({ mesh }: { mesh: NonNullable<DeliveryLabel['mesh']> }) {
+  if (!mesh.url) {
+    // 1.2.0: analyzer lookups are off, so no link to it
+    return (
+      <span className="text-muted-foreground" data-testid="mesh-heard-link">
+        mesh {mesh.count}
+      </span>
+    );
+  }
   return (
     <a
       href={mesh.url}
@@ -23,9 +31,11 @@ function MeshLink({ mesh }: { mesh: NonNullable<DeliveryLabel['mesh']> }) {
       title={`Seen ${mesh.count} ${mesh.count === 1 ? 'time' : 'times'} on the mesh analyzer`}
       aria-label={`Seen ${mesh.count} ${mesh.count === 1 ? 'time' : 'times'} on the mesh analyzer (opens in a new tab)`}
       data-testid="mesh-heard-link"
-      className={cn('inline-flex items-center text-muted-foreground no-underline', TAP)}
+      className={cn('inline-flex items-center gap-0.5 text-muted-foreground no-underline', TAP)}
     >
       mesh {mesh.count}
+      {/* 1.2.0: the same new-tab cue as every mesh analyzer link */}
+      <ExternalLink className="h-3 w-3 shrink-0" aria-hidden="true" />
     </a>
   );
 }
@@ -119,7 +129,7 @@ export function ResendChip({ onOpen }: { onOpen: () => void }) {
       }}
       aria-label="Resend: no repeater has passed it on yet"
       data-testid="resend-chip"
-      className="group ml-1 inline-flex h-11 -my-3 items-center align-middle rounded-md px-1 focus-visible:outline-none"
+      className="group ml-1 inline-flex h-11 -my-2 items-center align-middle rounded-md px-1 focus-visible:outline-none"
     >
       <span className="inline-flex h-7 items-center gap-1 rounded-full bg-[hsl(var(--othex-button))] px-2.5 text-[0.8125rem] leading-none text-[hsl(var(--othex-button-foreground))] group-hover:bg-[hsl(var(--othex-button-hover))] group-focus-visible:ring-2 group-focus-visible:ring-ring">
         <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />

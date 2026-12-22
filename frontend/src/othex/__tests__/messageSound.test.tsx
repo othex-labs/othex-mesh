@@ -205,7 +205,8 @@ describe('ChimeGate', () => {
 
 describe('sound settings', () => {
   it('keeps settings on this device and survives bad stored data', () => {
-    setSoundPrefs({ mode: 'important', volume: 3 });
+    expect(DEFAULT_SOUND_PREFS.nodeAlerts).toBe(false);
+    setSoundPrefs({ mode: 'important', volume: 3, nodeAlerts: true });
     setSoundMuted(`channel-${CHANNEL}`, true);
     resetSoundPrefsCache();
     expect(getSoundPrefs()).toEqual({
@@ -213,6 +214,7 @@ describe('sound settings', () => {
       mode: 'important',
       volume: 1,
       muted: [`channel-${CHANNEL}`],
+      nodeAlerts: true,
     });
     window.localStorage.setItem(SOUND_PREFS_KEY, '{"mode":"loud","muted":"x"');
     resetSoundPrefsCache();
@@ -345,6 +347,7 @@ describe('useMessageAlerts', () => {
       endpoint: 'https://push.example.test/me',
       mode: 'all',
       muted: [],
+      nodes: false,
     });
 
     vi.useFakeTimers();
@@ -491,6 +494,59 @@ describe('useMessageAlerts', () => {
     );
   });
 
+  it('turning watch alerts off while the save turning them on is out still ends off', async () => {
+    const bodies: { nodes: boolean }[] = [];
+    let release: () => void = () => {};
+    const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
+      const nodes = JSON.parse(String(init.body)).nodes === true;
+      bodies.push({ nodes });
+      if (nodes) await new Promise<void>((r) => (release = r));
+      return new Response('{}');
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    push.state.isSubscribed = true;
+    push.state.currentSubscriptionId = 'sub-1';
+    push.state.allSubscriptions = [{ id: 'sub-1', endpoint: 'https://push.example.test/me' }];
+    setup();
+    await waitFor(() => expect(getRulesSyncState().rulesKey).toBe(rulesKey('all', [], false)));
+
+    act(() => void setSoundPrefs({ nodeAlerts: true }));
+    await waitFor(() => expect(bodies).toEqual([{ nodes: false }, { nodes: true }])); // held open
+    act(() => void setSoundPrefs({ nodeAlerts: false }));
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 500)); // past the save delay
+    });
+    release();
+    await waitFor(() => expect(bodies).toHaveLength(3));
+    expect(bodies[2]).toEqual({ nodes: false });
+    await waitFor(() => expect(getRulesSyncState().rulesKey).toBe(rulesKey('all', [], false)));
+  });
+
+  it('turning watch alerts off after a lost answer to the save turning them on still ends off', async () => {
+    const bodies: { nodes: boolean }[] = [];
+    const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
+      const nodes = JSON.parse(String(init.body)).nodes === true;
+      bodies.push({ nodes });
+      // the server saves "on", but its answer never comes back
+      if (nodes) throw new TypeError('Failed to fetch');
+      return new Response('{}');
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    push.state.isSubscribed = true;
+    push.state.currentSubscriptionId = 'sub-1';
+    push.state.allSubscriptions = [{ id: 'sub-1', endpoint: 'https://push.example.test/me' }];
+    setup();
+    await waitFor(() => expect(getRulesSyncState().rulesKey).toBe(rulesKey('all', [], false)));
+
+    act(() => void setSoundPrefs({ nodeAlerts: true }));
+    await waitFor(() => expect(bodies).toEqual([{ nodes: false }, { nodes: true }]));
+    await act(async () => {});
+    act(() => void setSoundPrefs({ nodeAlerts: false })); // before the retry
+    await waitFor(() => expect(bodies).toHaveLength(3), { timeout: 2000 });
+    expect(bodies[2]).toEqual({ nodes: false });
+    await waitFor(() => expect(getRulesSyncState().rulesKey).toBe(rulesKey('all', [], false)));
+  });
+
   it('leaves the sound to the legacy desktop notification when it shows', () => {
     vi.spyOn(document, 'hasFocus').mockReturnValue(false);
     const { handlers } = setup({ isConversationNotificationsEnabled: () => true });
@@ -531,6 +587,44 @@ describe('controls', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Sound on' }));
     expect(getSoundPrefs().muted).toEqual([]);
     expect(screen.getByRole('button', { name: 'Turn on alerts for this device' })).toBeEnabled();
+  });
+
+  it('the favorite watch switch is off by default and sends nodes with the rules', async () => {
+    const bodies: Record<string, unknown>[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init: RequestInit) => {
+        bodies.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+        return new Response('{"mode":"all","muted":0,"nodes":true}');
+      })
+    );
+    vi.stubGlobal('Notification', { permission: 'granted' });
+    push.state.isSubscribed = true;
+    push.state.currentSubscriptionId = 'sub-1';
+    push.state.allSubscriptions = [{ id: 'sub-1', endpoint: 'https://push.example.test/me' }];
+    setup();
+    render(<SoundSettings contacts={[]} channels={[]} />);
+    await waitFor(() => expect(getRulesSyncState().rulesKey).toBe(rulesKey('all', [], false)));
+    expect(bodies[0]).toMatchObject({ nodes: false });
+
+    const toggle = screen.getByRole('checkbox', { name: /Favorite goes quiet or comes back/ });
+    expect(toggle).not.toBeChecked();
+    fireEvent.click(toggle);
+    expect(getSoundPrefs().nodeAlerts).toBe(true);
+    await waitFor(() => expect(getRulesSyncState().rulesKey).toBe(rulesKey('all', [], true)));
+    expect(bodies[bodies.length - 1]).toEqual({
+      endpoint: 'https://push.example.test/me',
+      mode: 'all',
+      muted: [],
+      nodes: true,
+    });
+  });
+
+  it('shows the favorite watch switch only once alerts are on for this device', () => {
+    render(<SoundSettings contacts={[]} channels={[]} />);
+    expect(
+      screen.queryByRole('checkbox', { name: /Favorite goes quiet or comes back/ })
+    ).not.toBeInTheDocument();
   });
 
   it('settings send a test alert to this device only', async () => {

@@ -394,17 +394,17 @@ async def test_advert_with_a_changed_location_setting_sends_nothing(main_rt, mon
             json={"confirm": True, "device": a, "location": "off", "mode": "flood"},
         )
         assert r.status_code == 409 and "Nothing was sent" in r.json()["detail"]
-        # confirmed location 26.1, -80.1; the radio now holds another place
-        monkeypatch.setitem(info, "adv_lat", 26.2)
-        monkeypatch.setitem(info, "adv_lon", -80.1)
+        # confirmed location 27.9, -82.5; the radio now holds another place
+        monkeypatch.setitem(info, "adv_lat", 28.0)
+        monkeypatch.setitem(info, "adv_lon", -82.5)
         r = await c.post(
             "/api/othex/radio/advertise",
             json={
                 "confirm": True,
                 "device": a,
                 "location": "current",
-                "lat": 26.1,
-                "lon": -80.1,
+                "lat": 27.9,
+                "lon": -82.5,
             },
         )
         assert r.status_code == 409
@@ -412,7 +412,7 @@ async def test_advert_with_a_changed_location_setting_sends_nothing(main_rt, mon
         monkeypatch.setitem(info, "public_key", "ef" * 32)
         r = await c.post(
             "/api/othex/radio/advertise",
-            json={"confirm": True, "device": a, "location": "current", "lat": 26.2, "lon": -80.1},
+            json={"confirm": True, "device": a, "location": "current", "lat": 28.0, "lon": -82.5},
         )
         assert r.status_code == 409
         r = await c.post(
@@ -429,8 +429,8 @@ async def test_advert_matching_the_confirm_is_sent(main_rt, monkeypatch):
     monkeypatch.setattr(radio_sync, "send_advertisement", sent)
     info = main_rt.mc.self_info
     monkeypatch.setitem(info, "adv_loc_policy", 1)
-    monkeypatch.setitem(info, "adv_lat", 26.1)
-    monkeypatch.setitem(info, "adv_lon", -80.1)
+    monkeypatch.setitem(info, "adv_lat", 27.9)
+    monkeypatch.setitem(info, "adv_lon", -82.5)
     async with client() as c:
         r = await c.post(
             "/api/othex/radio/advertise",
@@ -438,8 +438,8 @@ async def test_advert_matching_the_confirm_is_sent(main_rt, monkeypatch):
                 "confirm": True,
                 "device": dev(main_rt).upper(),
                 "location": "current",
-                "lat": 26.1,
-                "lon": -80.1,
+                "lat": 27.9,
+                "lon": -82.5,
                 "mode": "zero_hop",
             },
         )

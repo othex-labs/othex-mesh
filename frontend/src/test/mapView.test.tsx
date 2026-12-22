@@ -10,10 +10,12 @@ import {
   tileStatusReducer,
 } from '../components/MapView';
 import type { Contact } from '../types';
+import { QUALITY_COLORS } from '../othex/format';
 
-const { leafletMap } = vi.hoisted(() => {
+const { leafletMap, nodesApi } = vi.hoisted(() => {
   const panes: Record<string, HTMLElement> = {};
   return {
+    nodesApi: vi.fn((_days: number): Promise<unknown> => new Promise(() => {})),
     leafletMap: {
       setView: vi.fn(),
       fitBounds: vi.fn(),
@@ -33,7 +35,11 @@ vi.mock('../othex/networkApi', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../othex/networkApi')>();
   return {
     ...actual,
-    othexApi: { ...actual.othexApi, graphHours: () => new Promise(() => {}) },
+    othexApi: {
+      ...actual.othexApi,
+      graphHours: () => new Promise(() => {}),
+      nodes: (days: number) => nodesApi(days),
+    },
   };
 });
 
@@ -73,9 +79,20 @@ vi.mock('react-leaflet', () => {
     Marker: () => null,
     CircleMarker: forwardRef<
       HTMLDivElement,
-      { children: React.ReactNode; pathOptions?: { fillColor?: string } }
-    >(({ children, pathOptions }, ref) => (
-      <div ref={ref} data-fill-color={pathOptions?.fillColor}>
+      {
+        children?: React.ReactNode;
+        radius?: number;
+        interactive?: boolean;
+        pathOptions?: { fillColor?: string; fillOpacity?: number };
+      }
+    >(({ children, pathOptions, radius, interactive }, ref) => (
+      <div
+        ref={ref}
+        data-testid={interactive === false ? 'marker-dot' : 'marker-hit'}
+        data-radius={radius}
+        data-fill-color={pathOptions?.fillColor}
+        data-fill-opacity={pathOptions?.fillOpacity}
+      >
         {children}
       </div>
     )),
@@ -145,8 +162,9 @@ describe('MapView', () => {
 
     render(<MapView contacts={[contact]} onSelectContact={onSelectContact} />);
 
-    const link = screen.getByRole('button', { name: 'Clickable' });
+    const link = screen.getByRole('button', { name: 'Open chat' });
     expect(link).toHaveAttribute('title', 'Open conversation with Clickable');
+    expect(screen.getByRole('button', { name: 'View node' })).toBeInTheDocument();
     fireEvent.click(link);
 
     expect(onSelectContact).toHaveBeenCalledWith(contact);
@@ -510,6 +528,93 @@ describe('MapView', () => {
       } finally {
         window.matchMedia = original;
       }
+    });
+  });
+
+  describe('Othex 1.2.0 map polish', () => {
+    function mapped(name: string, key: string, type = 1, lastSeen = Date.now() / 1000): Contact {
+      return {
+        public_key: key.repeat(32),
+        name,
+        type,
+        flags: 0,
+        direct_path: null,
+        direct_path_len: -1,
+        direct_path_hash_mode: -1,
+        route_override_path: null,
+        route_override_len: null,
+        route_override_hash_mode: null,
+        last_advert: null,
+        lat: 40,
+        lon: -74,
+        last_seen: Math.floor(lastSeen),
+        on_radio: false,
+        favorite: false,
+        last_contacted: null,
+        last_read_at: null,
+        first_seen: null,
+      };
+    }
+
+    it('shows the title and the count in one header', () => {
+      render(<MapView title="Map" contacts={[mapped('Ridge Relay', 'a1')]} />);
+      const heading = screen.getByRole('heading', { name: 'Map' });
+      expect(heading.parentElement).toHaveTextContent(/showing 1 contact heard/i);
+    });
+
+    it('gives every marker a 32 px tap circle above its visible dot', () => {
+      render(<MapView contacts={[mapped('Ridge Relay', 'a1'), mapped('Bay Relay', 'b2', 2)]} />);
+      const dots = screen.getAllByTestId('marker-dot');
+      const hits = screen.getAllByTestId('marker-hit');
+      expect(dots.map((d) => Number(d.dataset.radius))).toEqual([7, 10]);
+      for (const hit of hits) {
+        expect(Number(hit.dataset.radius) * 2).toBeGreaterThanOrEqual(24);
+        expect(hit.dataset.fillOpacity).toBe('0');
+      }
+      // The popup (and its actions) live on the tap circle.
+      expect(hits[0]).toHaveTextContent('Ridge Relay');
+    });
+
+    it('names the popup action for repeaters and rooms', () => {
+      const onSelectContact = vi.fn();
+      render(
+        <MapView
+          contacts={[mapped('Ridge Relay', 'a1', 2), mapped('Club Room', 'b2', 3)]}
+          onSelectContact={onSelectContact}
+        />
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'Open repeater' }));
+      expect(onSelectContact).toHaveBeenCalledWith(
+        expect.objectContaining({ name: 'Ridge Relay' })
+      );
+      expect(screen.getByRole('button', { name: 'Open room' })).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: /view packets/i })).toBeNull();
+    });
+
+    it('colors markers by signal when asked, and remembers it', async () => {
+      localStorage.removeItem('othex-map-color-by-signal');
+      nodesApi.mockResolvedValue([
+        { public_key: 'A1'.repeat(32), snr: 7.5 },
+        { public_key: 'b2'.repeat(32), snr: -9 },
+      ]);
+      render(
+        <MapView
+          contacts={[mapped('Ridge Relay', 'a1'), mapped('Bay Relay', 'b2'), mapped('Hill', 'c3')]}
+        />
+      );
+      expect(nodesApi).not.toHaveBeenCalled();
+      expect(screen.getByRole('group', { name: 'Marker recency legend' })).toBeInTheDocument();
+
+      fireEvent.click(screen.getByRole('checkbox', { name: 'Color by signal' }));
+      expect(localStorage.getItem('othex-map-color-by-signal')).toBe('1');
+      expect(nodesApi).toHaveBeenCalledWith(7);
+      expect(await screen.findByText('Last SNR 7.5 dB')).toBeInTheDocument();
+      const fills = screen.getAllByTestId('marker-dot').map((d) => d.dataset.fillColor);
+      expect(fills).toEqual([QUALITY_COLORS.good, QUALITY_COLORS.poor, QUALITY_COLORS.unknown]);
+      const legend = screen.getByRole('group', { name: 'Marker signal legend' });
+      expect(legend).toHaveTextContent('Good ≥5 dB');
+      expect(screen.queryByRole('group', { name: 'Marker recency legend' })).toBeNull();
+      localStorage.removeItem('othex-map-color-by-signal');
     });
   });
 });

@@ -12,6 +12,10 @@ adds per-device rules on top of that list:
 - the core app's channel mute still silences a channel everywhere, and the core app's
   own push list keeps working as before.
 
+Othex 1.2.0: a device can also opt in to watch alerts (``nodes``): a favorite
+node that went quiet, and the same node heard again (``app.othex.meshwatch``
+decides; ``send_node_alert`` sends). Off unless the device turns it on.
+
 A device without saved rules (it has not opened the app since alerts came in)
 gets DMs and mentions only; the app saves its rules on the next open. Muting a
 conversation on a device also silences the core app's push list there. Blocked
@@ -49,7 +53,7 @@ import weakref
 from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, StrictBool, field_validator
 
 from app.database import db  # tests patch app.othex.push_alerts.db
 
@@ -70,9 +74,11 @@ CREATE TABLE IF NOT EXISTS othex_push_device (
     endpoint TEXT PRIMARY KEY,
     mode TEXT NOT NULL DEFAULT 'all',
     muted TEXT NOT NULL DEFAULT '[]',
-    updated_at INTEGER NOT NULL
+    updated_at INTEGER NOT NULL,
+    nodes INTEGER NOT NULL DEFAULT 0
 )
 """
+NODE_TTL = 3600  # a watch alert an hour old is old news
 
 _schema_ready: weakref.WeakSet = weakref.WeakSet()  # databases that have the table
 
@@ -82,6 +88,12 @@ async def ensure_schema() -> None:
         return
     async with db.tx() as conn:
         await conn.execute(SCHEMA)
+        async with conn.execute("PRAGMA table_info(othex_push_device)") as cur:
+            have = {r[1] for r in await cur.fetchall()}
+        if "nodes" not in have:  # a table made before 1.2.0
+            await conn.execute(
+                "ALTER TABLE othex_push_device ADD COLUMN nodes INTEGER NOT NULL DEFAULT 0"
+            )
     _schema_ready.add(db)
 
 
@@ -92,18 +104,103 @@ _queue_drain: contextvars.ContextVar[bool] = contextvars.ContextVar(
 )
 
 
+_draining = 0  # queue drains running now, on any radio
+# A drain cut short (a reply slower than its timeout, an error) leaves the rest of the
+# queue to come later: that radio's backlog stays open until it says the queue is empty
+# (NO_MORE_MSGS), or at most BACKLOG_OPEN_SECONDS.
+BACKLOG_OPEN_SECONDS = 300
+_backlog_open: dict[int, tuple[float, object]] = {}  # id(radio) -> (until, subscription)
+_drain_done: contextvars.ContextVar[list[bool] | None] = contextvars.ContextVar(
+    "othex_drain_done", default=None
+)
+
+
 @contextlib.contextmanager
-def queued_on_radio():
-    """Messages stored inside this block were kept on the radio while nothing was connected."""
+def queued_on_radio(mc=None):
+    """Messages stored inside this block were kept on the radio while nothing was connected.
+
+    With the radio (``mc``) given, a drain that ends without ``queue_done()`` keeps
+    that radio's backlog open (see ``adopt_running_drain``)."""
+    global _draining
+    if mc is not None:
+        _close_backlog(mc)  # this drain reads what an earlier one left
     token = _queue_drain.set(True)
+    done = [False]
+    done_token = _drain_done.set(done)
+    _draining += 1
     try:
         yield
     finally:
+        _draining -= 1
+        _drain_done.reset(done_token)
         _queue_drain.reset(token)
+        if mc is not None:
+            _close_backlog(mc)
+            if not done[0]:
+                _open_backlog(mc)
+
+
+def queue_done() -> None:
+    """Called by a drain when nothing more of the queue will come: the radio said it is
+    empty, or reading it was stopped (the rest stays on the radio)."""
+    done = _drain_done.get()
+    if done is not None:
+        done[0] = True
+
+
+def _open_backlog(mc) -> None:
+    from meshcore import EventType
+
+    key = id(mc)
+    sub = None
+    with contextlib.suppress(Exception):
+        # one loop turn later: a late message dispatched just before it has had its
+        # handler task created but not yet started, and that task must still see it open
+        sub = mc.subscribe(
+            EventType.NO_MORE_MSGS,
+            lambda _e: asyncio.get_running_loop().call_soon(_close_backlog, mc),
+        )
+    _backlog_open[key] = (time.monotonic() + BACKLOG_OPEN_SECONDS, sub)
+    with contextlib.suppress(RuntimeError):
+        # ends on time even when no message comes to look (a radio that never came back)
+        asyncio.get_running_loop().call_later(BACKLOG_OPEN_SECONDS + 1, _backlog_pending)
+
+
+def _close_backlog(mc) -> None:
+    _, sub = _backlog_open.pop(id(mc), (0.0, None))
+    if sub is not None:
+        with contextlib.suppress(Exception):
+            sub.unsubscribe()
+
+
+def _backlog_pending() -> bool:
+    now = time.monotonic()
+    for key, (until, sub) in list(_backlog_open.items()):
+        if until <= now:
+            _backlog_open.pop(key, None)
+            if sub is not None:
+                with contextlib.suppress(Exception):
+                    sub.unsubscribe()
+    return bool(_backlog_open)
 
 
 def in_queue_drain() -> bool:
     return _queue_drain.get()
+
+
+@contextlib.contextmanager
+def adopt_running_drain():
+    """Around the library's message handlers: the library runs them as tasks of their
+    own, outside the drain's block, so a message handed over while a drain runs, or
+    while a drain cut short left a radio's backlog open, is marked as queued (for that
+    one call; the caller's task is left as it was)."""
+    queued = _draining or _backlog_pending()
+    token = _queue_drain.set(True) if queued and not _queue_drain.get() else None
+    try:
+        yield
+    finally:
+        if token is not None:
+            _queue_drain.reset(token)
 
 
 # ------------------------------------------------------------------ who we are
@@ -351,6 +448,92 @@ def send_options(data: dict, kind: Kind | None, secret: str | None = None) -> di
     return {"ttl": CHANNEL_TTL, "headers": headers}
 
 
+# ------------------------------------------------------------------ watch alerts
+
+
+async def node_alert_endpoints() -> set[str]:
+    """Endpoints of the devices that turned watch alerts on (none on a read error)."""
+    try:
+        await ensure_schema()
+        async with db.readonly() as conn:
+            async with conn.execute(
+                "SELECT endpoint FROM othex_push_device WHERE nodes = 1"
+            ) as cur:
+                return {r["endpoint"] for r in await cur.fetchall()}
+    except Exception:  # noqa: BLE001
+        logger.debug("Othex push: could not read watch alert devices", exc_info=True)
+        return set()
+
+
+def _span(seconds: int | float | None) -> str:
+    s = int(seconds or 0)
+    if s >= 2 * 86400:
+        return f"{s // 86400} days"
+    if s >= 2 * 3600:
+        return f"{s // 3600} h"
+    return f"{max(1, s // 60)} min"
+
+
+def node_payload(event: dict) -> str:
+    """The push for one watch change: ``event`` is what meshwatch broadcasts."""
+    key = str(event.get("public_key") or "").lower()
+    name = event.get("name") or f"Node {key[:8]}"
+    if event.get("state") == "quiet":
+        title = f"{name} went quiet"
+        body = f"Not heard for {_span(event.get('silent_for_s'))}"
+        if event.get("usual_gap_s"):
+            body += f" (usually every {_span(event['usual_gap_s'])})"
+        body += "."
+    else:
+        title = f"{name} is back"
+        body = f"Heard again; it had gone quiet {_span(event.get('quiet_for_s'))} ago."
+    return json.dumps(
+        {
+            "title": title,
+            "body": body,
+            "tag": f"othex-node-{key[:8]}",
+            "url_hash": f"#othex/node/{key}",
+            "kind": "node",
+        }
+    )
+
+
+async def send_node_alert(event: dict) -> int:
+    """Push one watch change to the devices that want it. Returns pushes accepted."""
+    from app.push.manager import get_vapid_private_key, push_manager
+    from app.repository.push_subscriptions import PushSubscriptionRepository
+
+    wanted = await node_alert_endpoints()
+    if not wanted:
+        return 0
+    try:
+        subs = [s for s in await PushSubscriptionRepository.get_all() if s["endpoint"] in wanted]
+    except Exception:  # noqa: BLE001
+        logger.debug("Othex push: could not load subscriptions", exc_info=True)
+        return 0
+    vapid_key = get_vapid_private_key()
+    if not subs or not vapid_key:
+        return 0
+    payload = node_payload(event)
+    options = {"ttl": NODE_TTL, "headers": {"Urgency": "normal"}}
+    results = await asyncio.gather(
+        *(push_manager._send_one(sub, payload, vapid_key, options) for sub in subs),
+        return_exceptions=True,
+    )
+    ok = [r.sub_id for r in results if not isinstance(r, BaseException) and r.success]
+    gone = [r.sub_id for r in results if not isinstance(r, BaseException) and r.expired]
+    failed = [
+        r.sub_id
+        for r in results
+        if not isinstance(r, BaseException) and not r.success and not r.expired
+    ]
+    try:
+        await PushSubscriptionRepository.batch_record_outcomes(ok, failed, gone)
+    except Exception:  # noqa: BLE001
+        logger.debug("Othex push: could not record watch alert outcomes", exc_info=True)
+    return len(ok)
+
+
 # ------------------------------------------------------------------ API
 
 
@@ -361,6 +544,8 @@ class DeviceRules(BaseModel):
     endpoint: str = Field(min_length=1, max_length=MAX_ENDPOINT)
     mode: Literal["all", "important"] = DEFAULT_MODE
     muted: list[str] = Field(default_factory=list, max_length=MAX_MUTED)
+    # 1.2.0 watch alerts; left out = keep what the device has (off for a new one)
+    nodes: StrictBool | None = None
 
     @field_validator("muted")
     @classmethod
@@ -392,18 +577,24 @@ async def put_device_rules(body: DeviceRules) -> dict:
         raise HTTPException(status_code=404, detail="This device is not set up for alerts.")
     muted = _parse_muted(body.muted)
     await ensure_schema()
+    nodes = None if body.nodes is None else int(body.nodes)
     async with db.tx() as conn:
         await conn.execute(
-            "INSERT INTO othex_push_device (endpoint, mode, muted, updated_at) VALUES (?, ?, ?, ?) "
+            "INSERT INTO othex_push_device (endpoint, mode, muted, updated_at, nodes) "
+            "VALUES (?, ?, ?, ?, COALESCE(?, 0)) "
             "ON CONFLICT(endpoint) DO UPDATE SET mode = excluded.mode, muted = excluded.muted, "
-            "updated_at = excluded.updated_at",
-            (body.endpoint, body.mode, json.dumps(muted), int(time.time())),
+            "updated_at = excluded.updated_at, nodes = COALESCE(?, othex_push_device.nodes)",
+            (body.endpoint, body.mode, json.dumps(muted), int(time.time()), nodes, nodes),
         )
+        async with conn.execute(
+            "SELECT nodes FROM othex_push_device WHERE endpoint = ?", (body.endpoint,)
+        ) as cur:
+            row = await cur.fetchone()
         # rules of devices that were removed since
         await conn.execute(
             "DELETE FROM othex_push_device WHERE endpoint NOT IN (SELECT endpoint FROM push_subscriptions)"
         )
-    return {"mode": body.mode, "muted": len(muted)}
+    return {"mode": body.mode, "muted": len(muted), "nodes": bool(row and row["nodes"])}
 
 
 @router.post("/test")

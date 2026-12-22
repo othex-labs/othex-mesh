@@ -33,6 +33,25 @@ describe('PageHeader', () => {
     // The summary wraps to two lines at most instead of being cut short.
     expect(screen.getByText('12 nodes heard today').className).toContain('line-clamp-2');
     expect(screen.getByRole('button', { name: 'Refresh' })).toBeInTheDocument();
+    // Keeps its own 16px gutter by default.
+    expect(h.closest('header')?.className).toContain('px-4');
+  });
+
+  it('flush drops the side padding so the title lines up with the page gutter', () => {
+    render(<PageHeader title="Nodes" flush />);
+    const header = screen.getByRole('heading', { name: 'Nodes' }).closest('header');
+    expect(header?.className).toContain('px-0');
+    expect(header?.className).not.toContain('px-4');
+  });
+
+  it('wrapTitle lets a long name take two lines and keeps the full name', () => {
+    const name = 'Hilltop Repeater North Ridge Relay Station';
+    render(<PageHeader title={name} wrapTitle />);
+    const h = screen.getByRole('heading', { name });
+    expect(h.className).toContain('line-clamp-2');
+    expect(h.className).toContain('break-words');
+    expect(h.className).not.toContain('whitespace-nowrap');
+    expect(h).toHaveAttribute('title', name);
   });
 });
 
@@ -70,6 +89,39 @@ describe('StatTile and StatusPill', () => {
     expect(screen.getByText('last 24 h')).toBeInTheDocument();
     expect(screen.getByTestId('spark')).toBeInTheDocument();
     expect(container.querySelector('[data-tone="ok"]')).not.toBeNull();
+  });
+
+  it('never truncates the value; hints wrap to two lines', () => {
+    render(
+      <StatTile
+        label="Signal"
+        value="12.5 dB"
+        hint="10 readings · 7d"
+        sparkline={<Sparkline values={[1, 2, 3]} />}
+      />
+    );
+    const value = screen.getByTestId('othex-stat-value');
+    expect(value).toHaveTextContent('12.5 dB');
+    expect(value.className).not.toMatch(/truncate/);
+    expect(value.className).toMatch(/whitespace-nowrap/);
+    const hint = screen.getByTestId('othex-stat-hint');
+    expect(hint.className).toMatch(/line-clamp-2/);
+    expect(hint).toHaveAttribute('title', '10 readings · 7d');
+    // The sparkline sits in a shrinking slot that wraps under the value.
+    expect(screen.getByTestId('othex-stat-spark').className).toMatch(/min-w-10/);
+    expect(screen.getByTestId('othex-stat-spark').parentElement?.className).toMatch(/flex-wrap/);
+  });
+
+  it('becomes one button when it opens something', () => {
+    const open = vi.fn();
+    const { container } = render(
+      <StatTile label="Nodes known" value="42" hint="7 heard in 24h" onClick={open} />
+    );
+    const tile = screen.getByRole('button', { name: /Nodes known\s*42/ });
+    expect(tile).toHaveAttribute('type', 'button');
+    expect(container.querySelector('button div')).toBeNull();
+    fireEvent.click(tile);
+    expect(open).toHaveBeenCalledTimes(1);
   });
 
   it('pill carries its tone', () => {

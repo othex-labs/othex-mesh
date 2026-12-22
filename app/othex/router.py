@@ -67,3 +67,11 @@ router.include_router(_dbmaint.router)
 from app.othex import chatlist as _chatlist  # noqa: E402
 
 router.include_router(_chatlist.router)
+
+# Othex 1.2.0: mesh stats (retention setting) and the read-only stats views.
+from app.othex import meshobs as _meshobs  # noqa: E402
+
+router.include_router(_meshobs.router)
+from app.othex import meshstats as _meshstats  # noqa: E402
+
+router.include_router(_meshstats.router)

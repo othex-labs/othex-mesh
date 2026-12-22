@@ -22,7 +22,7 @@ export interface DeliveryLabel {
   /** Othex 1.1.7: the echo part alone ("2 echoes"), when the mesh part follows it. */
   base?: string | null;
   /** Othex 1.1.7: the mesh analyzer saw the send this many times; `url` is its page. */
-  mesh?: { count: number; url: string } | null;
+  mesh?: { count: number; url: string | null } | null;
 }
 
 /**
@@ -50,6 +50,34 @@ function plural(n: number, one: string, many: string): string {
   return `${n} ${n === 1 ? one : many}`;
 }
 
+/** The strongest SNR among the routes (or echoes), or null when none carries one. */
+export function bestSnr(paths: readonly MessagePath[] | null | undefined): number | null {
+  let best: number | null = null;
+  for (const p of paths ?? []) {
+    if (typeof p.snr === 'number' && Number.isFinite(p.snr) && (best === null || p.snr > best)) {
+      best = p.snr;
+    }
+  }
+  return best;
+}
+
+function dbWords(snr: number): string {
+  return `${Number.isInteger(snr) ? snr : snr.toFixed(1)} dB`;
+}
+
+/** "6 dB" for one route, "best 6 dB" for several (1.2.0). */
+function snrPart(paths: readonly MessagePath[] | null | undefined): string | null {
+  const snr = bestSnr(paths);
+  if (snr === null) return null;
+  const counted = (paths ?? []).filter((p) => typeof p.snr === 'number').length;
+  return counted > 1 ? `best ${dbWords(snr)}` : dbWords(snr);
+}
+
+/** The same for screen readers: "SNR 6 dB", "best SNR 6 dB". */
+function snrDetail(short: string): string {
+  return short.startsWith('best ') ? `best SNR ${short.slice(5)}` : `SNR ${short}`;
+}
+
 function hopWords(hops: number): string {
   return hops === 0 ? 'Direct' : plural(hops, 'hop', 'hops');
 }
@@ -66,13 +94,16 @@ export function receivedLabel(
   const hops = paths.map((p) => getHopCount(p.path, p.path_len)).sort((a, b) => a - b);
   let text = hopWords(hops[0]);
   if (hops.length > 1) text += ` · ${hops.length} routes`;
+  const snr = snrPart(paths);
+  if (snr) text += ` · ${snr}`;
   if (hopWidth) text += ` · ${hopWidth}`;
-  const detail =
+  let detail =
     hops.length > 1
       ? `Heard ${hops.length} times, ${hops.map(hopWords).join(', ').toLowerCase()}`
       : hops[0] === 0
         ? 'Heard directly, no repeaters'
         : `Came in over ${plural(hops[0], 'hop', 'hops')}`;
+  if (snr) detail += `, ${snrDetail(snr)}`;
   return { text, detail: hopWidth ? `${detail}, ${hopWidth} per hop` : detail, tone: 'none' };
 }
 
@@ -80,8 +111,12 @@ export function receivedLabel(
  * Where one of our sends stands. A direct message is "Delivered" once the other
  * side confirms; a channel message counts the repeats we heard ("2 echoes"),
  * plus how often the mesh analyzer saw it ("2 echoes · mesh 33", or "mesh 33").
+ * 1.2.0: with the echoes' signal known, "2 echoes · best 6 dB".
  */
-export function sentLabel(msg: Pick<Message, 'type' | 'acked'>, mesh?: MeshInfo): DeliveryLabel {
+export function sentLabel(
+  msg: Pick<Message, 'type' | 'acked'> & { paths?: Message['paths'] },
+  mesh?: MeshInfo
+): DeliveryLabel {
   if (msg.type === 'PRIV') {
     return msg.acked > 0
       ? { text: 'Delivered', detail: 'Delivered, confirmed by the other side', tone: 'ok' }
@@ -91,17 +126,20 @@ export function sentLabel(msg: Pick<Message, 'type' | 'acked'>, mesh?: MeshInfo)
   const meshPart = seen > 0 && mesh && mesh !== 'loading' ? { count: seen, url: mesh.url } : null;
   const meshWords = meshPart ? `the mesh analyzer saw it ${plural(seen, 'time', 'times')}` : '';
   if (msg.acked > 0) {
-    const base = plural(msg.acked, 'echo', 'echoes');
+    const echoes = plural(msg.acked, 'echo', 'echoes');
+    const snr = snrPart(msg.paths);
+    const base = snr ? `${echoes} · ${snr}` : echoes;
+    const heard = snr ? `${echoes} heard, ${snrDetail(snr)}` : `${echoes} heard`;
     if (meshPart) {
       return {
         text: `${base} · mesh ${seen}`,
-        detail: `${base} heard; ${meshWords}`,
+        detail: `${heard}; ${meshWords}`,
         tone: 'ok',
         base,
         mesh: meshPart,
       };
     }
-    return { text: base, detail: `${base} heard: repeaters passed it on`, tone: 'ok' };
+    return { text: base, detail: `${heard}: repeaters passed it on`, tone: 'ok' };
   }
   if (meshPart) {
     return {

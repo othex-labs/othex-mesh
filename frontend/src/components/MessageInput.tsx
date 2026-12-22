@@ -250,13 +250,13 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(fu
     if (!limits) return { limitState: 'normal', warningMessage: null };
 
     if (textByteLen >= limits.hardLimit) {
-      return { limitState: 'error', warningMessage: 'likely truncated by radio' };
+      return { limitState: 'error', warningMessage: 'Likely cut off by the radio' };
     }
     if (textByteLen >= limits.dangerAt) {
-      return { limitState: 'danger', warningMessage: 'may impact multi-repeater hop delivery' };
+      return { limitState: 'danger', warningMessage: 'May not get past several repeaters' };
     }
     if (textByteLen >= limits.warningAt) {
-      return { limitState: 'warning', warningMessage: 'may impact multi-repeater hop delivery' };
+      return { limitState: 'warning', warningMessage: 'May not get past several repeaters' };
     }
     return { limitState: 'normal', warningMessage: null };
   }, [textByteLen, limits]);
@@ -363,13 +363,10 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(fu
   // Show counter for messages (not raw).
   // Desktop: always visible. Mobile: only show count after 100 characters.
   const showCharCounter = limits !== null;
-  // Othex: on small screens the count shows from the warning zone (or past 80 bytes).
-  const showMobileCounterValue =
-    limits !== null && (textByteLen >= Math.min(80, limits.warningAt) || limitState !== 'normal');
 
   return (
     <form
-      className="message-input-shell px-4 py-2.5 border-t border-border flex flex-col gap-1"
+      className="message-input-shell w-full max-w-[1200px] px-4 py-2.5 flex flex-col gap-1"
       onSubmit={handleSubmit}
       autoComplete="off"
     >
@@ -431,7 +428,7 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(fu
             'placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2',
             'disabled:cursor-not-allowed disabled:opacity-50 md:text-sm'
           )}
-          style={{ minHeight: '40px', maxHeight: '160px' }}
+          style={{ minHeight: '44px', maxHeight: '160px' }}
         />
         <Button
           type="submit"
@@ -443,7 +440,8 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(fu
         </Button>
       </div>
       {meshpic.sheet /* Othex */}
-      {(sendBlockedReason || footer) && (
+      {(sendBlockedReason || footer || showCharCounter) && (
+        /* Othex 1.2.0: one row for the notes and the byte count, at every size. */
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[0.8125rem] text-muted-foreground">
           {sendBlockedReason && (
             <span role="status" data-testid="composer-blocked">
@@ -451,56 +449,29 @@ export const MessageInput = forwardRef<MessageInputHandle, MessageInputProps>(fu
             </span>
           )}
           {footer}
-        </div>
-      )}
-      {showCharCounter && (
-        <>
-          <div className="hidden sm:flex items-center justify-end gap-2 text-xs">
-            <span
-              className={cn(
-                'tabular-nums',
-                limitState === 'error' || limitState === 'danger'
-                  ? 'text-destructive font-medium'
-                  : limitState === 'warning'
-                    ? 'text-warning'
-                    : 'text-muted-foreground'
-              )}
-            >
-              {textByteLen}/{limits!.hardLimit}
-              {remaining < 0 && ` (${remaining})`}
-            </span>
-            {warningMessage && (
-              <span className={cn(limitState === 'error' ? 'text-destructive' : 'text-warning')}>
-                — {warningMessage}
-              </span>
-            )}
-          </div>
-
-          {(showMobileCounterValue || warningMessage) && (
-            <div className="flex sm:hidden items-center justify-end gap-2 text-xs">
-              {showMobileCounterValue && (
-                <span
-                  className={cn(
-                    'tabular-nums',
-                    limitState === 'error' || limitState === 'danger'
-                      ? 'text-destructive font-medium'
-                      : limitState === 'warning'
-                        ? 'text-warning'
-                        : 'text-muted-foreground'
-                  )}
-                >
-                  {textByteLen}/{limits!.hardLimit}
-                  {remaining < 0 && ` (${remaining})`}
-                </span>
-              )}
+          {showCharCounter && (
+            <span className="ml-auto flex items-center gap-2 text-xs" data-testid="composer-count">
               {warningMessage && (
                 <span className={cn(limitState === 'error' ? 'text-destructive' : 'text-warning')}>
-                  — {warningMessage}
+                  {warningMessage}
                 </span>
               )}
-            </div>
+              <span
+                className={cn(
+                  'tabular-nums',
+                  limitState === 'error' || limitState === 'danger'
+                    ? 'text-destructive'
+                    : limitState === 'warning'
+                      ? 'text-warning'
+                      : 'text-muted-foreground'
+                )}
+              >
+                {textByteLen}/{limits!.hardLimit}
+                {remaining < 0 && ` (${remaining})`}
+              </span>
+            </span>
           )}
-        </>
+        </div>
       )}
     </form>
   );

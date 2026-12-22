@@ -140,7 +140,7 @@ export function senderActions(
 
 const ICON_BUTTON = cn(
   // full 44px boxes side by side: no overlap, so an icon's edge never taps its neighbor
-  'inline-flex h-11 w-11 -my-3 flex-shrink-0 items-center justify-center rounded-md',
+  'inline-flex h-11 w-11 -my-2 flex-shrink-0 items-center justify-center rounded-md',
   'text-muted-foreground opacity-60 transition-colors',
   'focus-visible:opacity-100 focus-visible:text-primary',
   'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'

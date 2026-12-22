@@ -272,7 +272,7 @@ describe('ChatHeader key visibility', () => {
     );
     openDetails();
 
-    expect(screen.queryByRole('button', { name: 'Path Discovery' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Find path' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Direct Trace' })).not.toBeInTheDocument();
     expect(screen.queryByRole('switch', { name: /notifications/i })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Delete contact' })).toBeInTheDocument();
@@ -337,10 +337,11 @@ describe('ChatHeader key visibility', () => {
     );
     openDetails();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Path Discovery' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Find path' }));
 
-    expect(await screen.findByRole('dialog')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Run path discovery' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByRole('heading', { name: 'Find path' })).toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Find path' }));
 
     await waitFor(() => {
       expect(onPathDiscovery).toHaveBeenCalledWith(pubKey);
@@ -377,7 +378,7 @@ describe('ChatHeader key visibility', () => {
     );
     openDetails();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Path Discovery' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Find path' }));
 
     expect(await screen.findByRole('dialog')).toBeInTheDocument();
     expect(screen.getByText(/current learned route: 1 hop \(AA\)/i)).toBeInTheDocument();

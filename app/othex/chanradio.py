@@ -33,7 +33,9 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field, StrictInt
 
+from app.config import settings
 from app.othex import readonly
+from app.othex.queue_tap import queue_tap
 
 logger = logging.getLogger(__name__)
 audit = logging.getLogger("othex.audit")
@@ -307,7 +309,11 @@ class _Target:
         Queued channel messages name their channel by slot only; changing a slot
         while some wait on the radio could file them under the wrong channel.
         """
+        if queue_tap(self.current_mc()) is not None:
+            return "the radio is still handing over the messages it kept"
         if self.is_main:
+            if settings.skip_post_connect_sync:
+                return "the server is set to leave them (MESHCORE_SKIP_POST_CONNECT_SYNC)"
             reason = getattr(self.runtime, "othex_queue_halted", None)
             return reason if isinstance(reason, str) and reason else None
         if getattr(self.link, "drain_stopped", False):

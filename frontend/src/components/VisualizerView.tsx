@@ -55,8 +55,11 @@ export function VisualizerView({ contacts, channels, config }: VisualizerViewPro
   return (
     <div ref={containerRef} className="flex flex-col h-full bg-background">
       {/* Header */}
-      <div className="flex justify-between items-center px-4 py-3 border-b border-border font-medium text-lg">
-        <span>{paneFullScreen ? 'Othex Mesh Visualizer' : 'Mesh Visualizer'}</span>
+      <div
+        className="flex justify-between items-center px-4 py-3 font-medium text-lg"
+        data-testid="visualizer-header"
+      >
+        <span>{paneFullScreen ? 'Othex Mesh visualizer' : 'Mesh visualizer'}</span>
         {/* Othex: on every screen size where the browser can do it */}
         {canFullScreen && (
           <button
@@ -73,9 +76,14 @@ export function VisualizerView({ contacts, channels, config }: VisualizerViewPro
       {/* Mobile: Tabbed interface (Othex: up to 1023 px, where a split leaves the 3D view too narrow) */}
       <div className="flex-1 overflow-hidden lg:hidden">
         <Tabs defaultValue="visualizer" className="h-full flex flex-col">
-          <TabsList className="mx-4 mt-2 grid grid-cols-2">
-            <TabsTrigger value="visualizer">Visualizer</TabsTrigger>
-            <TabsTrigger value="packets">Packet Feed</TabsTrigger>
+          {/* Othex 1.2.0: 44 px tabs here only (tabs.tsx is shared) */}
+          <TabsList className="mx-4 mt-2 grid h-auto grid-cols-2">
+            <TabsTrigger value="visualizer" className="min-h-[44px] font-normal">
+              Visualizer
+            </TabsTrigger>
+            <TabsTrigger value="packets" className="min-h-[44px] font-normal">
+              Packets
+            </TabsTrigger>
           </TabsList>
           <TabsContent value="visualizer" className="flex-1 m-0 overflow-hidden">
             <PacketVisualizer3D packets={packets} contacts={contacts} config={config} />
@@ -93,12 +101,8 @@ export function VisualizerView({ contacts, channels, config }: VisualizerViewPro
       {/* Desktop: Split screen (or full screen if toggled) */}
       <div className="hidden lg:flex flex-1 overflow-hidden">
         {/* Visualizer panel */}
-        <div
-          className={cn(
-            'overflow-hidden transition-all duration-200',
-            fullScreen ? 'flex-1' : 'flex-1 border-r border-border'
-          )}
-        >
+        {/* Othex 1.2.0: no divider line */}
+        <div className="min-w-0 flex-1 overflow-hidden transition-all duration-200">
           <PacketVisualizer3D
             packets={packets}
             contacts={contacts}
@@ -111,14 +115,14 @@ export function VisualizerView({ contacts, channels, config }: VisualizerViewPro
         {/* Packet feed panel - hidden when full screen */}
         <div
           className={cn(
-            'overflow-hidden transition-all duration-200',
-            fullScreen ? 'w-0' : 'w-[24rem] xl:w-[38rem]'
+            'shrink-0 overflow-hidden transition-all duration-200',
+            // Othex 1.2.0: about 38% of the width, 320 to 560 px, instead of jumping 384 -> 608
+            fullScreen ? 'w-0' : 'w-[clamp(320px,38%,560px)]'
           )}
+          data-testid="viz-packet-pane"
         >
           <div className="h-full flex flex-col">
-            <div className="px-3 py-2 border-b border-border text-sm font-medium text-muted-foreground">
-              Packet Feed
-            </div>
+            <div className="px-3 py-2 text-sm text-muted-foreground">Packets</div>
             <div className="flex-1 overflow-hidden">
               <RawPacketList
                 packets={packets}

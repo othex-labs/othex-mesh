@@ -21,7 +21,13 @@ import { SecurityWarningModal } from './SecurityWarningModal';
 import { Toaster } from './ui/sonner';
 import { ShellBanners } from '../othex/ReadOnlyBanner'; // Othex
 import { PageSkeleton } from '../othex/ui'; // Othex
-import { navigateOthex, OthexMobileNav, OthexPageHost, useOthexShell } from '../othex/nav'; // Othex: sections + pages
+import {
+  navigateOthex,
+  OthexMobileNav,
+  OthexPageHost,
+  OthexShellProvider,
+  useOthexShell,
+} from '../othex/nav'; // Othex: sections + pages
 import { navigateFromLayer } from '../othex/backClose'; // Othex
 import { isConversationPaneVisible } from '../othex/navStore'; // Othex: same rule feeds unread tracking
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from './ui/sheet';
@@ -36,6 +42,7 @@ import type { CrackerPanelProps } from './CrackerPanel';
 import type { SearchViewProps } from './SearchView';
 import type { SettingsModalProps } from './SettingsModal';
 import { cn } from '@/lib/utils';
+import { isPhoneNav, usePhoneNav } from '../othex/layout'; // Othex
 
 const SettingsModal = lazy(() =>
   import('./SettingsModal').then((m) => ({ default: m.SettingsModal }))
@@ -45,23 +52,6 @@ const CrackerPanel = lazy(() =>
 );
 /** Othex: the tab bar is 56px plus the safe area; toasts sit just above it. */
 const TOAST_ABOVE_TABS = 'calc(64px + env(safe-area-inset-bottom, 0px))';
-const NARROW_QUERY = '(max-width: 767px)';
-
-/** Othex: below 768px the app uses the bottom tab bar. */
-function useNarrowLayout(): boolean {
-  const [narrow, setNarrow] = useState(
-    () => typeof window !== 'undefined' && !!window.matchMedia?.(NARROW_QUERY).matches
-  );
-  useEffect(() => {
-    const mql = window.matchMedia?.(NARROW_QUERY);
-    if (!mql) return;
-    const onChange = () => setNarrow(mql.matches);
-    onChange();
-    mql.addEventListener?.('change', onChange);
-    return () => mql.removeEventListener?.('change', onChange);
-  }, []);
-  return narrow;
-}
 
 const SearchView = lazy(() => import('./SearchView').then((m) => ({ default: m.SearchView })));
 
@@ -139,7 +129,8 @@ export function AppShell({
 }: AppShellProps) {
   const swipeHandlers = useSwipeable({
     onSwipedRight: ({ initial }) => {
-      if (initial[0] < 30 && !sidebarOpen && window.innerWidth < 768) {
+      // Othex: wherever the drawer stands in for the sidebar (compact landscape too)
+      if (initial[0] < 30 && !sidebarOpen && isPhoneNav()) {
         onSidebarOpenChange(true);
       }
     },
@@ -185,7 +176,7 @@ export function AppShell({
     crackerMounted.current = true;
   }
 
-  const narrowLayout = useNarrowLayout(); // Othex
+  const narrowLayout = usePhoneNav(); // Othex: bottom tab bar showing
   // Position toasts below the conversation header when in chat, otherwise below the status bar
   const TOAST_TOP_PADDING = 10;
   const [toastTopOffset, setToastTopOffset] = useState<number | undefined>(undefined);
@@ -208,22 +199,14 @@ export function AppShell({
 
   const settingsSidebarContent = (
     <nav
-      className="sidebar w-60 h-full min-h-0 overflow-hidden bg-card border-r border-border flex flex-col"
+      className="sidebar w-60 h-full min-h-0 overflow-hidden bg-card flex flex-col"
       aria-label="Settings"
     >
-      <div className="flex justify-between items-center px-3 py-2.5 border-b border-border">
-        <h2 className="text-[0.625rem] uppercase tracking-wider text-muted-foreground font-medium">
+      {/* Othex 1.2.0: just the title; the top bar's Back to Chat is the one way out */}
+      <div className="px-3 pt-3 pb-1">
+        <h2 className="text-[0.625rem] uppercase tracking-wider text-muted-foreground font-normal">
           Settings
         </h2>
-        <button
-          type="button"
-          onClick={onCloseSettingsView}
-          className="flex min-h-[44px] items-center gap-1 rounded-[10px] bg-primary px-3 text-xs text-primary-foreground hover:bg-primary/90 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          title="Back to conversations"
-          aria-label="Back to conversations"
-        >
-          &larr; Back to Chat
-        </button>
       </div>
       <div className="flex-1 min-h-0 overflow-y-auto py-1 [contain:layout_paint]">
         {SETTINGS_SECTION_ORDER.map((section) => {
@@ -286,12 +269,16 @@ export function AppShell({
         settingsMode={showSettings}
         onSettingsClick={onToggleSettingsView}
         onMenuClick={showSettings ? undefined : () => onSidebarOpenChange(true)}
+        onStatusClick={() => navigateOthex('network')}
       />
       <div data-toast-anchor="statusbar" aria-hidden="true" />
       <ShellBanners /* Othex: server down, listen-only, queue held */ />
 
       <div className="flex flex-1 overflow-hidden">
-        <div className="hidden md:block min-h-0 overflow-hidden">{activeSidebarContent}</div>
+        {/* Othex: on a short landscape screen the sidebar moves into the drawer */}
+        <div className="hidden md:block [@media(max-width:1023px)_and_(max-height:499px)]:hidden min-h-0 overflow-hidden">
+          {activeSidebarContent}
+        </div>
 
         <Sheet open={sidebarOpen} onOpenChange={onSidebarOpenChange}>
           <SheetContent
@@ -312,72 +299,76 @@ export function AppShell({
                 health={statusProps.health}
                 config={statusProps.config}
                 onSettingsClick={() => navigateFromLayer(() => navigateOthex('settings'))}
+                onClose={() => onSidebarOpenChange(false)}
               />
               <div className="min-h-0 flex-1 overflow-hidden">{activeSidebarContent}</div>
             </div>
           </SheetContent>
         </Sheet>
 
-        <main id="main-content" className="flex-1 flex flex-col bg-background min-w-0">
-          <div
-            className={cn(
-              'flex-1 flex flex-col min-h-0',
-              (!isConversationPaneVisible(othex.route, showSettings) /* Othex */ ||
-                conversationPaneProps.activeConversation?.type === 'search') &&
-                'hidden'
-            )}
-          >
-            <ConversationPane {...conversationPaneProps} />
-          </div>
-
-          {searchMounted.current && (
+        <OthexShellProvider shell={othex.shell} /* Othex: packet details' Open chat too */>
+          <main id="main-content" className="flex-1 flex flex-col bg-background min-w-0">
             <div
               className={cn(
                 'flex-1 flex flex-col min-h-0',
-                (conversationPaneProps.activeConversation?.type !== 'search' ||
-                  showSettings ||
-                  othex.route !== null) /* Othex */ &&
+                (!isConversationPaneVisible(othex.route, showSettings) /* Othex */ ||
+                  conversationPaneProps.activeConversation?.type === 'search') &&
                   'hidden'
               )}
             >
-              <Suspense fallback={<PageSkeleton label="Loading search" />}>
-                <SearchView {...searchProps} />
-              </Suspense>
+              <ConversationPane {...conversationPaneProps} />
             </div>
-          )}
 
-          <OthexPageHost
-            route={othex.route}
-            shell={othex.shell}
-            hidden={showSettings} /* Othex */
-          />
-
-          {showSettings && (
-            <div className="flex-1 flex flex-col min-h-0">
-              <div className="flex-1 min-h-0 overflow-hidden">
-                <Suspense fallback={<PageSkeleton label="Loading settings" />}>
-                  <SettingsModal
-                    {...settingsProps}
-                    open={showSettings}
-                    pageMode
-                    externalSidebarNav
-                    desktopSection={settingsSection}
-                    onClose={onCloseSettingsView}
-                    onLocalLabelChange={onLocalLabelChange}
-                  />
+            {searchMounted.current && (
+              <div
+                className={cn(
+                  'flex-1 flex flex-col min-h-0',
+                  (conversationPaneProps.activeConversation?.type !== 'search' ||
+                    showSettings ||
+                    othex.route !== null) /* Othex */ &&
+                    'hidden'
+                )}
+              >
+                <Suspense fallback={<PageSkeleton label="Loading search" />}>
+                  <SearchView {...searchProps} />
                 </Suspense>
               </div>
-            </div>
-          )}
-        </main>
+            )}
+
+            <OthexPageHost
+              route={othex.route}
+              shell={othex.shell}
+              hidden={showSettings} /* Othex */
+            />
+
+            {showSettings && (
+              <div className="flex-1 flex flex-col min-h-0">
+                <div className="flex-1 min-h-0 overflow-hidden">
+                  <Suspense fallback={<PageSkeleton label="Loading settings" />}>
+                    <SettingsModal
+                      {...settingsProps}
+                      open={showSettings}
+                      pageMode
+                      externalSidebarNav
+                      desktopSection={settingsSection}
+                      onClose={onCloseSettingsView}
+                      onLocalLabelChange={onLocalLabelChange}
+                    />
+                  </Suspense>
+                </div>
+              </div>
+            )}
+          </main>
+        </OthexShellProvider>
       </div>
       <OthexMobileNav shell={othex.shell} route={othex.route} /* Othex */ />
 
       <div
         className={cn(
-          'border-t border-border bg-background transition-all duration-200 overflow-hidden',
+          'bg-surface-1 transition-all duration-200 overflow-hidden',
           showCracker ? 'h-[275px]' : 'h-0'
         )}
+        data-testid="cracker-drawer"
       >
         {crackerMounted.current && (
           <Suspense

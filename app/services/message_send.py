@@ -11,6 +11,7 @@ from meshcore import EventType
 
 from app.models import ResendChannelMessageResponse
 from app.radio import RadioOperationBusyError
+from app.radio_sync import othex_slots_before_send
 from app.region_scope import is_unscoped, normalize_region_scope
 from app.repository import (
     AppSettingsRepository,
@@ -76,6 +77,27 @@ def _othex_is_deleted(message_id: int | None) -> bool:
     from app.othex.msgdelete import is_deleted
 
     return is_deleted(message_id)
+
+
+def _othex_route_sent(contact_data: dict, add_result: Any, on_radio: dict | None) -> dict:
+    """Othex 1.2.0: the contact whose route the radio sent on. Ours once the radio
+    took it; when it did not, the radio's own copy (as last read), else the key
+    alone, so the stats say the route is not known rather than the one tried."""
+    if add_result is not None and getattr(add_result, "type", None) != EventType.ERROR:
+        return contact_data
+    if isinstance(on_radio, dict):
+        return on_radio
+    return {"public_key": contact_data.get("public_key")}
+
+
+def _othex_note_dm_route(message_id: int, sent_to: dict | None, result: Any) -> None:
+    """Othex: note the route this DM went out on, for the delivery stats."""
+    try:
+        from app.othex.meshobs import note_dm_route
+
+        note_dm_route(message_id, sent_to, result)
+    except Exception:  # noqa: BLE001 - stats never break a send
+        logger.debug("Othex: DM route note failed", exc_info=True)
 
 
 def _othex_sender_name(message, radio_name: str) -> str:
@@ -375,6 +397,7 @@ async def send_channel_message_with_effective_scope(
                     ),
                 )
 
+        await othex_slots_before_send(radio_manager, mc, channel_key)
         channel_slot, needs_configure, evicted_channel_key = radio_manager.plan_channel_send_slot(
             channel_key,
             preferred_slot=temp_radio_slot,
@@ -624,10 +647,12 @@ async def _apply_direct_message_ack_tracking(
     message_id: int,
     track_pending_ack_fn: TrackAckFn,
     broadcast_fn: BroadcastFn,
+    sent_to: dict | None = None,
 ) -> int:
     ack_code = _extract_expected_ack_code(result)
     if not ack_code:
         return 0
+    _othex_note_dm_route(message_id, sent_to, result)
 
     timeout_ms = _get_ack_tracking_timeout_ms(result)
     matched_immediately = track_pending_ack_fn(ack_code, message_id, timeout_ms) is True
@@ -661,6 +686,7 @@ async def _retry_direct_message_until_acked(
 ) -> None:
     next_wait_timeout_ms = wait_timeout_ms
     attempt = 1
+    sent_to: dict | None = None
     while attempt < DM_SEND_MAX_ATTEMPTS:
         await sleep_fn((next_wait_timeout_ms / 1000) * DM_RETRY_WAIT_MARGIN)
         if await _is_message_acked(message_id=message_id, message_repository=message_repository):
@@ -680,9 +706,9 @@ async def _retry_direct_message_until_acked(
                         contact.public_key[:12],
                         add_result.payload,
                     )
-                cached_contact = mc.get_contact_by_key_prefix(contact.public_key[:12])
-                if not cached_contact:
-                    cached_contact = contact_data
+                on_radio = mc.get_contact_by_key_prefix(contact.public_key[:12])
+                cached_contact = on_radio or contact_data
+                sent_to = _othex_route_sent(contact_data, add_result, on_radio)
 
                 if attempt == DM_SEND_MAX_ATTEMPTS - 1:
                     reset_result = await mc.commands.reset_path(contact.public_key)
@@ -771,6 +797,7 @@ async def _retry_direct_message_until_acked(
             message_id=message_id,
             track_pending_ack_fn=track_pending_ack_fn,
             broadcast_fn=broadcast_fn,
+            sent_to=sent_to,
         )
         if ack_count > 0:
             return
@@ -802,6 +829,7 @@ async def send_direct_message_to_contact(
     sender_timestamp: int | None = None
     message = None
     result = None
+    sent_to: dict | None = None
     try:
         async with radio_manager.radio_operation("send_direct_message") as mc:
             logger.debug("Ensuring contact %s is on radio before sending", contact.public_key[:12])
@@ -809,9 +837,9 @@ async def send_direct_message_to_contact(
             if add_result.type == EventType.ERROR:
                 logger.warning("Failed to add contact to radio: %s", add_result.payload)
 
-            cached_contact = mc.get_contact_by_key_prefix(contact.public_key[:12])
-            if not cached_contact:
-                cached_contact = contact_data
+            on_radio = mc.get_contact_by_key_prefix(contact.public_key[:12])
+            cached_contact = on_radio or contact_data
+            sent_to = _othex_route_sent(contact_data, add_result, on_radio)
 
             logger.info("Sending direct message to %s", contact.public_key[:12])
             sent_at = int(now_fn())
@@ -878,6 +906,7 @@ async def send_direct_message_to_contact(
         message_id=message.id,
         track_pending_ack_fn=track_pending_ack_fn,
         broadcast_fn=broadcast_fn,
+        sent_to=sent_to,
     )
     if ack_count > 0:
         message.acked = ack_count

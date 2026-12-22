@@ -1,9 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 // Othex: the radio's lists are locked until the server says otherwise; these tests run unlocked.
+const lookups = vi.hoisted(() => ({ on: false }));
 vi.mock('../othex/networkApi', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../othex/networkApi')>()),
   useRadioListsLock: () => null,
+  useAnalyzerLookupsOn: () => lookups.on,
 }));
 
 // Othex: radio actions ask first; these tests answer yes.
@@ -260,6 +262,12 @@ describe('RepeaterDashboard', () => {
 
     expect(screen.getByText('Notifications On')).toBeInTheDocument();
     expect(defaultProps.onToggleNotifications).toHaveBeenCalledTimes(1);
+    // Phones show a short "On" instead of hiding the state; the button stays 44 px.
+    const onShort = screen.getByText('On');
+    expect(onShort).toHaveClass('md:hidden');
+    expect(onShort.parentElement).not.toHaveClass('hidden');
+    const button = onShort.closest('button')!;
+    expect(button).toHaveClass('h-11', 'min-w-11');
   });
 
   it('shows login error when present', () => {
@@ -601,6 +609,45 @@ describe('RepeaterDashboard', () => {
     // The trace button has title "Direct Trace"
     fireEvent.click(screen.getByTitle('Direct Trace'));
     expect(defaultProps.onTrace).toHaveBeenCalledTimes(1);
+  });
+
+  it('header actions are 44 px targets with plain labels', () => {
+    render(<RepeaterDashboard {...defaultProps} />);
+
+    const actions = screen.getByTestId('othex-repeater-actions');
+    for (const name of ['Find path', 'Direct Trace', 'Favorite chat', 'Delete']) {
+      const button = within(actions).getByRole('button', { name });
+      expect(button.className).toContain('h-11');
+      expect(button.className).not.toMatch(/font-(bold|semibold)/);
+    }
+    expect(within(actions).getByRole('button', { name: 'Favorite chat' })).toHaveAttribute(
+      'aria-pressed',
+      'false'
+    );
+  });
+
+  it('View node opens the node page; the analyzer link waits for lookups', async () => {
+    const { getOthexRoute, resetOthexNavForTests } = await import('../othex/navStore');
+    lookups.on = false;
+    const { unmount } = render(<RepeaterDashboard {...defaultProps} />);
+    expect(screen.queryByRole('link', { name: 'Open in mesh analyzer' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'View node' }));
+    expect(getOthexRoute()).toEqual({ page: 'node', arg: REPEATER_KEY });
+    resetOthexNavForTests();
+    unmount();
+
+    lookups.on = true;
+    render(<RepeaterDashboard {...defaultProps} />);
+    const link = screen.getByRole('link', { name: 'Open in mesh analyzer' });
+    expect(link).toHaveAttribute('href', expect.stringContaining(REPEATER_KEY));
+    // The shared AnalyzerLink: new tab, no referrer, a 44 px icon button here.
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    expect(link).toHaveAttribute('title', 'Open in mesh analyzer');
+    expect(link.className).toContain('h-11');
+    expect(link.className).toContain('w-11');
+    expect(link.className).toContain('min-h-[44px]');
+    lookups.on = false;
   });
 
   it('console shows placeholder when empty', () => {

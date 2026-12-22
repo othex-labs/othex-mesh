@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState, useMemo, useRef, useCallback, useReducer } from 'react';
+import { useEffect, useState, useMemo, useRef, useCallback, useReducer } from 'react';
 import {
   MapContainer,
   TileLayer,
@@ -19,7 +19,7 @@ import 'leaflet/dist/leaflet.css';
 import type { Contact, RadioConfig } from '../types';
 import { formatTime } from '../utils/messageParser';
 import { isValidLocation } from '../utils/pathUtils';
-import { CONTACT_TYPE_REPEATER } from '../types';
+import { CONTACT_TYPE_REPEATER, CONTACT_TYPE_ROOM } from '../types';
 import {
   parsePacket,
   getPacketLabel,
@@ -38,6 +38,11 @@ import {
   hoursForWindow,
   type MapLinkEnd,
 } from '../othex/MapLinks'; // Othex: SNR links
+import { othexApi, useOthexData } from '../othex/networkApi';
+import { QUALITY_COLORS, QUALITY_LABELS, snrQuality, type SnrQuality } from '../othex/format';
+import { MAP_CONTROL_CSS } from './mapControlCss';
+
+export { MAP_CONTROL_CSS };
 
 interface MapViewProps {
   contacts: Contact[];
@@ -49,6 +54,8 @@ interface MapViewProps {
   /** When provided, the contact name in each popup becomes a clickable link
    *  that opens the conversation for that contact (DM, repeater, or room). */
   onSelectContact?: (contact: Contact) => void;
+  /** Othex: page title shown in the map's own one-row header with the count. */
+  title?: string;
 }
 
 // --- Tile layer presets ---
@@ -258,32 +265,10 @@ function MapSizeWatcher({ redrawKey }: { redrawKey: string }) {
 // Othex: the "Heard since" chips become 44 px pills under the Othex theme;
 // the classic theme keeps its compact chips.
 const SINCE_CHIP =
-  'rounded px-1.5 py-0.5 text-[0.625rem] uppercase tracking-wider transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [[data-theme=othex]_&]:inline-flex [[data-theme=othex]_&]:min-h-11 [[data-theme=othex]_&]:min-w-11 [[data-theme=othex]_&]:items-center [[data-theme=othex]_&]:justify-center [[data-theme=othex]_&]:rounded-full [[data-theme=othex]_&]:px-3 [[data-theme=othex]_&]:text-sm [[data-theme=othex]_&]:normal-case [[data-theme=othex]_&]:tracking-normal';
+  'rounded px-1.5 py-0.5 text-[0.625rem] uppercase tracking-wider transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [[data-theme=othex]_&]:inline-flex [[data-theme=othex]_&]:min-h-11 [[data-theme=othex]_&]:min-w-11 [[data-theme=othex]_&]:items-center [[data-theme=othex]_&]:justify-center [[data-theme=othex]_&]:rounded-full [[data-theme=othex]_&]:px-2 [[data-theme=othex]_&]:text-sm [[data-theme=othex]_&]:normal-case [[data-theme=othex]_&]:tracking-normal';
 const SINCE_CHIP_ON =
   'bg-primary/10 text-primary font-medium [[data-theme=othex]_&]:bg-[hsl(var(--othex-button))] [[data-theme=othex]_&]:text-[hsl(var(--othex-button-foreground))] [[data-theme=othex]_&]:font-normal';
 const SINCE_CHIP_OFF = 'bg-muted hover:bg-accent [[data-theme=othex]_&]:bg-surface-2';
-
-const MAP_CONTROL_CSS = `
-.ox-map .leaflet-container { font-family: inherit; }
-.ox-map .leaflet-bar { border: none; box-shadow: none; border-radius: var(--othex-radius, 10px); overflow: hidden; }
-.ox-map .leaflet-bar a { width: 44px; height: 44px; line-height: 44px; font-size: 20px; font-weight: 400; background: hsl(var(--card)); color: hsl(var(--foreground)); border-bottom: none; }
-.ox-map .leaflet-bar a:hover, .ox-map .leaflet-bar a:focus-visible { background: hsl(var(--accent)); color: hsl(var(--accent-foreground)); }
-.ox-map .leaflet-bar a.leaflet-disabled { background: hsl(var(--card)); color: hsl(var(--muted-foreground) / 0.45); }
-.ox-map .leaflet-control-layers { background: hsl(var(--card)); color: hsl(var(--foreground)); border: none; box-shadow: none; border-radius: var(--othex-radius, 10px); }
-.ox-map .leaflet-control-layers-toggle { width: 44px; height: 44px; background-size: 22px 22px; }
-.ox-map[data-map-tone='dark'] .leaflet-control-layers-toggle { filter: invert(0.7); }
-.ox-map .leaflet-control-layers-expanded { padding: 4px 12px; }
-.ox-map .leaflet-control-layers-base label { display: flex; align-items: center; min-height: 44px; margin: 0; }
-.ox-map .leaflet-control-layers-base label > span, .ox-map .leaflet-control-layers-base label > div { display: flex; align-items: center; gap: 8px; }
-.ox-map .leaflet-control-layers-selector { margin: 0; top: 0; accent-color: hsl(var(--primary)); }
-.ox-map .leaflet-control-layers-separator { display: none; }
-.ox-map .leaflet-control-attribution { background: hsl(var(--card) / 0.8); color: hsl(var(--muted-foreground)); }
-.ox-map .leaflet-control-attribution a { color: hsl(var(--primary)); }
-.ox-map .leaflet-popup-content-wrapper, .ox-map .leaflet-popup-tip { background: hsl(var(--popover)); color: hsl(var(--popover-foreground)); box-shadow: none; }
-.ox-map .leaflet-container a.leaflet-popup-close-button { color: hsl(var(--muted-foreground)); }
-.ox-map .othex-map-arrow { background: none; border: none; }
-.ox-map .othex-dark-tiles { filter: invert(1) hue-rotate(180deg) brightness(0.8) contrast(0.85) saturate(0.5); }
-`;
 
 /**
  * Leaflet-internal companion component: listens for base-layer changes driven
@@ -331,6 +316,28 @@ const MAP_RECENCY_COLORS = {
 } as const;
 const MAP_MARKER_STROKE = '#0f172a';
 const MAP_REPEATER_RING = '#f8fafc';
+/** Invisible tap circle around each marker: 32 px across, over the link corridors. */
+export const MAP_MARKER_HIT_RADIUS = 16;
+
+// Othex: "Color by signal" paints markers by our last-leg SNR (shared 5/-5 bands).
+const MAP_SIGNAL_STORAGE_KEY = 'othex-map-color-by-signal';
+const MAP_SIGNAL_REFRESH_MS = 5 * 60_000;
+const MAP_CHECKBOX = 'rounded border-border accent-[hsl(var(--accent-teal))]';
+
+function readColorBySignal(): boolean {
+  try {
+    return localStorage.getItem(MAP_SIGNAL_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+/** Popup action that opens the conversation, named for the contact type. */
+export function openContactLabel(type: number): string {
+  if (type === CONTACT_TYPE_REPEATER) return 'Open repeater';
+  if (type === CONTACT_TYPE_ROOM) return 'Open room';
+  return 'Open chat';
+}
 
 // --- "Heard since" filter ---
 // Relative presets mirror the marker recency legend so the chips and the dot
@@ -710,6 +717,7 @@ export function MapView({
   blockedKeys,
   blockedNames,
   onSelectContact,
+  title,
 }: MapViewProps) {
   const rawPackets = useRawPackets();
   const [sinceId, setSinceId] = useState<MapSinceId>(getSavedSinceId);
@@ -778,6 +786,16 @@ export function MapView({
       localStorage.removeItem(LEGACY_DARK_MAP_STORAGE_KEY);
     } catch {
       // localStorage may be disabled; selection stays in memory only.
+    }
+  }, []);
+
+  const [colorBySignal, setColorBySignalState] = useState(readColorBySignal);
+  const setColorBySignal = useCallback((on: boolean) => {
+    setColorBySignalState(on);
+    try {
+      localStorage.setItem(MAP_SIGNAL_STORAGE_KEY, on ? '1' : '0');
+    } catch {
+      // localStorage may be disabled; the choice stays in memory only.
     }
   }, []);
 
@@ -1074,6 +1092,27 @@ export function MapView({
   }, [mappableContacts, myLatLon, config]);
   const linkHours = hoursForWindow(sinceCutoffSec, nowSec);
 
+  // Othex: our last-leg SNR per node, fetched only while "Color by signal" is on.
+  const signalDays = Math.min(90, Math.max(1, Math.ceil(linkHours / 24)));
+  const signalNodes = useOthexData(
+    (signal) => othexApi.nodes(signalDays, signal),
+    [signalDays],
+    MAP_SIGNAL_REFRESH_MS,
+    { key: String(signalDays), paused: !colorBySignal }
+  );
+  const snrByKey = useMemo(() => {
+    if (!colorBySignal || !signalNodes.data) return null;
+    const map = new Map<string, number | null>();
+    for (const node of signalNodes.data) {
+      if (node.public_key) map.set(node.public_key.toLowerCase(), node.snr);
+    }
+    return map;
+  }, [colorBySignal, signalNodes.data]);
+  const markerFill = (contact: Contact) =>
+    snrByKey
+      ? QUALITY_COLORS[snrQuality(snrByKey.get(contact.public_key.toLowerCase()))]
+      : getMarkerColor(contact.last_seen);
+
   const includesFocusedOutsideWindow =
     focusedContact != null && !isWithinSinceWindow(focusedContact.last_seen);
 
@@ -1181,11 +1220,33 @@ export function MapView({
       </span>
     </div>
   );
+  const signalLegend = (
+    <div
+      className="flex flex-wrap items-center gap-x-3 gap-y-1"
+      role="group"
+      aria-label="Marker signal legend"
+    >
+      {(Object.keys(QUALITY_COLORS) as SnrQuality[]).map((q) => (
+        <span key={q} className="flex items-center gap-1">
+          <span
+            className="w-3 h-3 rounded-full"
+            style={{ backgroundColor: QUALITY_COLORS[q] }}
+            aria-hidden="true"
+          />{' '}
+          {QUALITY_LABELS[q]}
+        </span>
+      ))}
+    </div>
+  );
+  const markerLegend = colorBySignal ? signalLegend : recencyLegend;
   const repeaterLegend = (
     <span className="flex items-center gap-1">
       <span
         className="w-3 h-3 rounded-full border-2"
-        style={{ borderColor: MAP_REPEATER_RING, backgroundColor: MAP_RECENCY_COLORS.today }}
+        style={{
+          borderColor: MAP_REPEATER_RING,
+          backgroundColor: colorBySignal ? QUALITY_COLORS.good : MAP_RECENCY_COLORS.today,
+        }}
         aria-hidden="true"
       />{' '}
       repeater
@@ -1194,54 +1255,60 @@ export function MapView({
 
   return (
     <div className="flex flex-col h-full">
-      {/* Info bar: stacks vertically on narrow viewports (info label, legend
-          row, controls row) so nothing truncates; flattens to a single row
-          with right-aligned cluster at md and up. */}
-      <div className="px-4 py-2 bg-muted/50 text-xs text-muted-foreground flex flex-col gap-1 md:flex-row md:items-center md:justify-between md:gap-3">
-        <span>{infoLabel}</span>
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 md:justify-end">
-          {
-            !showPackets &&
-              !small &&
-              recencyLegend /* Othex: in the legend sheet on small screens */
-          }
-          {showPackets && (
-            <>
-              <span className="flex items-center gap-1">
-                <span
-                  className="w-2 h-2 rounded-full"
-                  style={{ backgroundColor: PARTICLE_COLOR_MAP['AD'] }}
-                  aria-hidden="true"
-                />
-                Ad
-              </span>
-              <span className="flex items-center gap-1">
-                <span
-                  className="w-2 h-2 rounded-full"
-                  style={{ backgroundColor: PARTICLE_COLOR_MAP['GT'] }}
-                  aria-hidden="true"
-                />
-                Ch
-              </span>
-              <span className="flex items-center gap-1">
-                <span
-                  className="w-2 h-2 rounded-full"
-                  style={{ backgroundColor: PARTICLE_COLOR_MAP['DM'] }}
-                  aria-hidden="true"
-                />
-                DM
-              </span>
-              <span className="flex items-center gap-1">
-                <span
-                  className="w-2 h-2 rounded-full"
-                  style={{ backgroundColor: PARTICLE_COLOR_MAP['ACK'] }}
-                  aria-hidden="true"
-                />
-                ACK
-              </span>
-            </>
-          )}
-          {!small && repeaterLegend}
+      {/* Othex: one 44 px header (title and count, legends from 640 px), then
+          one compact controls row that wraps: time presets first, then Custom,
+          packets and signal. About 92 px on short landscape screens, 140 px
+          at 320 px wide. */}
+      <div className="bg-muted/50 text-xs text-muted-foreground">
+        <div className="flex min-h-11 flex-wrap items-center gap-x-3 gap-y-0.5 px-4 py-1">
+          {title && <h2 className="text-base text-foreground">{title}</h2>}
+          <span className="min-w-0">{infoLabel}</span>
+          <div className="ml-auto flex flex-wrap items-center gap-x-3 gap-y-1 empty:hidden">
+            {
+              !showPackets &&
+                !small &&
+                markerLegend /* Othex: in the legend sheet on small screens */
+            }
+            {showPackets && (
+              <>
+                <span className="flex items-center gap-1">
+                  <span
+                    className="w-2 h-2 rounded-full"
+                    style={{ backgroundColor: PARTICLE_COLOR_MAP['AD'] }}
+                    aria-hidden="true"
+                  />
+                  Ad
+                </span>
+                <span className="flex items-center gap-1">
+                  <span
+                    className="w-2 h-2 rounded-full"
+                    style={{ backgroundColor: PARTICLE_COLOR_MAP['GT'] }}
+                    aria-hidden="true"
+                  />
+                  Ch
+                </span>
+                <span className="flex items-center gap-1">
+                  <span
+                    className="w-2 h-2 rounded-full"
+                    style={{ backgroundColor: PARTICLE_COLOR_MAP['DM'] }}
+                    aria-hidden="true"
+                  />
+                  DM
+                </span>
+                <span className="flex items-center gap-1">
+                  <span
+                    className="w-2 h-2 rounded-full"
+                    style={{ backgroundColor: PARTICLE_COLOR_MAP['ACK'] }}
+                    aria-hidden="true"
+                  />
+                  ACK
+                </span>
+              </>
+            )}
+            {!small && repeaterLegend}
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-2 pb-1 md:px-4">
           {/* "Heard since" filter. Hidden in discovery mode, which selects
               nodes by live traffic rather than by recency. */}
           {!(showPackets && discoveryMode) && (
@@ -1250,7 +1317,7 @@ export function MapView({
               role="group"
               aria-label="Show nodes heard since"
             >
-              <span className="text-[0.6875rem] text-muted-foreground [[data-theme=othex]_&]:text-sm">
+              <span className="text-[0.6875rem] text-muted-foreground max-[359px]:sr-only [[data-theme=othex]_&]:text-sm">
                 Since
               </span>
               {MAP_SINCE_PRESETS.map((preset) => (
@@ -1279,7 +1346,7 @@ export function MapView({
                     value={customSince}
                     onChange={(e) => setCustomSince(e.target.value)}
                     aria-label="Show nodes heard since (local time)"
-                    className="rounded border border-input bg-background px-1.5 py-0.5 text-[0.6875rem] text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className="rounded border border-input bg-background px-1.5 py-0.5 text-[0.6875rem] text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring [[data-theme=othex]_&]:min-h-11 [[data-theme=othex]_&]:rounded-othex [[data-theme=othex]_&]:border-0 [[data-theme=othex]_&]:bg-surface-2 [[data-theme=othex]_&]:px-2 [[data-theme=othex]_&]:text-sm"
                   />
                   {customSince && (
                     <button
@@ -1299,7 +1366,7 @@ export function MapView({
               type="checkbox"
               checked={showPackets}
               onChange={(e) => setShowPackets(e.target.checked)}
-              className="rounded border-border"
+              className={MAP_CHECKBOX}
             />
             <span className="text-[0.6875rem] [[data-theme=othex]_&]:text-sm">
               Visualize packets
@@ -1311,12 +1378,30 @@ export function MapView({
                 type="checkbox"
                 checked={discoveryMode}
                 onChange={(e) => setDiscoveryMode(e.target.checked)}
-                className="rounded border-border"
+                className={MAP_CHECKBOX}
               />
               <span className="text-[0.6875rem] [[data-theme=othex]_&]:text-sm">
                 Discover nodes
               </span>
             </label>
+          )}
+          <label className="flex items-center gap-1.5 cursor-pointer [[data-theme=othex]_&]:min-h-11 [[data-theme=othex]_&]:text-sm">
+            <input
+              type="checkbox"
+              checked={colorBySignal}
+              onChange={(e) => setColorBySignal(e.target.checked)}
+              className={MAP_CHECKBOX}
+            />
+            <span className="text-[0.6875rem] [[data-theme=othex]_&]:text-sm">Color by signal</span>
+          </label>
+          {colorBySignal && signalNodes.error && (
+            <button
+              type="button"
+              onClick={signalNodes.retry}
+              className={cn(SINCE_CHIP, SINCE_CHIP_OFF)}
+            >
+              Signal unavailable, retry
+            </button>
           )}
         </div>
       </div>
@@ -1387,64 +1472,83 @@ export function MapView({
               />
             ))}
 
+          {/* Visible dots first, then their invisible tap circles on top, so
+              every dot has the same 32 px target above the link corridors. */}
           {mappableContacts.map((contact) => {
             const isRepeater = contact.type === CONTACT_TYPE_REPEATER;
-            const color = getMarkerColor(contact.last_seen);
+            return (
+              <CircleMarker
+                key={`dot:${contact.public_key}`}
+                center={[contact.lat!, contact.lon!]}
+                radius={isRepeater ? 10 : 7}
+                interactive={false}
+                pathOptions={{
+                  color: isRepeater ? MAP_REPEATER_RING : MAP_MARKER_STROKE,
+                  fillColor: markerFill(contact),
+                  fillOpacity: 0.9,
+                  weight: isRepeater ? 3 : 2,
+                }}
+              />
+            );
+          })}
+          {mappableContacts.map((contact) => {
+            const isRepeater = contact.type === CONTACT_TYPE_REPEATER;
+            const snr = snrByKey?.get(contact.public_key.toLowerCase());
             const displayName = contact.name || contact.public_key.slice(0, 12);
             const lastHeardLabel =
               contact.last_seen != null
                 ? formatTime(contact.last_seen)
                 : 'Never heard by this server';
-            const radius = isRepeater ? 10 : 7;
 
             return (
-              <Fragment key={contact.public_key}>
-                <CircleMarker
-                  key={contact.public_key}
-                  ref={(ref) => setMarkerRef(contact.public_key, ref)}
-                  eventHandlers={markerHandlers(contact.public_key) /* Othex */}
-                  center={[contact.lat!, contact.lon!]}
-                  radius={radius}
-                  pathOptions={{
-                    color: isRepeater ? MAP_REPEATER_RING : MAP_MARKER_STROKE,
-                    fillColor: color,
-                    fillOpacity: 0.9,
-                    weight: isRepeater ? 3 : 2,
-                  }}
-                >
-                  <Popup>
-                    <div className="text-sm">
-                      <div className="font-medium flex items-center gap-1">
-                        {isRepeater && (
-                          <span title="Repeater" aria-hidden="true">
-                            🛜
-                          </span>
-                        )}
-                        {onSelectContact ? (
-                          <button
-                            type="button"
-                            className="p-0 bg-transparent border-0 font-inherit text-primary underline hover:text-primary/80 cursor-pointer"
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              onSelectContact(contact);
-                            }}
-                            title={`Open conversation with ${displayName}`}
-                          >
-                            {displayName}
-                          </button>
-                        ) : (
-                          displayName
-                        )}
+              <CircleMarker
+                key={contact.public_key}
+                ref={(ref) => setMarkerRef(contact.public_key, ref)}
+                eventHandlers={markerHandlers(contact.public_key) /* Othex */}
+                center={[contact.lat!, contact.lon!]}
+                radius={MAP_MARKER_HIT_RADIUS}
+                pathOptions={{ stroke: false, fillColor: '#000', fillOpacity: 0 }}
+              >
+                <Popup>
+                  <div className="max-w-[15rem] text-sm">
+                    <div className="flex items-start gap-1 text-foreground [overflow-wrap:anywhere]">
+                      {isRepeater && (
+                        <span title="Repeater" aria-hidden="true">
+                          🛜
+                        </span>
+                      )}
+                      <span className="min-w-0">{displayName}</span>
+                    </div>
+                    <div className="text-xs text-muted-foreground mt-1">
+                      Last heard: {lastHeardLabel}
+                    </div>
+                    {snrByKey && (
+                      <div className="text-xs text-muted-foreground mt-1">
+                        {snr != null ? `Last SNR ${snr.toFixed(1)} dB` : 'No signal reading'}
                       </div>
-                      <div className="text-xs text-gray-500 mt-1">Last heard: {lastHeardLabel}</div>
-                      <div className="text-xs text-gray-400 mt-1 font-mono">
-                        {contact.lat!.toFixed(5)}, {contact.lon!.toFixed(5)}
-                      </div>
+                    )}
+                    <div className="text-xs text-muted-foreground mt-1 font-mono">
+                      {contact.lat!.toFixed(5)}, {contact.lon!.toFixed(5)}
+                    </div>
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {onSelectContact && (
+                        <button
+                          type="button"
+                          className="inline-flex min-h-[44px] items-center rounded-othex bg-primary px-3 text-sm text-primary-foreground hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [[data-theme=othex]_&]:bg-[hsl(var(--othex-button))] [[data-theme=othex]_&]:text-[hsl(var(--othex-button-foreground))]"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            onSelectContact(contact);
+                          }}
+                          title={`Open conversation with ${displayName}`}
+                        >
+                          {openContactLabel(contact.type)}
+                        </button>
+                      )}
                       <OthexNodePopupLink publicKey={contact.public_key} /* Othex */ />
                     </div>
-                  </Popup>
-                </CircleMarker>
-              </Fragment>
+                  </div>
+                </Popup>
+              </CircleMarker>
             );
           })}
 
@@ -1456,7 +1560,7 @@ export function MapView({
             compact={small}
             markerLegend={
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                {recencyLegend}
+                {markerLegend}
                 {repeaterLegend}
               </div>
             }

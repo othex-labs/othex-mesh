@@ -122,8 +122,9 @@ function PacketRowContent({ packet, info }: { packet: RawPacket; info: RawPacket
         </span>
       </div>
 
-      {/* Signal, route and the decoded summary */}
-      <div className="mt-1 flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
+      {/* Signal, route and the decoded summary. Below 480 px: three lines, the
+          summary on line two and signal, route and lock on line three. */}
+      <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground min-[480px]:flex-nowrap">
         <SignalInfo packet={packet} />
         <span
           className={cn(
@@ -140,7 +141,13 @@ function PacketRowContent({ packet, info }: { packet: RawPacket; info: RawPacket
             <span className="sr-only">Encrypted</span>
           </>
         )}
-        <span className={cn('min-w-0 truncate', packet.decrypted && 'text-primary')}>
+        <span
+          data-testid="packet-row-summary"
+          className={cn(
+            'min-w-0 truncate max-[479px]:order-first max-[479px]:basis-full max-[479px]:text-sm',
+            packet.decrypted ? 'text-primary' : 'max-[479px]:text-foreground'
+          )}
+        >
           {info.summary}
         </span>
       </div>

@@ -32,7 +32,7 @@ body:
     attributes:
       label: Othex Mesh version
       description: Shown in Settings > About.
-      placeholder: "1.1.7"
+      placeholder: "1.2.0"
     validations:
       required: true
 

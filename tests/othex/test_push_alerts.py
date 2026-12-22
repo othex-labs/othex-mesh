@@ -321,7 +321,7 @@ async def test_device_rules_api(api):
         },
     )
     assert r.status_code == 200
-    assert r.json() == {"mode": "important", "muted": 1}
+    assert r.json() == {"mode": "important", "muted": 1, "nodes": False}
     prefs = await push_alerts.load_device_prefs()
     assert prefs["https://push.example.test/phone"] == {
         "mode": "important",

@@ -4,6 +4,11 @@ export default {
   content: [
     "./index.html",
     "./src/**/*.{js,ts,jsx,tsx}",
+    // Tests spell out class names to assert on them; scanning them would compile
+    // classes the app itself never writes whole and hide a missing one.
+    "!./src/test/**",
+    "!./src/**/__tests__/**",
+    "!./src/**/*.test.{ts,tsx}",
   ],
   theme: {
     extend: {

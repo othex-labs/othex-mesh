@@ -49,7 +49,9 @@ def reset_sync_state():
 
     radio_sync._polling_pause_count = 0
     radio_sync._last_contact_sync = 0.0
+    radio_manager.othex_denied_slots.clear()
     yield
+    radio_manager.othex_denied_slots.clear()
     if (
         radio_sync._contact_reconcile_task is not None
         and radio_sync._contact_reconcile_task is not prev_contact_reconcile_task
@@ -1390,6 +1392,7 @@ class TestSyncAndOffloadChannels:
 
         empty_result = MagicMock()
         empty_result.type = EventType.ERROR
+        empty_result.payload = {"error_code": 2}  # Othex: no such slot (anything else is retried)
 
         mock_mc = MagicMock()
         mock_mc.commands.get_channel = AsyncMock(return_value=empty_result)
@@ -1397,7 +1400,9 @@ class TestSyncAndOffloadChannels:
 
         result = await sync_and_offload_channels(mock_mc)
 
-        assert mock_mc.commands.get_channel.call_count == 8
+        # Othex: a denied slot is asked twice, the error may be another ask's late answer
+        asked = [call.args[0] for call in mock_mc.commands.get_channel.call_args_list]
+        assert asked == [*range(8), *range(8)]
         assert result["synced"] == 0
         assert result["cleared"] == 0
 
@@ -1818,6 +1823,21 @@ class TestChannelSendCacheAudit:
         mock_mc.commands.get_channel.assert_awaited_once_with(0)
         mock_broadcast_error.assert_not_called()
         assert radio_manager.get_cached_channel_slot(chan_key) == 0
+
+    @pytest.mark.asyncio
+    async def test_a_slot_that_holds_the_key_without_a_name_matches(self, test_db):
+        from app.routers.debug import _observed_channel_key
+
+        chan_key = "AB" * 16
+        await ChannelRepository.upsert(key=chan_key, name="Unnamed ABAB")
+        radio_manager.note_channel_slot_loaded(chan_key, 3)
+        nameless = MagicMock(type=EventType.CHANNEL_INFO)
+        nameless.payload = {"channel_name": "", "channel_secret": bytes.fromhex(chan_key)}
+        mock_mc = MagicMock()
+        mock_mc.commands.get_channel = AsyncMock(return_value=nameless)
+        with patch("app.radio_sync.broadcast_error"):
+            assert await audit_channel_send_cache(mock_mc) is True
+        assert _observed_channel_key(nameless) == chan_key
 
     @pytest.mark.asyncio
     async def test_audit_channel_send_cache_resets_and_toasts_on_mismatch(self, test_db):

@@ -77,6 +77,17 @@ describe('RawPacketList', () => {
     expect(hex.className).toContain('sm:block');
   });
 
+  it('moves the summary to its own line below 480 px for three-line rows', () => {
+    render(<RawPacketList packets={[createPacket({ snr: 6.2, rssi: -71 })]} />);
+
+    const summary = screen.getByTestId('packet-row-summary');
+    expect(summary.className).toContain('max-[479px]:order-first');
+    expect(summary.className).toContain('max-[479px]:basis-full');
+    const row = summary.parentElement as HTMLElement;
+    expect(row.className).toContain('flex-wrap');
+    expect(row.className).toContain('min-[480px]:flex-nowrap');
+  });
+
   it('shows the given empty state, or "Waiting for traffic" by default', () => {
     const { rerender } = render(<RawPacketList packets={[]} />);
     expect(screen.getByText('Waiting for traffic')).toBeInTheDocument();

@@ -7,7 +7,7 @@ export { PageHeader, type PageHeaderProps } from './PageHeader';
 export { PageSkeleton, type PageSkeletonProps } from './PageSkeleton';
 export { Section, SectionGroup, type SectionProps, type SectionGroupProps } from './Section';
 export { Sparkline, sparklinePoints, type SparklineProps } from './Sparkline';
-export { StatTile, type StatTileProps } from './StatTile';
+export { StatTile, TILE_GRID_3, TILE_GRID_4, type StatTileProps } from './StatTile';
 export { StatusPill, type StatusPillProps } from './StatusPill';
 export { Switch, type SwitchProps } from './Switch';
 export { SwitchRow, type SwitchRowProps } from './SwitchRow';

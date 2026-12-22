@@ -3,7 +3,8 @@
 // The server sends a push for DMs, mentions and (in mode "all") channel
 // messages, following each device's own rules: the mode and muted
 // conversations from Settings > Sounds and alerts. This module keeps those
-// rules on the server in step with the settings on this device, and knows when
+// rules on the server in step with the settings on this device (since 1.2.0
+// also whether it wants favorite watch alerts), and knows when
 // a system notification (with its own sound) will cover a message, so the page
 // does not chime as well.
 
@@ -52,8 +53,8 @@ export function useRulesSyncState(): RulesSyncState {
   );
 }
 
-export function rulesKey(mode: SoundMode, muted: readonly string[]): string {
-  return JSON.stringify([mode, [...muted].sort()]);
+export function rulesKey(mode: SoundMode, muted: readonly string[], nodes = false): string {
+  return JSON.stringify([mode, [...muted].sort(), nodes]);
 }
 
 async function errorDetail(res: Response, fallback: string): Promise<string> {
@@ -68,28 +69,48 @@ async function errorDetail(res: Response, fallback: string): Promise<string> {
 
 // Saves go out one at a time, so an older save can never land after a newer one.
 let saving: Promise<unknown> = Promise.resolve();
+/** Saves started and not finished: while any is out, the server may get other rules. */
+let savesOut = 0;
 
 /** Save this device's rules on the server. Throws an Error with plain words. */
 export function saveDeviceRules(
   endpoint: string,
   mode: SoundMode,
   muted: readonly string[],
-  options: { keepalive?: boolean } = {}
+  options: { keepalive?: boolean; nodes?: boolean } = {}
 ): Promise<void> {
+  const nodes = options.nodes === true;
   const run = async () => {
+    try {
+      await put();
+    } catch (err) {
+      // 1.2.0: no answer is not a "no": the server may have saved these rules, so
+      // what it has is unknown and the next settings are sent whatever they are.
+      setSyncState({ endpoint: syncState.endpoint, rulesKey: null, error: syncState.error });
+      throw err;
+    }
+  };
+  const put = async () => {
     const res = await fetch(DEVICE_RULES_URL, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({ endpoint, mode, muted }),
+      // nodes: favorite goes quiet or comes back (off unless this device asks)
+      body: JSON.stringify({ endpoint, mode, muted, nodes }),
       // keepalive: the save still goes out when the app is closing
       keepalive: options.keepalive === true,
     });
     if (!res.ok) {
       throw new Error(await errorDetail(res, 'The alert settings could not be saved.'));
     }
-    setSyncState({ endpoint, rulesKey: rulesKey(mode, muted), error: null });
+    setSyncState({ endpoint, rulesKey: rulesKey(mode, muted, nodes), error: null });
   };
-  const next = saving.catch(() => {}).then(run);
+  savesOut += 1;
+  const next = saving
+    .catch(() => {})
+    .then(run)
+    .finally(() => {
+      savesOut -= 1;
+    });
   saving = next;
   return next;
 }
@@ -132,7 +153,7 @@ export function usePushAlertSync(): PushCover {
   const push = usePush();
   const endpoint = useDeviceEndpoint();
   const prefs = useSoundPrefs();
-  const key = rulesKey(prefs.mode, prefs.muted);
+  const key = rulesKey(prefs.mode, prefs.muted, prefs.nodeAlerts);
 
   const endpointRef = useRef<string | null>(endpoint);
   const pushListRef = useRef<string[]>(push.pushConversations);
@@ -148,25 +169,29 @@ export function usePushAlertSync(): PushCover {
       }
       return;
     }
-    if (syncState.endpoint === endpoint && syncState.rulesKey === key) return;
+    // 1.2.0: a save still out (say "on", sent just before this change back to "off")
+    // lands after what the server has now, so the rules must be sent again.
+    if (savesOut === 0 && syncState.endpoint === endpoint && syncState.rulesKey === key) return;
     let cancelled = false;
     let attempt = 0;
     let timer = 0;
     const run = (keepalive = false) => {
       timer = 0;
       // always the current settings: a later change is never undone by an older save
-      const { mode, muted } = getSoundPrefs();
-      saveDeviceRules(endpoint, mode, muted, { keepalive }).catch((err: unknown) => {
-        if (cancelled) return;
-        setSyncState({
-          endpoint: syncState.endpoint,
-          rulesKey: syncState.rulesKey,
-          error: err instanceof Error ? err.message : 'The alert settings could not be saved.',
-        });
-        if (attempt < RETRY_MS.length) {
-          timer = window.setTimeout(run, RETRY_MS[attempt++]);
+      const { mode, muted, nodeAlerts } = getSoundPrefs();
+      saveDeviceRules(endpoint, mode, muted, { keepalive, nodes: nodeAlerts }).catch(
+        (err: unknown) => {
+          if (cancelled) return;
+          setSyncState({
+            endpoint: syncState.endpoint,
+            rulesKey: syncState.rulesKey,
+            error: err instanceof Error ? err.message : 'The alert settings could not be saved.',
+          });
+          if (attempt < RETRY_MS.length) {
+            timer = window.setTimeout(run, RETRY_MS[attempt++]);
+          }
         }
-      });
+      );
     };
     // the app is being closed or hidden with a change not sent yet: send it now
     const flush = () => {
@@ -203,7 +228,10 @@ export function usePushAlertSync(): PushCover {
         if (pushListRef.current.includes(stateKey)) return true;
         const current = getSoundPrefs();
         const synced = getRulesSyncState();
-        if (synced.endpoint !== ep || synced.rulesKey !== rulesKey(current.mode, current.muted)) {
+        if (
+          synced.endpoint !== ep ||
+          synced.rulesKey !== rulesKey(current.mode, current.muted, current.nodeAlerts)
+        ) {
           return false;
         }
         return wantsAlert(kind, stateKey, current);
@@ -217,4 +245,5 @@ export function usePushAlertSync(): PushCover {
 export function resetRulesSyncForTests(): void {
   syncState = { endpoint: null, rulesKey: null, error: null };
   saving = Promise.resolve();
+  savesOut = 0;
 }

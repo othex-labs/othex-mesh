@@ -8,7 +8,8 @@ import { navigateOthex } from '../nav';
 import { ToneDot, type Tone } from '../ui';
 import { cn } from '@/lib/utils';
 
-export const RADIO_MOVED_TEXT = 'Radio controls are on the Radio page';
+export const RADIO_MOVED_TEXT =
+  'Radio name, frequency, keys, adverts and discovery are managed in Radio controls.';
 
 interface RadioSettingsCardProps {
   health: HealthStatus | null;
@@ -99,16 +100,12 @@ export function RadioSettingsCard({
   };
 
   const filled =
-    'inline-flex min-h-[44px] items-center justify-center gap-2 rounded-[10px] bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50';
+    'inline-flex min-h-[44px] items-center justify-center gap-2 rounded-[10px] bg-primary px-4 text-sm text-primary-foreground hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50';
 
   return (
     <div className={className}>
-      <div className="space-y-3 rounded-[12px] bg-card p-4" data-testid="radio-moved-card">
+      <div className="space-y-2 rounded-[12px] bg-card p-4" data-testid="radio-moved-card">
         <p className="text-sm text-foreground">{RADIO_MOVED_TEXT}</p>
-        <p className="text-[0.8125rem] text-muted-foreground">
-          Name, frequency, keys, adverts and discovery are set there, together with the radio's live
-          summary.
-        </p>
         <button type="button" className={filled} onClick={() => navigateOthex('radio')}>
           Open Radio controls
           <ArrowRight className="h-4 w-4" aria-hidden="true" />
@@ -116,7 +113,7 @@ export function RadioSettingsCard({
       </div>
 
       <div className="space-y-3">
-        <h3 className="text-base font-medium">Connection</h3>
+        <h3 className="text-base">Connection</h3>
         <div className="flex items-center gap-2">
           <ToneDot tone={tone} />
           <span className={cn(tone === 'off' && 'text-muted-foreground')}>{statusLabel}</span>
@@ -124,7 +121,7 @@ export function RadioSettingsCard({
         {deviceInfoLabel && <p className="text-sm text-muted-foreground">{deviceInfoLabel}</p>}
         <button
           type="button"
-          className={cn(filled, 'w-full')}
+          className={cn(filled, 'w-full md:w-auto md:min-w-[160px] md:max-w-[200px]')}
           onClick={() => void runConnectionAction()}
           disabled={busy}
         >

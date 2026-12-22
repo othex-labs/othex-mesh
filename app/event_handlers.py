@@ -55,6 +55,14 @@ async def on_contact_message(event: "Event") -> None:
     This handler adapts CONTACT_MSG_RECV payloads into the shared DM ingest
     workflow, which reconciles duplicates against the packet pipeline when possible.
     """
+    from app.othex.push_alerts import adopt_running_drain
+
+    # Othex: entered before any await, while the drain still runs; for this call only
+    with adopt_running_drain():
+        await _contact_message(event)
+
+
+async def _contact_message(event: "Event") -> None:
     payload = event.payload
 
     # Skip CLI command responses (txt_type=1) - these are handled by the command endpoint

@@ -9,7 +9,8 @@ import {
   type SimulationNodeDatum,
 } from 'd3-force';
 
-import { openNodePage } from './nav';
+import { openMapFocus } from './nav';
+import { openNodePage } from './navStore';
 import type { NetworkGraph } from './networkApi';
 import { QUALITY_COLORS } from './format';
 import { cn } from '@/lib/utils';
@@ -20,6 +21,8 @@ interface SimNode extends SimulationNodeDatum {
   type: number | null;
   isSelf: boolean;
   degree: number;
+  /** Has a position, so it can be shown on the map. */
+  located: boolean;
 }
 
 interface SimLink extends SimulationLinkDatum<SimNode> {
@@ -58,6 +61,7 @@ export function layoutGraph(graph: NetworkGraph) {
         type: n.type,
         isSelf,
         degree: degree.get(n.public_key!) ?? 0,
+        located: n.lat != null && n.lon != null && !(n.lat === 0 && n.lon === 0),
         x: isSelf ? 0 : Math.cos(angle) * 120,
         y: isSelf ? 0 : Math.sin(angle) * 120,
         fx: isSelf ? 0 : undefined,
@@ -230,7 +234,7 @@ function HearsListView({ graph }: { graph: NetworkGraph }) {
           <button
             type="button"
             className="min-h-11 text-left text-primary underline-offset-2 hover:underline"
-            onClick={() => openNodePage(r.id)}
+            onClick={() => openNodePage(r.id, 'network')}
           >
             {r.name}
             {r.isSelf ? ' (this radio)' : ''}
@@ -251,14 +255,18 @@ function HearsListView({ graph }: { graph: NetworkGraph }) {
 }
 
 /** Pixels the SVG is drawn at, so labels stay readable whatever the layout size. */
-function useWidth(ref: React.RefObject<Element | null>, fallback = 600) {
-  const [width, setWidth] = useState(fallback);
+function useSize(ref: React.RefObject<Element | null>, fallback = { w: 600, h: 480 }) {
+  const [size, setSize] = useState(fallback);
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
     const read = () => {
-      const w = el.getBoundingClientRect().width;
-      if (w > 0) setWidth(w);
+      const r = el.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) {
+        setSize((cur) =>
+          cur.w === r.width && cur.h === r.height ? cur : { w: r.width, h: r.height }
+        );
+      }
     };
     read();
     if (typeof ResizeObserver === 'undefined') return;
@@ -266,7 +274,7 @@ function useWidth(ref: React.RefObject<Element | null>, fallback = 600) {
     ro.observe(el);
     return () => ro.disconnect();
   }, [ref]);
-  return width;
+  return size;
 }
 
 /**
@@ -278,7 +286,7 @@ export function HearsGraph({ graph }: { graph: NetworkGraph }) {
   const [view, setView] = useState<'graph' | 'list'>('graph');
   const [selected, setSelected] = useState<string | null>(null);
   const boxRef = useRef<HTMLDivElement>(null);
-  const px = useWidth(boxRef);
+  const px = useSize(boxRef);
 
   useEffect(() => setSelected(null), [graph]);
 
@@ -290,9 +298,10 @@ export function HearsGraph({ graph }: { graph: NetworkGraph }) {
     );
   }
 
-  const vbWidth = Number(layout.viewBox.split(' ')[2]) || 600;
-  // viewBox units per screen pixel; the SVG keeps its aspect, so width rules.
-  const unit = Math.max(0.5, vbWidth / Math.max(1, px));
+  const [, , vbW, vbH] = layout.viewBox.split(' ').map(Number);
+  // viewBox units per screen pixel. The SVG keeps its aspect inside a height
+  // clamped to the space (about 220-480px), so the tighter side rules.
+  const unit = Math.max(0.5, (vbW || 600) / Math.max(1, px.w), (vbH || 480) / Math.max(1, px.h));
   const font = 13 * unit;
   const neighbors = new Set<string>();
   if (selected) {
@@ -341,7 +350,7 @@ export function HearsGraph({ graph }: { graph: NetworkGraph }) {
           <div ref={boxRef} className="w-full">
             <svg
               viewBox={layout.viewBox}
-              className="h-[380px] w-full touch-manipulation md:h-[480px]"
+              className="h-[clamp(220px,55vh,480px)] w-full touch-manipulation"
               role="group"
               aria-label={`Who hears whom: ${layout.nodes.length} nodes, ${layout.links.length} links. Tap a node to light up its links.`}
               data-testid="othex-hears-graph"
@@ -433,10 +442,19 @@ export function HearsGraph({ graph }: { graph: NetworkGraph }) {
               <button
                 type="button"
                 className="min-h-11 rounded-full bg-primary px-4 text-primary-foreground"
-                onClick={() => openNodePage(sel.id)}
+                onClick={() => openNodePage(sel.id, 'network')}
               >
                 Open node
               </button>
+              {sel.located && (
+                <button
+                  type="button"
+                  className="min-h-11 rounded-full bg-surface-2 px-4 text-foreground hover:bg-surface-3"
+                  onClick={() => openMapFocus(sel.id)}
+                >
+                  Show on map
+                </button>
+              )}
               <button
                 type="button"
                 className="min-h-11 rounded-full bg-surface-2 px-4"

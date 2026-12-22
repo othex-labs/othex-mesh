@@ -717,13 +717,13 @@ class TestCommandsAndHook:
         from app.othex.bot.meshinfo import Heard
 
         eng, _, _ = make_engine(on_settings())
-        eng.radio_location = lambda: (26.2, -80.1)
+        eng.radio_location = lambda: (28.0, -82.5)
 
         async def by_key(key):
             return None
 
         async def find(name, limit=5):
-            return [Heard("Ada", "a" * 64, 1, None, None, 26.8, -80.1)]
+            return [Heard("Ada", "a" * 64, 1, None, None, 28.6, -82.5)]
 
         eng.mesh.by_key = by_key
         eng.mesh.find = find

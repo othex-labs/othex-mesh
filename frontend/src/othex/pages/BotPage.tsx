@@ -879,7 +879,7 @@ export default function BotPage() {
         <PageHeader
           title="Bot"
           icon={<Bot className="h-5 w-5" />}
-          summary="Answers simple commands on the channels and direct messages you choose."
+          summary="Answers commands in the chats you choose."
         />
         <div className="flex flex-col gap-4 px-4">
           {status.bots_disabled ? (
@@ -892,17 +892,29 @@ export default function BotPage() {
 
           {/* Summary first */}
           <div className="grid grid-cols-2 gap-2 lg:grid-cols-5">
-            <StatTile
-              className="col-span-2 lg:col-span-1"
-              label="State"
-              value={check.title}
-              tone={check.tone}
-              hint={
-                check.state === 'answering'
+            {/* Othex 1.2.0: a compact row on phones, a tile in the wide five-tile row */}
+            <div
+              className="col-span-2 flex min-h-14 items-center justify-between gap-3 rounded-[10px] bg-card px-3 py-2 lg:col-span-1 lg:flex-col lg:items-stretch lg:justify-start lg:gap-1 lg:p-3"
+              data-testid="bot-state-tile"
+            >
+              <div className="flex min-w-0 flex-col gap-0.5 lg:gap-1">
+                <div className="flex min-w-0 items-center gap-2 text-sm text-muted-foreground">
+                  <ToneDot tone={check.tone} />
+                  <span className="truncate">State</span>
+                </div>
+                <span className="truncate text-base font-medium leading-tight text-foreground lg:text-xl">
+                  {check.title}
+                </span>
+              </div>
+              <div
+                className="shrink-0 text-right text-xs text-muted-foreground lg:text-left"
+                data-testid="bot-state-hint"
+              >
+                {check.state === 'answering'
                   ? 'Allowed commands get answers'
-                  : `${failing.length} reason${failing.length === 1 ? '' : 's'} below`
-              }
-            />
+                  : `${failing.length} reason${failing.length === 1 ? '' : 's'} below`}
+              </div>
+            </div>
             <StatTile
               label="Answered today"
               value={today ? (today.answered ?? today.replies) : '–'}
@@ -938,13 +950,32 @@ export default function BotPage() {
             className="flex flex-col gap-2 rounded-[10px] bg-card p-4"
             data-testid="bot-effective"
           >
-            <div className="flex items-center gap-2">
-              <ToneDot tone={check.tone} />
-              <h2 id="bot-now" className="text-sm font-medium text-foreground">
-                Right now: {check.title}
-              </h2>
+            {/* Othex 1.2.0: the master switch sits beside the state, at the top. Both
+                keep their natural width as the flex basis (never flex-1's 0 basis), so
+                on a phone the switch wraps to its own line instead of overlapping. */}
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1" data-testid="bot-now-row">
+              <div
+                className="flex min-w-0 flex-[1_1_auto] items-center gap-2"
+                data-testid="bot-now-state"
+              >
+                <ToneDot tone={check.tone} />
+                <h2 id="bot-now" className="text-sm font-medium text-foreground">
+                  Right now: {check.title}
+                </h2>
+              </div>
+              <SwitchRow
+                name="Bot on"
+                hint={saved.enabled ? 'Turn off to stop all replies right away.' : undefined}
+                className="min-w-0 max-w-full flex-[0_1_auto]"
+                checked={saved.enabled}
+                disabled={busy}
+                onCheckedChange={(next) => (next ? setConfirmOn(true) : void setMaster(false))}
+              />
             </div>
-            <p className="text-sm text-muted-foreground">{check.headline}</p>
+            {/* Said once: the reasons below explain it when something blocks */}
+            {failing.length === 0 ? (
+              <p className="text-sm text-muted-foreground">{check.headline}</p>
+            ) : null}
             {failing.length > 0 ? (
               <ul className="flex flex-col gap-1" aria-label="Why it is not answering">
                 {failing.map((item) => (
@@ -999,17 +1030,6 @@ export default function BotPage() {
                 ))}
               </ul>
             ) : null}
-            <SwitchRow
-              name="Bot on"
-              hint={
-                saved.enabled
-                  ? 'Master switch. Turn off to stop all replies right away.'
-                  : 'Master switch. The bot never sends anything while this is off.'
-              }
-              checked={saved.enabled}
-              disabled={busy}
-              onCheckedChange={(next) => (next ? setConfirmOn(true) : void setMaster(false))}
-            />
             <p className="text-xs text-muted-foreground" data-testid="bot-saved-summary">
               Saved settings: {savedSummary(saved, registry)}
               {notes.master ? ' · Saved' : ''}

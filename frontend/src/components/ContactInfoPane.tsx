@@ -34,12 +34,16 @@ import {
 import { isPublicChannelKey } from '../utils/publicChannel';
 import { getMapFocusHash } from '../utils/urlHash';
 import { handleKeyboardActivate } from '../utils/a11y';
+import { cn } from '@/lib/utils';
 import { ContactAvatar } from './ContactAvatar';
 import { LppSensorRow, formatLppLabel } from './repeater/repeaterPaneShared';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from './ui/sheet';
 import { toast } from './ui/sonner';
 import { useCopyWithFallback } from '../othex/chat/CopyFallback'; // Othex: awaited copy + fallback
 import { confirmRadioAction } from '../othex/ConfirmDialog'; // Othex
+import { AnalyzerLink } from '../othex/AnalyzerLink'; // Othex 1.2.0
+import { openNodePage } from '../othex/nav'; // Othex 1.2.0
+import { analyzerNodeUrlFor, isFullPublicKey, useAnalyzerLookupsOn } from '../othex/networkApi'; // Othex 1.2.0
 import { useDistanceUnit } from '../contexts/DistanceUnitContext';
 import { useEntranceSettled } from '../hooks/useEntranceSettled';
 import { CONTACT_TYPE_REPEATER } from '../types';
@@ -222,6 +226,13 @@ export function ContactInfoPane({
     !isPrefixOnlyResolvedContact &&
     isUnknownFullKeyContact(contact.public_key, contact.last_advert);
   const isRepeater = contact?.type === CONTACT_TYPE_REPEATER;
+  // Othex 1.2.0: View node and the analyzer link only for a confirmed, full key
+  const lookupsOn = useAnalyzerLookupsOn();
+  const nodeKey =
+    contact && !isPrefixOnlyResolvedContact && isFullPublicKey(contact.public_key)
+      ? contact.public_key
+      : null;
+  const analyzerUrl = lookupsOn ? analyzerNodeUrlFor(nodeKey) : null;
 
   return (
     <Sheet open={contactKey !== null} onOpenChange={(open) => !open && onClose()}>
@@ -378,6 +389,25 @@ export function ContactInfoPane({
               </div>
             )}
 
+            {nodeKey && (
+              <div
+                className="flex flex-col items-start px-5 pt-3"
+                data-testid="othex-contact-node-links"
+              >
+                <button
+                  type="button"
+                  className="inline-flex min-h-[44px] items-center text-sm text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  onClick={() => {
+                    onClose();
+                    openNodePage(nodeKey);
+                  }}
+                >
+                  View node
+                </button>
+                {analyzerUrl && <AnalyzerLink href={analyzerUrl} />}
+              </div>
+            )}
+
             {/* Info grid */}
             <div className="px-5 py-3">
               <div className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
@@ -452,21 +482,19 @@ export function ContactInfoPane({
             <div className="px-5 py-3">
               <button
                 type="button"
-                className="text-sm flex items-center gap-2 hover:text-primary transition-colors"
+                className="flex min-h-[44px] items-center gap-2 text-sm transition-colors hover:text-primary"
                 onClick={() => onToggleFavorite('contact', contact.public_key)}
-                title="Favorite contacts stay loaded on the radio for ACK support"
+                title="Favorite chats stay loaded on the radio for ACK support"
+                aria-pressed={contact.favorite}
               >
-                {contact.favorite ? (
-                  <>
-                    <Star className="h-4.5 w-4.5 fill-current text-favorite" aria-hidden="true" />
-                    <span>Remove from favorites</span>
-                  </>
-                ) : (
-                  <>
-                    <Star className="h-4.5 w-4.5 text-muted-foreground" aria-hidden="true" />
-                    <span>Add to favorites</span>
-                  </>
-                )}
+                <Star
+                  className={cn(
+                    'h-4.5 w-4.5',
+                    contact.favorite ? 'fill-current text-favorite' : 'text-muted-foreground'
+                  )}
+                  aria-hidden="true"
+                />
+                <span>Favorite chat</span>
               </button>
             </div>
 

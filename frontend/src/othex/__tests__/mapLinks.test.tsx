@@ -53,10 +53,13 @@ vi.mock('react-leaflet', () => ({
   useMapEvents: () => null,
 }));
 
+import { QUALITY_LABELS } from '../format';
 import {
   MAX_GRAPH_HOURS,
   OthexMapLinks,
+  OthexNodePopupLink,
   buildMapLinks,
+  linkPathOptions,
   hoursForWindow,
   readLinkMode,
   screenAngle,
@@ -379,5 +382,53 @@ describe('OthexMapLinks', () => {
     expect(localStorage.getItem('othex-map-links')).toBe('all');
     expect(await screen.findAllByTestId('map-link')).toHaveLength(2);
     expect(graphHours).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('map link polish (1.2.0)', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    graphHours.mockReset();
+    graphHours.mockReturnValue(new Promise(() => {}));
+  });
+
+  it('caps ordinary lines at 3 px and selected lines at 5 px', () => {
+    for (const count of [1, 10, 1000, 1e6]) {
+      expect(linkPathOptions(count, 'good', false, false).weight).toBeLessThanOrEqual(3);
+      expect(linkPathOptions(count, 'good', true, true).weight).toBeLessThanOrEqual(5);
+    }
+    expect(linkPathOptions(1000, 'good', true, true).weight).toBe(5);
+  });
+
+  it('fades unselected and unknown lines, and keeps unknown lines dashed', () => {
+    const plain = linkPathOptions(3, 'fair', false, false);
+    const unknown = linkPathOptions(3, 'unknown', false, false);
+    const behind = linkPathOptions(3, 'fair', false, true);
+    const lit = linkPathOptions(3, 'unknown', true, true);
+    expect(plain.opacity).toBeLessThanOrEqual(0.6);
+    expect(unknown.opacity).toBeLessThan(plain.opacity);
+    expect(behind.opacity).toBeLessThan(unknown.opacity);
+    expect(unknown.dashArray).toBe('4 6');
+    expect(lit).toMatchObject({ opacity: 1, dashArray: undefined });
+  });
+
+  it('labels the signal bands without overlap', () => {
+    expect(QUALITY_LABELS.good).toBe('Good ≥5 dB');
+    expect(QUALITY_LABELS.fair).toBe('Fair −5 to <5 dB');
+    expect(QUALITY_LABELS.poor).toBe('Poor <−5 dB');
+  });
+
+  it('notes the 90-day link history only for the longest window', () => {
+    const { rerender } = render(<OthexMapLinks hours={24} />);
+    expect(screen.getByText('Fair −5 to <5 dB')).toBeInTheDocument();
+    expect(screen.queryByText(/last 90 days/)).toBeNull();
+    rerender(<OthexMapLinks hours={MAX_GRAPH_HOURS} />);
+    expect(screen.getByText(/links cover the last 90 days/i)).toBeInTheDocument();
+  });
+
+  it('popup action reads View node and opens the node page', () => {
+    render(<OthexNodePopupLink publicKey={RIDGE} />);
+    fireEvent.click(screen.getByRole('button', { name: 'View node' }));
+    expect(openNodePage).toHaveBeenCalledWith(RIDGE);
   });
 });

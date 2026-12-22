@@ -7,13 +7,20 @@ from collections import OrderedDict
 from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 
+from fastapi import HTTPException
 from meshcore import MeshCore
 from serial.serialutil import SerialException
 
 from app.config import settings
 from app.keystore import clear_keys
+from app.othex import teardown
+from app.othex.channel_slots import keep_given_keys
+from app.othex.queue_tap import queue_tap
 
 logger = logging.getLogger(__name__)
+
+keep_given_keys()  # Othex: a "#..." channel may have a key of its own
+teardown.note_asks()  # Othex: a disconnect waits for a message already asked for
 MAX_FRONTEND_RECONNECT_ERROR_BROADCASTS = 3
 _SERIAL_PORT_ERROR_RE = re.compile(r"could not open port (?P<port>.+?):")
 
@@ -134,7 +141,7 @@ async def test_serial_device(port: str, baudrate: int, timeout: float = 3.0) -> 
     finally:
         if mc is not None:
             try:
-                await mc.disconnect()
+                await teardown.disconnect(mc)  # Othex
             except Exception:
                 pass
 
@@ -187,13 +194,20 @@ class RadioManager:
         self._channel_slot_by_key: OrderedDict[str, int] = OrderedDict()
         self._channel_key_by_slot: dict[int, str] = {}
         self._pending_message_channel_key_by_slot: dict[int, str] = {}
+        # Othex: slots the radio denied having; that may be a mistake, so no send gets one
+        self.othex_denied_slots: set[int] = set()
         # Othex: why queued messages stay on the radio until the next connect
         # (a channel slot could not be read, or a queued message could not be stored).
         self.othex_queue_halted: str | None = None
+        self.othex_closing = False  # Othex: the app stops; no new message is asked for
 
     def othex_auto_fetch_held(self) -> bool:
         """Othex: True when nothing may start the library's queue reader (get_msg)."""
-        return bool(settings.skip_post_connect_sync) or self.othex_queue_halted is not None
+        return (
+            bool(settings.skip_post_connect_sync)
+            or self.othex_queue_halted is not None
+            or self.othex_closing
+        )
 
     async def _acquire_operation_lock(
         self,
@@ -241,6 +255,7 @@ class RadioManager:
         self.reset_channel_send_cache()
         self.clear_pending_message_channel_slots()
         self.othex_queue_halted = None  # Othex
+        self.othex_denied_slots.clear()  # Othex
 
     @asynccontextmanager
     async def radio_operation(
@@ -291,8 +306,9 @@ class RadioManager:
                 yield mc
         finally:
             try:
-                # Othex: never (re)start the queue reader when it is held.
-                if auto_fetch_paused and not self.othex_auto_fetch_held():
+                # Othex: never (re)start the queue reader when it is held, or while the
+                # queue kept from before the connect is still being read.
+                if auto_fetch_paused and not self.othex_auto_fetch_held() and queue_tap(mc) is None:
                     try:
                         await mc.start_auto_message_fetching()
                     except Exception as e:
@@ -318,6 +334,10 @@ class RadioManager:
     def get_pending_message_channel_key(self, slot: int) -> str | None:
         """Return the last remembered channel key for a radio slot."""
         return self._pending_message_channel_key_by_slot.get(slot)
+
+    def pending_message_channel_slots(self) -> dict[int, str]:
+        """Othex: the remembered slot map (slot -> channel key)."""
+        return dict(self._pending_message_channel_key_by_slot)
 
     def clear_pending_message_channel_slots(self) -> None:
         """Drop any queued-message recovery slot metadata."""
@@ -358,7 +378,21 @@ class RadioManager:
 
         Returns `(slot, needs_configure, evicted_channel_key)`.
         """
+        from app.othex import readonly as othex_readonly
+
+        tap = queue_tap(self._meshcore)
+        if tap is not None and not othex_readonly.listen_sync_enabled():
+            return self._othex_slot_beside_queue(tap, channel_key.upper())
+
+        # Othex: a slot the radio denied may hold a channel all the same
+        capacity = self.get_channel_send_cache_capacity()
+        kept = {slot for slot in self.othex_denied_slots if slot < capacity}
+        if len(kept) >= capacity:
+            raise HTTPException(status_code=503, detail="The radio says it has no channel slots.")
+
         if not self.channel_slot_reuse_enabled():
+            if preferred_slot in kept:
+                return min(set(range(capacity)) - kept), True, None
             return preferred_slot, True, None
 
         normalized_key = channel_key.upper()
@@ -366,13 +400,47 @@ class RadioManager:
         if cached_slot is not None:
             return cached_slot, False, None
 
-        capacity = self.get_channel_send_cache_capacity()
-        if len(self._channel_slot_by_key) < capacity:
+        if len(self._channel_slot_by_key) < capacity - len(kept):
             slot = self._find_first_free_channel_slot(capacity, preferred_slot)
             return slot, True, None
 
         evicted_key, slot = next(iter(self._channel_slot_by_key.items()))
         return slot, True, evicted_key
+
+    def othex_free_slot_beside_queue(self, tap, key: str) -> int | None:
+        """Othex: the slot ``_othex_slot_beside_queue`` gives to a channel that has none."""
+        if any(held == key and self._othex_may_send_on(tap, i) for i, held in tap.slots.items()):
+            return None
+        for slot in range(self.get_channel_send_cache_capacity()):
+            if slot not in tap.slots and slot not in self.othex_denied_slots:
+                return slot
+        return None
+
+    def _othex_may_send_on(self, tap, slot: int) -> bool:
+        doubt = tap.recalled_slots if tap.in_doubt else ()
+        return slot not in doubt and slot not in self.othex_denied_slots
+
+    def _othex_slot_beside_queue(self, tap, key: str) -> tuple[int, bool, str | None]:
+        """Othex: a slot for a send while messages the radio kept are still being read.
+
+        Those name their channel by slot only, so a slot that held a channel at connect
+        (or could not be read) is not given to another one, and neither is a slot a send
+        was given since: answers to it are queued too. One in doubt is given to none: what
+        waits for it would look like that channel's at the next connect. An empty one may
+        still be named by an older message: see ``channel_slots.filled``."""
+        for slot, held in tap.slots.items():
+            if held == key and self._othex_may_send_on(tap, slot):
+                return slot, True, None
+        if (slot := self.othex_free_slot_beside_queue(tap, key)) is not None:
+            tap.slots[slot] = key
+            if not tap.read_before:
+                tap.filled.add(slot)
+            return slot, True, None
+        raise HTTPException(
+            status_code=503,
+            detail="Messages the radio kept are not read out yet, and all its channel "
+            "slots are in use. Try again once they are.",
+        )
 
     def note_channel_slot_loaded(self, channel_key: str, slot: int) -> None:
         """Record that a channel is now resident in the given radio slot."""
@@ -418,11 +486,12 @@ class RadioManager:
 
     def _find_first_free_channel_slot(self, capacity: int, preferred_slot: int) -> int:
         """Pick the first unclaimed app-managed slot, preferring the requested slot."""
-        if preferred_slot < capacity and preferred_slot not in self._channel_key_by_slot:
+        taken = self.othex_denied_slots.union(self._channel_key_by_slot)  # Othex
+        if preferred_slot < capacity and preferred_slot not in taken:
             return preferred_slot
 
         for slot in range(capacity):
-            if slot not in self._channel_key_by_slot:
+            if slot not in taken:
                 return slot
 
         return preferred_slot
@@ -488,6 +557,7 @@ class RadioManager:
 
         if hasattr(connection_manager, "auto_reconnect"):
             connection_manager.auto_reconnect = False
+            connection_manager.othex_auto_reconnect = False  # Othex: nor after ``link_held``
 
         reconnect_task = getattr(connection_manager, "_reconnect_task", None)
         if reconnect_task is None or not isinstance(reconnect_task, asyncio.Task | asyncio.Future):
@@ -594,7 +664,7 @@ class RadioManager:
             logger.debug("Disconnecting from radio")
             await self._disable_meshcore_auto_reconnect(mc)
             try:
-                await mc.disconnect()
+                await teardown.disconnect(mc)  # Othex
             finally:
                 await self._disable_meshcore_auto_reconnect(mc)
 

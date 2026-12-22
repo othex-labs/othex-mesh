@@ -1,7 +1,14 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { RawPacketFeedView } from '../components/RawPacketFeedView';
+import {
+  PACKETS_WIDE_QUERY,
+  RawPacketFeedView,
+  formatSinceLabel,
+} from '../components/RawPacketFeedView';
 import { resetRawPacketStore, seedRawPacketStore } from '../stores/rawPacketStore';
 import type { RawPacketStatsSessionState } from '../utils/rawPacketStats';
 import type { Channel, Contact, RawPacket } from '../types';
@@ -125,7 +132,7 @@ describe('RawPacketFeedView', () => {
   it('opens a stats drawer with window controls and grouped summaries', () => {
     renderView();
 
-    expect(screen.getByText('Raw Packet Feed')).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Packets' })).toBeInTheDocument();
     expect(screen.queryByText('Packet Types')).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /show stats/i }));
@@ -163,7 +170,31 @@ describe('RawPacketFeedView', () => {
     expect(screen.getByText('Payload fields')).toBeInTheDocument();
   });
 
-  it('shows stats by default on desktop', () => {
+  it('shows stats by default on a wide screen', () => {
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn().mockImplementation((query: string) => ({
+        matches: query === PACKETS_WIDE_QUERY,
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      }))
+    );
+
+    renderView();
+
+    expect(screen.getByText('Packet Types')).toBeInTheDocument();
+    expect(screen.getByText('Hop Byte Width')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /hide stats/i })).toBeInTheDocument();
+  });
+
+  it('starts with stats closed and filters behind a button below 960 px or 500 px high', () => {
+    expect(PACKETS_WIDE_QUERY).toBe('(min-width: 960px) and (min-height: 500px)');
+    // A 768-959 px pane used to open stats by default; now only the wide query does.
     vi.stubGlobal(
       'matchMedia',
       vi.fn().mockImplementation((query: string) => ({
@@ -180,9 +211,84 @@ describe('RawPacketFeedView', () => {
 
     renderView();
 
+    expect(screen.getByRole('button', { name: /show stats/i })).toBeInTheDocument();
+    const filtersButton = screen.getByRole('button', { name: /show filters/i });
+    expect(filtersButton.className).toContain(
+      '[@media(min-width:960px)_and_(min-height:500px)]:hidden'
+    );
+  });
+
+  it('writes every wide-pane class whole in the source and stacks stats below the wide rule', () => {
+    // Tailwind compiles only class names it can read whole in the source; a variant
+    // built from a constant shipped no CSS and hid the desktop filters in 1.2.0.
+    const source = readFileSync(resolve(__dirname, '../components/RawPacketFeedView.tsx'), 'utf8');
+    const wide = '[@media(min-width:960px)_and_(min-height:500px)]';
+    renderView();
+    fireEvent.click(screen.getByRole('button', { name: /show stats/i }));
+    const classes = new Set(
+      Array.from(document.querySelectorAll('[class]')).flatMap((el) =>
+        (el.getAttribute('class') ?? '').split(/\s+/)
+      )
+    );
+    expect(classes).toContain(`${wide}:flex`);
+    expect(classes).toContain(`${wide}:hidden`);
+    for (const name of classes) {
+      if (name.startsWith('[@media')) expect(source, name).toContain(name);
+    }
+    // Stats go side by side only on the same wide rule the filters use, and no
+    // divider line separates them from the rows.
+    const body = screen.getByTestId('packets-body');
+    const stats = screen.getByTestId('packets-stats');
+    expect(body.className).toContain(`${wide}:flex-row`);
+    expect(stats.className).toContain(`${wide}:min-w-[30rem]`);
+    for (const el of [body, stats, stats.previousElementSibling as HTMLElement]) {
+      expect(el.className).not.toMatch(/(^|\s)md:/);
+      expect(el.className).not.toMatch(/border-[tlrb]\b|(^|\s)border(\s|$)/);
+    }
+  });
+
+  it('on a compact pane the filters scroll in their own box and stats take over the rows', () => {
+    // 844x390 left 183 px under the toolbar: the rows kept 180 px and Show Stats got
+    // nothing; at 320x568 the open filters ran off the screen with no way to scroll.
+    const wide = '[@media(min-width:960px)_and_(min-height:500px)]';
+    renderView();
+    const body = screen.getByTestId('packets-body');
+    const rows = screen.getByTestId('packets-rows');
+    expect(body.className).toContain('min-h-[96px]');
+    expect(rows.className).not.toMatch(/min-h-\[180px\]/);
+
+    fireEvent.click(screen.getByRole('button', { name: /show filters/i }));
+    const filters = screen.getByTestId('packets-filters');
+    expect(within(filters).getByLabelText('Filter loaded packets by hex substring')).toBeVisible();
+    expect(within(filters).getByLabelText('Autoscroll')).toBeVisible();
+    expect(filters.className).toMatch(/(^|\s)overflow-y-auto(\s|$)/);
+    expect(filters.className).toMatch(/(^|\s)min-h-0(\s|$)/);
+    expect(filters.className).toContain(`${wide}:hidden`);
+    // A sibling of the rows in the pane's column, so it gives way to them.
+    expect(filters.nextElementSibling).toBe(body);
+    expect(rows).not.toHaveClass('hidden');
+
+    fireEvent.click(screen.getByRole('button', { name: /show stats/i }));
+    expect(screen.queryByTestId('packets-filters')).not.toBeInTheDocument();
+    const stats = screen.getByTestId('packets-stats');
+    expect(stats).toHaveClass('flex-1');
+    expect(stats.className).not.toMatch(/(^|\s)max-h-/);
+    expect(rows).toHaveClass('hidden', `${wide}:block`);
     expect(screen.getByText('Packet Types')).toBeInTheDocument();
-    expect(screen.getByText('Hop Byte Width')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /hide stats/i })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /hide stats/i }));
+    expect(rows).not.toHaveClass('hidden');
+    expect(screen.getByTestId('packets-stats')).toHaveClass('max-h-0');
+  });
+
+  it('labels the stats start as "Since" with a 24 h time, adding the day when not today', () => {
+    const now = new Date(2024, 0, 2, 9, 0, 0).getTime();
+    expect(formatSinceLabel(new Date(2024, 0, 2, 4, 3, 2).getTime(), now)).toMatch(
+      /^Since 04:03:02$/
+    );
+    const earlier = formatSinceLabel(new Date(2024, 0, 1, 23, 5, 9).getTime(), now);
+    expect(earlier).toMatch(/^Since .+, 23:05:09$/);
+    expect(earlier).toMatch(/Jan/);
   });
 
   it('refreshes coverage when packet or session props update without counter deltas', () => {
@@ -232,11 +338,11 @@ describe('RawPacketFeedView', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /show stats/i }));
     fireEvent.change(screen.getByLabelText('Stats window'), { target: { value: '1m' } });
-    expect(screen.getByText(/only covered for 10 sec/i)).toBeInTheDocument();
+    expect(screen.getByText(/10 sec of the selected 1 min recorded/i)).toBeInTheDocument();
 
     vi.setSystemTime(new Date('2024-01-01T00:01:10Z'));
     act(() => seedRawPacketStore({ packets: nextPackets, statsSession: initialSession }));
-    expect(screen.getByText(/only covered for 50 sec/i)).toBeInTheDocument();
+    expect(screen.getByText(/50 sec of the selected 1 min recorded/i)).toBeInTheDocument();
 
     vi.setSystemTime(new Date('2024-01-01T00:01:30Z'));
     const nextSession = {
@@ -250,7 +356,7 @@ describe('RawPacketFeedView', () => {
       ],
     };
     act(() => seedRawPacketStore({ packets: nextPackets, statsSession: nextSession }));
-    expect(screen.getByText(/only covered for 10 sec/i)).toBeInTheDocument();
+    expect(screen.getByText(/10 sec of the selected 1 min recorded/i)).toBeInTheDocument();
 
     vi.useRealTimers();
   });
@@ -281,7 +387,7 @@ describe('RawPacketFeedView', () => {
     fireEvent.click(screen.getByRole('button', { name: /show stats/i }));
     fireEvent.change(screen.getByLabelText('Stats window'), { target: { value: 'session' } });
     expect(screen.getAllByText('Alpha').length).toBeGreaterThan(0);
-    expect(screen.getByText('Strongest Neighbor')).toBeInTheDocument();
+    expect(screen.getByText('Strongest neighbor')).toBeInTheDocument();
     expect(screen.getByText('-70 dBm best heard')).toBeInTheDocument();
   });
 

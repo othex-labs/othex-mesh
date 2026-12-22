@@ -12,7 +12,7 @@ Math, conversions, times, dates, the moon, jokes, dice, gold and coin prices, st
 
 ## Keyword asks
 A keyword first, then what it needs: one lookup, no AI call, never counted toward the daily ask limit. They are listed here in the same order as `help ask`. With no place, the bot's own radio area is used. A keyword alone that needs more (`ask flight`, `ask grid`) answers with a one-line example. `sun` takes `in` before a place, so `ask sun tzu quotes` still goes to the AI.
-- `ask tide Fort Lauderdale`: the next high and low tides
+- `ask tide Tampa`: the next high and low tides
 - `ask sun in Key West`: sunrise and sunset
 - `ask uv Tampa`: the UV index
 - `ask air quality Tampa`: the US air quality index
@@ -33,7 +33,7 @@ A keyword first, then what it needs: one lookup, no AI call, never counted towar
 - `ask los 30 6`: the radio horizon for two antenna heights in feet
 - `ask fresnel 10`: the Fresnel zone for a path in miles
 - `ask wavelength 915`: the wavelength for a frequency in MHz
-- `ask grid EL96`, `ask grid 26.1 -80.1`: a grid square to and from latitude and longitude
+- `ask grid EL87`, `ask grid 27.95 -82.46`: a grid square to and from latitude and longitude
 - `ask dbm 30`, `ask 5 w to dbm`: dBm and watts
 - `ask crypto`: Bitcoin, Ether and Solana
 - `ask metals`: gold, silver and platinum
@@ -48,16 +48,16 @@ A keyword first, then what it needs: one lookup, no AI call, never counted towar
 - `ask moon`: the moon phase and the next full and new moon
 
 ## Weather and sky
-- ask weather 33076
-- ask temp 33101
+- ask weather 33602
+- ask temp 33603
 - ask weather Orlando tomorrow
 - ask will it rain today in Miami
-- ask humidity Fort Lauderdale
+- ask humidity Tampa
 - ask wind 32801
 - ask uv index Tampa
 - ask sunrise tomorrow
 - ask sunset Key West
-- ask tide Fort Lauderdale
+- ask tide Tampa
 - ask any hurricanes
 - ask moon phase tonight
 - ask weekend forecast Naples
@@ -152,12 +152,12 @@ A keyword first, then what it needs: one lookup, no AI call, never counted towar
 - ask tallest building in miami
 
 ## Places and lookups
-- ask 33076
-- ask area code 954
+- ask 33602
+- ask area code 813
 - ask zip code for key west
 - ask flight AA100
 - ask callsign K1ABC
-- ask closest beach to coral springs
+- ask closest beach to tampa
 - ask how far is miami from orlando
 
 ## MeshCore and radio

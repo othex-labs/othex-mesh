@@ -2,12 +2,29 @@ import { lazy, Suspense, useState, type ReactNode } from 'react';
 
 import type { RadioStatsSnapshot, StatisticsResponse } from '../../types';
 import { api } from '../../api';
-import { useOthexShellContext, openNodePage } from '../nav';
+import { navigateOthex, useOthexShellContext } from '../nav';
+import { openNodePage, openOthexPage } from '../navStore';
 import { othexApi, useOthexData } from '../networkApi';
+import {
+  perMinute,
+  rateText,
+  recentHopsMedian,
+  recentWindowStart,
+  statsApi,
+  type NetworkDelivery,
+  type NetworkHops,
+} from '../stats/api';
+import { DeliveryPanel, deliverySummary } from '../stats/NetworkStats';
 import { fmt, formatDuration, QUALITY_COLORS, snrQuality, timeAgo } from '../format';
 import { HearsGraph } from '../HearsGraph';
 import { series, useHealthRing, type HealthReading } from '../healthRing';
-import { fillHours, NoiseFloorChart, PacketsPerHourChart, hourSummary } from '../TrafficCharts';
+import {
+  fillHours,
+  HopsByHourChart,
+  NoiseFloorChart,
+  PacketsPerHourChart,
+  hourSummary,
+} from '../TrafficCharts';
 import { cn } from '@/lib/utils';
 import {
   Banner,
@@ -17,6 +34,8 @@ import {
   SectionGroup,
   Sparkline,
   StatTile,
+  TILE_GRID_3,
+  TILE_GRID_4,
   type Tone,
 } from '../ui';
 
@@ -69,14 +88,19 @@ export function airtime(
   return uptime ? `${s} (${((secs / uptime) * 100).toFixed(1)}%)` : s;
 }
 
-function ringHint(ring: HealthReading[], stats: RadioStatsSnapshot | null | undefined): string {
-  const fresh = stats?.timestamp ? `reading ${timeAgo(stats.timestamp)}` : 'no reading yet';
-  if (ring.length < 2) return fresh;
+/** "reading just now": how fresh the radio's numbers are. */
+function readingHint(stats: RadioStatsSnapshot | null | undefined): string {
+  return stats?.timestamp ? `reading ${timeAgo(stats.timestamp)}` : 'no reading yet';
+}
+
+/** Where the tile trends come from (shown in Diagnostics, not on the tiles). */
+export function ringNote(ring: HealthReading[]): string | null {
+  if (ring.length < 2) return null;
   const since = new Date(ring[0].t * 1000).toLocaleTimeString([], {
     hour: 'numeric',
     minute: '2-digit',
   });
-  return `${fresh} · ${ring.length} seen here since ${since}`;
+  return `This browser has seen ${ring.length} readings since ${since}; the battery, SNR and send queue trends use them. The server keeps only the latest.`;
 }
 
 const SNR_TONE: Record<string, Tone> = { good: 'ok', fair: 'warn', poor: 'off', unknown: 'info' };
@@ -97,10 +121,7 @@ export function RadioHealthTiles({ stats }: { stats: RadioStatsSnapshot | null |
   const uptime = stats.uptime_secs ?? null;
   const pct = batteryPercent(stats.battery_mv);
   return (
-    <div
-      className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4"
-      data-testid="othex-health"
-    >
+    <div className={TILE_GRID_4} data-testid="othex-health">
       <Tile
         label="Battery"
         value={stats.battery_mv != null ? `${(stats.battery_mv / 1000).toFixed(2)} V` : '—'}
@@ -128,19 +149,38 @@ export function RadioHealthTiles({ stats }: { stats: RadioStatsSnapshot | null |
   );
 }
 
-/** Narrower trend lines on small screens so the value is not cut off. */
-const LEAD_SPARK = 'w-12 sm:w-20';
+/**
+ * Every node the radio knows, repeaters included (the server counts them apart),
+ * so the tile matches the Nodes list.
+ */
+function knownCount(s: StatisticsResponse): number | null {
+  if (s.contact_count == null) return null;
+  return s.contact_count + (s.repeater_count ?? 0);
+}
+
+/** "7 heard in 24h · 5 repeaters"; parts the server did not send are left out. */
+function knownHint(s: StatisticsResponse): string {
+  const parts = [];
+  const heard = s.contacts_heard?.last_24_hours;
+  if (heard != null) parts.push(`${heard.toLocaleString()} heard in 24h`);
+  if (s.repeater_count != null) {
+    parts.push(`${s.repeater_count.toLocaleString()} repeater${s.repeater_count === 1 ? '' : 's'}`);
+  }
+  return parts.join(' · ') || 'open Nodes';
+}
 
 function LeadTiles({
   stats,
   ring,
   statistics,
+  hops,
 }: {
   stats: RadioStatsSnapshot | null | undefined;
   ring: HealthReading[];
   statistics: StatisticsResponse | null;
+  hops: NetworkHops | null;
 }) {
-  const hint = ringHint(ring, stats);
+  const hint = readingHint(stats);
   const battery = series(ring, 'battery_mv').map((v) => v / 1000);
   const queue = series(ring, 'queue_len');
   const snr = series(ring, 'last_snr');
@@ -151,15 +191,23 @@ function LeadTiles({
   const snrTone = SNR_TONE[snrQuality(stats?.last_snr ?? null)];
   const queueTone: Tone | undefined =
     stats?.queue_len == null ? undefined : stats.queue_len > 4 ? 'warn' : 'ok';
+  // Every stored packet (the same count as Traffic), the last full hour and this one.
+  const rate = statistics
+    ? perMinute(statistics.packets_per_hour_72h.map((b) => ({ hour: b.timestamp, total: b.count })))
+    : null;
+  // The median over the same window as the rate, not the 72 h median.
+  const recentHops = recentHopsMedian(hops);
+  const since = `since ${recentWindowStart()}`;
+  const noiseText = stats ? fmt(stats.noise_floor, 'dBm').replace(/unknown/g, '—') : '—';
   return (
-    <div className="grid grid-cols-2 gap-2 lg:grid-cols-4" data-testid="othex-network-lead">
+    <div className={TILE_GRID_3} data-testid="othex-network-lead">
       <StatTile
         label="Battery"
         value={stats?.battery_mv != null ? `${(stats.battery_mv / 1000).toFixed(2)} V` : '—'}
         tone={pct == null ? undefined : pct < 20 ? 'warn' : 'ok'}
         sparkline={
           battery.length > 1 ? (
-            <Sparkline className={LEAD_SPARK} values={battery} label="Battery voltage trend" />
+            <Sparkline values={battery} label="Battery voltage trend" />
           ) : undefined
         }
         hint={pct != null ? `about ${pct}%` : hint}
@@ -170,26 +218,25 @@ function LeadTiles({
         tone={stats?.last_snr != null ? snrTone : undefined}
         sparkline={
           noise.length > 1 ? (
-            <Sparkline
-              className={LEAD_SPARK}
-              values={noise}
-              tone="warn"
-              label="Noise floor, last 24 hours"
-            />
+            <Sparkline values={noise} tone="warn" label="Noise floor, last 24 hours" />
           ) : snr.length > 1 ? (
-            <Sparkline className={LEAD_SPARK} values={snr} tone={snrTone} label="Last SNR trend" />
+            <Sparkline values={snr} tone={snrTone} label="SNR trend" />
           ) : undefined
         }
-        hint={`noise ${stats ? fmt(stats.noise_floor, 'dBm').replace(/unknown/g, '—') : '—'} · ${noise.length > 1 ? '24 h' : hint}`}
+        hint={
+          noise.length > 1
+            ? `noise ${noiseText} · 24h trend`
+            : snr.length > 1
+              ? `noise ${noiseText} · SNR trend`
+              : `noise ${noiseText} · ${hint}`
+        }
       />
       <StatTile
         label="Send queue"
         value={stats?.queue_len != null ? String(stats.queue_len) : '—'}
         tone={queueTone}
         sparkline={
-          queue.length > 1 ? (
-            <Sparkline className={LEAD_SPARK} values={queue} label="Send queue trend" />
-          ) : undefined
+          queue.length > 1 ? <Sparkline values={queue} label="Send queue trend" /> : undefined
         }
         hint={hint}
       />
@@ -199,14 +246,29 @@ function LeadTiles({
         tone="info"
         sparkline={
           hours.length > 1 ? (
-            <Sparkline
-              className={LEAD_SPARK}
-              values={hours.map((h) => h.count)}
-              label="Packets per hour, last 24 hours"
-            />
+            <Sparkline values={hours.map((h) => h.count)} label="Packets per hour, last 24 hours" />
           ) : undefined
         }
-        hint={statistics ? 'this hour · 24 h trend' : 'Loading'}
+        hint={statistics ? 'this hour · 24h trend' : 'Loading'}
+      />
+      <StatTile
+        label="Packets/min"
+        value={rateText(rate)}
+        tone="info"
+        hint={
+          recentHops != null
+            ? `${since} · median ${recentHops === 0 ? 'direct' : `${recentHops} hop${recentHops === 1 ? '' : 's'}`}`
+            : statistics
+              ? `${since} · open Packets`
+              : 'Loading'
+        }
+        onClick={() => navigateOthex('packets')}
+      />
+      <StatTile
+        label="Nodes known"
+        value={statistics ? (knownCount(statistics)?.toLocaleString() ?? '—') : '—'}
+        hint={statistics ? knownHint(statistics) : 'Loading'}
+        onClick={() => openOthexPage({ page: 'nodes' })}
       />
     </div>
   );
@@ -221,6 +283,13 @@ export default function NetworkPage() {
   const [days, setDays] = useState(7);
   const [open, setOpen] = useState<string | null>(null);
   const statistics = useOthexData<StatisticsResponse>(() => api.getStatistics(), [], 60_000);
+  const hops = useOthexData<NetworkHops>((signal) => statsApi.hops(72, signal), [], 300_000);
+  const delivery = useOthexData<NetworkDelivery>(
+    (signal) => statsApi.delivery(30, signal),
+    [],
+    300_000
+  );
+  const note = ringNote(ring);
   // Graph only while its section is open (it is the heaviest read).
   const graph = useOthexData((signal) => othexApi.graph(days, signal), [days], 60_000, {
     key: String(days),
@@ -246,12 +315,25 @@ export default function NetworkPage() {
 
   return (
     <div className="mx-auto max-w-5xl space-y-4 p-4 md:p-6" data-testid="othex-network-page">
-      <PageHeader title="Network" summary={status} />
+      <PageHeader
+        title="Network"
+        summary={status}
+        flush
+        actions={
+          <button
+            type="button"
+            onClick={() => openOthexPage({ page: 'radio' })}
+            className="min-h-11 rounded-othex px-3 text-sm text-primary hover:bg-surface-2"
+          >
+            Radio controls
+          </button>
+        }
+      />
 
       {!shell ? (
         <PageSkeleton rows={4} header={false} label="Loading radio readings" />
       ) : (
-        <LeadTiles stats={stats} ring={ring} statistics={statistics.data} />
+        <LeadTiles stats={stats} ring={ring} statistics={statistics.data} hops={hops.data} />
       )}
       {statistics.error && (
         <Banner tone="warn" action={{ label: 'Retry', onClick: statistics.retry }}>
@@ -271,7 +353,7 @@ export default function NetworkPage() {
           }
         >
           <div className="space-y-3">
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+            <div className={TILE_GRID_3}>
               <Tile
                 label="Last SNR"
                 value={fmt(stats?.last_snr, 'dB', 1)}
@@ -293,12 +375,6 @@ export default function NetworkPage() {
             ) : (
               <PageSkeleton rows={1} header={false} label="Loading noise floor" />
             )}
-            {series(ring, 'last_snr').length > 1 && (
-              <p className="text-xs text-muted-foreground">
-                SNR trend from {series(ring, 'last_snr').length} readings this browser has seen; the
-                server keeps only the latest.
-              </p>
-            )}
           </div>
         </KitSection>
 
@@ -317,7 +393,21 @@ export default function NetworkPage() {
             ) : (
               <PageSkeleton rows={1} header={false} label="Loading traffic" />
             )}
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+            {hops.data ? (
+              <HopsByHourChart data={hops.data} />
+            ) : hops.error ? (
+              <p className="text-sm text-muted-foreground">Hops by hour did not load.</p>
+            ) : (
+              <PageSkeleton rows={1} header={false} label="Loading hops by hour" />
+            )}
+            <button
+              type="button"
+              onClick={() => navigateOthex('packets')}
+              className="min-h-11 rounded-othex px-3 text-sm text-primary hover:bg-surface-2"
+            >
+              Open packets
+            </button>
+            <div className={TILE_GRID_3}>
               <Tile
                 label="Received"
                 value={fmt(stats?.packets_recv)}
@@ -344,6 +434,18 @@ export default function NetworkPage() {
               stored on the server.
             </p>
           </div>
+        </KitSection>
+
+        <KitSection id="delivery" title="DM delivery" summary={deliverySummary(delivery.data)}>
+          {delivery.data ? (
+            <DeliveryPanel data={delivery.data} />
+          ) : delivery.error ? (
+            <Banner tone="warn" action={{ label: 'Retry', onClick: delivery.retry }}>
+              Delivery numbers did not load. {delivery.error}
+            </Banner>
+          ) : (
+            <PageSkeleton rows={2} header={false} label="Loading delivery" />
+          )}
         </KitSection>
 
         <KitSection
@@ -405,7 +507,7 @@ export default function NetworkPage() {
                       <button
                         type="button"
                         className="min-h-11 text-primary underline-offset-2 hover:underline"
-                        onClick={() => openNodePage(e.target)}
+                        onClick={() => openNodePage(e.target, 'network')}
                       >
                         {names.get(e.target) ?? e.target.slice(0, 8)}
                       </button>
@@ -413,7 +515,7 @@ export default function NetworkPage() {
                       <button
                         type="button"
                         className="min-h-11 text-primary underline-offset-2 hover:underline"
-                        onClick={() => openNodePage(e.source)}
+                        onClick={() => openNodePage(e.source, 'network')}
                       >
                         {names.get(e.source) ?? e.source.slice(0, 8)}
                       </button>
@@ -442,6 +544,7 @@ export default function NetworkPage() {
         >
           <div className="space-y-4">
             <RadioHealthTiles stats={stats} />
+            {note && <p className="text-xs text-muted-foreground">{note}</p>}
             <Suspense
               fallback={<PageSkeleton rows={3} header={false} label="Loading statistics" />}
             >

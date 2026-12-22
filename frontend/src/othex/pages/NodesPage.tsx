@@ -1,8 +1,16 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from 'react';
 import {
   ArrowLeft,
   Copy,
-  ExternalLink,
   MapPin,
   MessageSquare,
   Radar,
@@ -18,10 +26,26 @@ import { useDistanceUnit } from '../../contexts/DistanceUnitContext';
 import { formatDistance, parsePathHops } from '../../utils/pathUtils';
 import { api } from '../../api';
 import { cn } from '@/lib/utils';
-import { openMapFocus, openNodePage, navigateOthex, useOthexShellContext } from '../nav';
-import { openOthexPage } from '../navStore';
+import { openMapFocus, navigateOthex, useOthexShellContext } from '../nav';
 import {
-  analyzerNodeUrl,
+  getNodeOrigin,
+  leaveNodePage,
+  nodeBackLabel,
+  openNodePage,
+  type NodeOrigin,
+} from '../navStore';
+import { AnalyzerLink } from '../AnalyzerLink';
+import { FULL_KEY, statsApi, type LikelyRoute, type NodeStats } from '../stats/api';
+import {
+  nodeTodayLine,
+  NodePathStats,
+  pathHistorySummary,
+  QuietAfterSetting,
+  quietAfterLabel,
+} from '../stats/NodeStats';
+import {
+  analyzerNodeUrlFor,
+  useAnalyzerLookupsOn,
   NODE_NOTE_MAX,
   othexApi,
   useOthexData,
@@ -52,8 +76,13 @@ import {
   hasPlace,
   hopsText,
   isStale,
+  mergeNeighbors,
   NODE_FILTERS,
   NODE_SORTS,
+  QUIET_BADGE,
+  QUIET_TITLE,
+  relayCounts,
+  relaysText,
   signalBars,
   sortNodes,
   type NodeFilterId,
@@ -68,6 +97,7 @@ import {
   SectionGroup,
   Sparkline,
   StatTile,
+  TILE_GRID_4,
   type Tone,
 } from '../ui';
 
@@ -144,6 +174,101 @@ export function SignalMeter({ snr }: { snr: number | null | undefined }) {
   );
 }
 
+/**
+ * Filter chips: they wrap on wider panes; on narrow phones one row scrolls
+ * sideways with a fade showing there is more, brings the chosen chip into
+ * view, and arrow keys move between chips.
+ */
+function FilterStrip({
+  filter,
+  counts,
+  onPick,
+}: {
+  filter: NodeFilterId;
+  counts: Record<NodeFilterId, number>;
+  onPick: (id: NodeFilterId) => void;
+}) {
+  const stripRef = useRef<HTMLDivElement>(null);
+  const [more, setMore] = useState(false);
+  const measure = () => {
+    const el = stripRef.current;
+    if (!el) return;
+    setMore(el.scrollLeft + el.clientWidth < el.scrollWidth - 4);
+  };
+  useEffect(() => {
+    const el = stripRef.current;
+    if (!el) return;
+    const chosen = el.querySelector<HTMLElement>('[aria-pressed="true"]');
+    chosen?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    measure();
+    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
+    ro?.observe(el);
+    return () => ro?.disconnect();
+  }, [filter]);
+  const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== 'ArrowRight' && e.key !== 'ArrowLeft') return;
+    const chips = Array.from(stripRef.current?.querySelectorAll<HTMLButtonElement>('button') ?? []);
+    const at = chips.indexOf(document.activeElement as HTMLButtonElement);
+    if (at < 0) return;
+    e.preventDefault();
+    const next = chips[(at + (e.key === 'ArrowRight' ? 1 : chips.length - 1)) % chips.length];
+    next.focus();
+    next.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  };
+  return (
+    <div className="relative min-w-0 flex-1">
+      <div
+        ref={stripRef}
+        onScroll={measure}
+        onKeyDown={onKey}
+        className="-mx-1 flex min-w-0 gap-2 overflow-x-auto px-1 pb-1 [scrollbar-width:none] sm:flex-wrap sm:overflow-visible"
+        role="group"
+        aria-label="Show"
+        data-testid="othex-node-filters"
+      >
+        {NODE_FILTERS.map((f) => {
+          const on = filter === f.id;
+          return (
+            <button
+              key={f.id}
+              type="button"
+              aria-pressed={on}
+              title={f.id === 'stale' ? QUIET_TITLE : undefined}
+              onClick={() => onPick(f.id)}
+              className={cn(
+                'inline-flex min-h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3 text-sm',
+                on
+                  ? 'bg-primary text-primary-foreground'
+                  : 'bg-surface-2 text-muted-foreground hover:bg-surface-3'
+              )}
+            >
+              {f.label}
+              <span className={cn('tabular-nums', on ? 'opacity-80' : 'text-faint')}>
+                {counts[f.id]}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+      {more ? (
+        <span
+          aria-hidden="true"
+          data-testid="othex-filters-more"
+          className="pointer-events-none absolute inset-y-0 right-0 flex w-10 items-center justify-end bg-gradient-to-l from-background to-transparent pb-1 text-muted-foreground sm:hidden"
+        >
+          ›
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
+/** Node actions: two equal columns on phones, one row once all four fit. */
+const ACTION_CLASS = 'min-h-11 w-full min-w-0 justify-center px-3 font-normal';
+
+/** Nodes table columns: name takes about a third; numbers line up on the right. */
+const NODE_COLUMNS = 'lg:grid-cols-[minmax(0,1fr)_6.5rem_6.5rem_4.5rem_5.5rem_5.5rem_7rem]';
+
 function NodeDirectory() {
   const shell = useOthexShellContext();
   const { distanceUnit } = useDistanceUnit();
@@ -155,15 +280,18 @@ function NodeDirectory() {
   const restored = useRef(false);
   const nodes = useOthexData((signal) => othexApi.nodes(30, signal), [], 60_000);
   const meta = useOthexData((signal) => othexApi.nodeMeta(signal), []);
+  // Relays: packets each repeater carried for this radio over 7 days.
+  const activity = useOthexData((signal) => statsApi.repeaters(7, signal), [], 300_000);
+  const relays = useMemo(() => relayCounts(activity.data?.repeaters), [activity.data]);
   const favorites = useMemo(() => favoriteSet(meta.data), [meta.data]);
   const config = shell?.statusProps.config ?? null;
   const here = config && hasPlace(config) ? { lat: config.lat, lon: config.lon } : null;
   const all = useMemo(() => nodes.data ?? [], [nodes.data]);
   const counts = useMemo(() => filterCounts(all, query, favorites), [all, query, favorites]);
   const shown = useMemo(
-    () => sortNodes(filterNodeList(all, query, filter, favorites), sort, here),
+    () => sortNodes(filterNodeList(all, query, filter, favorites), sort, here, relays),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [all, query, filter, favorites, sort, here?.lat, here?.lon]
+    [all, query, filter, favorites, sort, here?.lat, here?.lon, relays]
   );
   const nowSec = Date.now() / 1000;
 
@@ -202,7 +330,7 @@ function NodeDirectory() {
       className="mx-auto max-w-5xl space-y-3 p-4 md:p-6"
       data-testid="othex-nodes-page"
     >
-      <PageHeader title="Nodes" summary={summary} />
+      <PageHeader title="Nodes" flush className="min-h-0 py-0" />
       {nodes.error && (
         <Banner tone="warn" action={{ label: 'Retry', onClick: nodes.retry }}>
           {nodes.data
@@ -230,47 +358,33 @@ function NodeDirectory() {
             className="h-11 pl-9"
           />
         </div>
-        <div className="flex flex-col gap-2 md:flex-row md:items-center">
-          <div
-            className="-mx-1 flex min-w-0 flex-1 gap-2 overflow-x-auto px-1 pb-1 [scrollbar-width:none]"
-            role="group"
-            aria-label="Show"
-          >
-            {NODE_FILTERS.map((f) => {
-              const on = filter === f.id;
-              return (
-                <button
-                  key={f.id}
-                  type="button"
-                  aria-pressed={on}
-                  onClick={() => {
-                    setFilter(f.id);
-                    setLimit(PAGE_SIZE);
-                  }}
-                  className={cn(
-                    'inline-flex min-h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-4 text-sm',
-                    on
-                      ? 'bg-primary text-primary-foreground'
-                      : 'bg-surface-2 text-muted-foreground hover:bg-surface-3'
-                  )}
-                >
-                  {f.label}
-                  <span className={cn('tabular-nums', on ? 'opacity-80' : 'text-faint')}>
-                    {counts[f.id]}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-          <label className="flex shrink-0 items-center gap-2 text-sm text-muted-foreground">
-            <span className="md:sr-only">Sort by</span>
+        <FilterStrip
+          filter={filter}
+          counts={counts}
+          onPick={(id) => {
+            setFilter(id);
+            setLimit(PAGE_SIZE);
+          }}
+        />
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+          <p className="min-w-0 text-sm text-muted-foreground" data-testid="othex-nodes-summary">
+            {summary}
+          </p>
+          <label className="flex min-w-0 shrink-0 items-center gap-2 text-sm text-muted-foreground">
+            <span>Sort by</span>
             <select
               value={sort}
               onChange={(e) => setSort(e.target.value as NodeSortId)}
-              className="h-11 rounded-full bg-surface-2 px-3 text-sm text-foreground"
+              className="h-11 max-w-[12.5rem] rounded-full bg-surface-2 px-3 text-sm text-foreground"
             >
               {NODE_SORTS.map((s) => (
-                <option key={s.id} value={s.id} disabled={s.id === 'distance' && !here}>
+                <option
+                  key={s.id}
+                  value={s.id}
+                  disabled={
+                    (s.id === 'distance' && !here) || (s.id === 'traffic' && relays.size === 0)
+                  }
+                >
                   {s.label}
                 </option>
               ))}
@@ -285,13 +399,18 @@ function NodeDirectory() {
 
       {nodes.data && (
         <>
-          <div className="hidden grid-cols-[minmax(0,2fr)_6rem_7rem_5rem_6rem_7rem] gap-3 px-3 text-xs text-muted-foreground lg:grid">
+          <div
+            className={cn('hidden gap-3 px-3 text-xs text-muted-foreground lg:grid', NODE_COLUMNS)}
+          >
             <span>Name</span>
             <span>Type</span>
             <span>Last heard</span>
-            <span>Hops</span>
-            <span>Distance</span>
-            <span>Signal</span>
+            <span className="text-right">Hops</span>
+            <span className="text-right" title="Packets it relayed for this radio, 7 days">
+              Relays
+            </span>
+            <span className="text-right">Distance</span>
+            <span className="text-right">Signal</span>
           </div>
           <ul className="space-y-1" aria-label="Nodes">
             {shown.slice(0, limit).map((n) => {
@@ -299,13 +418,17 @@ function NodeDirectory() {
               const fav = favorites.has(key.toLowerCase());
               const stale = isStale(n.last_heard, nowSec);
               const km = distanceKm(here, n);
+              const relayed = relays.get(key.toLowerCase()) ?? null;
               return (
                 <li key={key}>
                   <button
                     type="button"
-                    onClick={() => key && openNodePage(key)}
+                    onClick={() => key && openNodePage(key, 'nodes')}
                     data-stale={stale ? 'true' : undefined}
-                    className="grid min-h-11 w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 rounded-othex bg-card px-3 py-2 text-left hover:bg-accent lg:grid-cols-[minmax(0,2fr)_6rem_7rem_5rem_6rem_7rem]"
+                    className={cn(
+                      'grid min-h-11 w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 rounded-othex bg-card px-3 py-2 text-left hover:bg-accent',
+                      NODE_COLUMNS
+                    )}
                   >
                     <span
                       className={cn(
@@ -316,32 +439,44 @@ function NodeDirectory() {
                       {fav && (
                         <Star
                           className="h-3.5 w-3.5 shrink-0 fill-current text-accent-teal"
-                          aria-label="Favorite"
+                          aria-label="Favorite node"
                         />
                       )}
                       <span className="truncate">{n.name || shortKey(n.public_key, 12)}</span>
                       <span className="shrink-0 font-mono text-xs text-faint">
                         {shortKey(n.public_key, 4)}
                       </span>
-                      {stale && <span className="shrink-0 text-xs text-faint">stale</span>}
+                      {stale && (
+                        <span
+                          className="inline-flex h-5 shrink-0 items-center rounded-full bg-surface-2 px-2 text-[11px] text-muted-foreground"
+                          title={QUIET_TITLE}
+                        >
+                          {QUIET_BADGE}
+                          <span className="sr-only">: {QUIET_TITLE.toLowerCase()}</span>
+                        </span>
+                      )}
                     </span>
-                    <span className="justify-self-end text-sm lg:order-last lg:justify-self-start">
+                    <span className="justify-self-end text-sm lg:order-last">
                       <SignalMeter snr={n.snr} />
                     </span>
-                    <span className="col-span-2 truncate text-xs text-muted-foreground lg:hidden">
+                    <span className="col-span-2 line-clamp-2 text-xs text-muted-foreground lg:hidden">
                       {nodeTypeLabel(n.type)} · {timeAgo(n.last_heard)} · {hopsText(n.hops)}
+                      {relayed ? <> · {relaysText(relayed)}</> : null}
                       {km != null && <> · {formatDistance(km, distanceUnit)}</>}
                     </span>
-                    <span className="hidden text-sm text-muted-foreground lg:block">
+                    <span className="hidden truncate text-sm text-muted-foreground lg:block">
                       {nodeTypeLabel(n.type)}
                     </span>
-                    <span className="hidden text-sm text-muted-foreground lg:block">
+                    <span className="hidden truncate text-sm text-muted-foreground lg:block">
                       {timeAgo(n.last_heard)}
                     </span>
-                    <span className="hidden text-sm text-muted-foreground lg:block">
+                    <span className="hidden text-right text-sm text-muted-foreground tabular-nums lg:block">
                       {hopsText(n.hops)}
                     </span>
-                    <span className="hidden text-sm text-muted-foreground lg:block">
+                    <span className="hidden text-right text-sm text-muted-foreground tabular-nums lg:block">
+                      {relayed == null ? '—' : relayed.toLocaleString()}
+                    </span>
+                    <span className="hidden text-right text-sm text-muted-foreground tabular-nums lg:block">
                       {km == null ? '—' : formatDistance(km, distanceUnit)}
                     </span>
                   </button>
@@ -624,6 +759,24 @@ function NodeDetailView({ publicKey }: { publicKey: string }) {
   const metaList = useOthexData((signal) => othexApi.nodeMeta(signal), [], undefined, {
     key: wanted,
   });
+  // 1.2.0 mesh stats: only for a full key (the server answers 422 otherwise).
+  const fullKey = FULL_KEY.test(wanted);
+  const stats = useOthexData<NodeStats>(
+    (signal) => statsApi.node(wanted, 30, signal),
+    [wanted],
+    300_000,
+    { key: wanted, paused: !fullKey }
+  );
+  const likely = useOthexData<LikelyRoute>(
+    (signal) => statsApi.likelyRoute(wanted, 7, signal),
+    [wanted],
+    300_000,
+    { key: wanted, paused: !fullKey }
+  );
+  const lookups = useAnalyzerLookupsOn();
+  // Where this page was opened from (map, packets, Network...), for the back action.
+  const [origin] = useState<NodeOrigin | null>(() => getNodeOrigin());
+  const backLabel = nodeBackLabel(origin);
   const [metaOverride, setMetaOverride] = useState<NodeMeta | null>(null);
   // Othex: the unsaved note lives here so closing its section keeps it.
   const [noteDraft, setNoteDraft] = useState<{ key: string; text: string } | null>(null);
@@ -662,9 +815,9 @@ function NodeDetailView({ publicKey }: { publicKey: string }) {
         <Button
           variant="secondary"
           className="min-h-11 font-normal"
-          onClick={() => openOthexPage({ page: 'nodes' })}
+          onClick={() => leaveNodePage(origin)}
         >
-          Back to nodes
+          {backLabel}
         </Button>
       </div>
     );
@@ -676,15 +829,7 @@ function NodeDetailView({ publicKey }: { publicKey: string }) {
   const share = shareString(contact.public_key, contact.type, contact.name);
   const lastHeard = (contact.last_seen ?? contact.last_advert) as number | null;
   const stale = isStale(lastHeard);
-  const neighbors = [...heard_by, ...hears]
-    .filter((l) => l.lat != null && l.lon != null && l.snr != null)
-    .map((l) => ({
-      lat: l.lat ?? null,
-      lon: l.lon ?? null,
-      name: l.name ?? null,
-      pubkey_prefix: l.public_key.slice(0, 12),
-      snr: l.snr as number,
-    }));
+  const neighbors = mergeNeighbors([...heard_by, ...hears]);
   const isRepeater = contact.type === 2;
   const canOpen = contact.type === 1 || contact.type === 2 || contact.type === 3;
   const fields = Object.entries(contact).filter(([k]) => showKey || k !== 'public_key');
@@ -707,6 +852,10 @@ function NodeDetailView({ publicKey }: { publicKey: string }) {
   const shortest = advert_paths.length ? Math.min(...advert_paths.map((p) => p.path_len)) : null;
   const battery = typeof contact.battery_mv === 'number' ? (contact.battery_mv as number) : null;
   const shownResult = result && result.key === wanted ? result : null;
+  const nodeStats = stats.dataKey === wanted ? stats.data : null;
+  const likelyRoute = likely.dataKey === wanted ? likely.data : null;
+  const today = nodeTodayLine(nodeStats);
+  const analyzerHref = lookups && identityOk ? analyzerNodeUrlFor(contact.public_key) : null;
 
   const toggleFavorite = async () => {
     setBusy('favorite');
@@ -760,18 +909,21 @@ function NodeDetailView({ publicKey }: { publicKey: string }) {
         <Button
           variant="ghost"
           className="-ml-3 min-h-11 font-normal text-muted-foreground"
-          onClick={() => openOthexPage({ page: 'nodes' })}
+          onClick={() => leaveNodePage(origin)}
         >
-          <ArrowLeft className="mr-2 h-4 w-4" aria-hidden="true" /> All nodes
+          <ArrowLeft className="mr-2 h-4 w-4" aria-hidden="true" /> {backLabel}
         </Button>
         <PageHeader
           title={name}
-          summary={`${nodeTypeLabel(contact.type)}${stale ? ' · not heard in 7 days' : ''}${meta?.note ? ` · ${meta.note}` : ''}`}
+          flush
+          wrapTitle
+          summary={`${nodeTypeLabel(contact.type)}${stale ? ` · ${QUIET_BADGE.toLowerCase()}, ${QUIET_TITLE.toLowerCase()}` : ''}`}
           actions={
             <button
               type="button"
               aria-pressed={Boolean(meta?.favorite)}
-              aria-label={meta?.favorite ? 'Remove from favorites' : 'Add to favorites'}
+              aria-label="Favorite node"
+              title={meta?.favorite ? 'Favorite node: on' : 'Favorite node: off'}
               disabled={!identityOk || busy === 'favorite'}
               onClick={toggleFavorite}
               className="inline-flex h-11 w-11 items-center justify-center rounded-full bg-surface-2 text-muted-foreground hover:bg-surface-3 disabled:opacity-50"
@@ -783,9 +935,15 @@ function NodeDetailView({ publicKey }: { publicKey: string }) {
             </button>
           }
         />
+        {today ? (
+          <p className="text-xs text-muted-foreground" data-testid="othex-node-today">
+            {today}
+          </p>
+        ) : null}
+        {meta?.note ? <p className="text-sm text-muted-foreground">{meta.note}</p> : null}
       </div>
 
-      <div className="grid grid-cols-2 gap-2 md:grid-cols-4" data-testid="othex-node-tiles">
+      <div className={TILE_GRID_4} data-testid="othex-node-tiles">
         <StatTile
           label="Last heard"
           value={timeAgo(lastHeard)}
@@ -804,19 +962,19 @@ function NodeDetailView({ publicKey }: { publicKey: string }) {
           hint={
             hist
               ? hist.count
-                ? `${hist.count} reading${hist.count === 1 ? '' : 's'} in 7 days${hist.truncated ? ' (latest shown)' : ''}`
-                : 'No direct readings in 7 days'
+                ? `${hist.count} reading${hist.count === 1 ? '' : 's'} · 7d${hist.truncated ? ' (latest shown)' : ''}`
+                : 'No direct readings · 7d'
               : history.error
                 ? 'History unavailable'
                 : 'Loading history'
           }
         />
         <StatTile
-          label="Hops"
+          label="Best hops"
           value={hopsText(shortest)}
           hint={
             latestPath
-              ? `latest advert ${hopsText(latestPath.path_len).toLowerCase()}`
+              ? `Latest · ${hopsText(latestPath.path_len).toLowerCase()}`
               : 'No adverts heard'
           }
         />
@@ -837,20 +995,31 @@ function NodeDetailView({ publicKey }: { publicKey: string }) {
         )}
       </div>
 
-      <div className="flex flex-wrap gap-2" aria-label="Actions" role="group">
+      <div
+        className="grid grid-cols-2 gap-2 sm:grid-cols-[repeat(auto-fit,minmax(9.5rem,1fr))]"
+        aria-label="Actions"
+        role="group"
+        data-testid="othex-node-actions"
+      >
         {hasPos && (
           <Button
-            className="min-h-11 font-normal"
+            className={ACTION_CLASS}
             disabled={!identityOk}
             onClick={() => openMapFocus(contact.public_key)}
+            aria-label="Show on map"
           >
-            <MapPin className="mr-2 h-4 w-4" aria-hidden="true" /> Show on map
+            <MapPin className="mr-2 h-4 w-4 shrink-0" aria-hidden="true" />
+            <span className="truncate">
+              <span className="min-[400px]:hidden">Map</span>
+              <span className="hidden min-[400px]:inline">Show on map</span>
+            </span>
           </Button>
         )}
         {canOpen && shell && (
           <Button
             variant="secondary"
-            className="min-h-11 font-normal"
+            className={ACTION_CLASS}
+            aria-label={isRepeater ? 'Open repeater' : undefined}
             disabled={!identityOk}
             onClick={openConversation}
           >
@@ -859,12 +1028,19 @@ function NodeDetailView({ publicKey }: { publicKey: string }) {
             ) : (
               <MessageSquare className="mr-2 h-4 w-4" aria-hidden="true" />
             )}
-            {isRepeater ? 'Open repeater' : 'Open chat'}
+            {isRepeater ? (
+              <span className="truncate">
+                <span className="min-[400px]:hidden">Repeater</span>
+                <span className="hidden min-[400px]:inline">Open repeater</span>
+              </span>
+            ) : (
+              <span className="truncate">Open chat</span>
+            )}
           </Button>
         )}
         <Button
           variant="secondary"
-          className="min-h-11 font-normal"
+          className={ACTION_CLASS}
           disabled={!identityOk || busy != null}
           onClick={() =>
             runOnAir(
@@ -887,12 +1063,13 @@ function NodeDetailView({ publicKey }: { publicKey: string }) {
             )
           }
         >
-          <Route className="mr-2 h-4 w-4" aria-hidden="true" />{' '}
+          <Route className="mr-2 h-4 w-4 shrink-0" aria-hidden="true" />
           {busy === 'trace' ? 'Tracing' : 'Trace'}
         </Button>
         <Button
           variant="secondary"
-          className="min-h-11 font-normal"
+          className={ACTION_CLASS}
+          aria-label="Discover path"
           disabled={!identityOk || busy != null}
           onClick={() =>
             runOnAir(
@@ -923,19 +1100,17 @@ function NodeDetailView({ publicKey }: { publicKey: string }) {
             )
           }
         >
-          <Radar className="mr-2 h-4 w-4" aria-hidden="true" />{' '}
-          {busy === 'discover' ? 'Finding' : 'Discover path'}
+          <Radar className="mr-2 h-4 w-4 shrink-0" aria-hidden="true" />
+          {busy === 'discover' ? 'Finding' : 'Find path'}
         </Button>
       </div>
-      <a
-        href={analyzerNodeUrl(contact.public_key)}
-        target="_blank"
-        rel="noopener noreferrer"
-        className="inline-flex min-h-11 items-center gap-1.5 text-sm text-muted-foreground underline-offset-2 hover:underline"
-      >
-        See this node on the wider mesh analyzer
-        <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-      </a>
+      {analyzerHref ? (
+        <AnalyzerLink
+          href={analyzerHref}
+          className="-mt-2 text-muted-foreground"
+          testId="othex-node-analyzer-link"
+        />
+      ) : null}
       {shownResult && (
         <div
           className="space-y-2 rounded-othex bg-surface-1 p-3 text-sm text-muted-foreground"
@@ -946,7 +1121,7 @@ function NodeDetailView({ publicKey }: { publicKey: string }) {
             <HopChain
               nodes={shownResult.chain}
               label={`Path to ${name}`}
-              onOpenNode={openNodePage}
+              onOpenNode={(key) => openNodePage(key)}
             />
           )}
         </div>
@@ -972,6 +1147,9 @@ function NodeDetailView({ publicKey }: { publicKey: string }) {
                   radioLat={contact.lat}
                   radioLon={contact.lon}
                   radioName={name}
+                  ariaLabel={`Map of ${name} and the nodes it links with`}
+                  onOpenNode={(key) => openNodePage(key)}
+                  onShowOnMap={openMapFocus}
                 />
               </Suspense>
             </div>
@@ -992,38 +1170,66 @@ function NodeDetailView({ publicKey }: { publicKey: string }) {
         <Section
           id="paths"
           title="Path history"
-          summary={
-            advert_paths.length
-              ? `${advert_paths.length} route${advert_paths.length === 1 ? '' : 's'} its adverts took to this radio`
-              : 'No advert paths recorded'
-          }
+          summary={pathHistorySummary(nodeStats, advert_paths.length)}
         >
-          {advert_paths.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No advert paths recorded.</p>
-          ) : (
-            <ul className="space-y-2">
-              {advert_paths.map((p) => (
-                <li
-                  key={`${p.path_hex}-${p.path_len}`}
-                  className="space-y-1 rounded-othex bg-surface-1 p-3 text-sm"
-                >
-                  <div className="text-foreground">
-                    {hopsText(p.path_len)}
-                    <span className="text-muted-foreground">
-                      {' '}
-                      · heard {p.heard_count}× · last {timeAgo(p.last_seen)}
-                    </span>
-                  </div>
-                  <HopChain
-                    nodes={advertChain(p, thisNode, meNode)}
-                    label={`Advert route ${hopsText(p.path_len).toLowerCase()}`}
-                    onOpenNode={openNodePage}
-                  />
-                </li>
-              ))}
-            </ul>
-          )}
+          <div className="space-y-4">
+            {fullKey ? (
+              <NodePathStats
+                stats={nodeStats}
+                statsError={stats.error}
+                route={likelyRoute}
+                node={thisNode}
+                me={meNode}
+                onOpenNode={(key) => openNodePage(key)}
+              />
+            ) : null}
+            <h3 className="text-sm text-muted-foreground">Advert routes to this radio</h3>
+            {advert_paths.length === 0 ? (
+              <p className="text-sm text-muted-foreground">No advert paths recorded.</p>
+            ) : (
+              <ul className="space-y-2">
+                {advert_paths.map((p) => (
+                  <li
+                    key={`${p.path_hex}-${p.path_len}`}
+                    className="space-y-1 rounded-othex bg-surface-1 p-3 text-sm"
+                  >
+                    <div className="text-foreground">
+                      {hopsText(p.path_len)}
+                      <span className="text-muted-foreground">
+                        {' '}
+                        · heard {p.heard_count}× · last {timeAgo(p.last_seen)}
+                      </span>
+                    </div>
+                    <HopChain
+                      nodes={advertChain(p, thisNode, meNode)}
+                      label={`Advert route ${hopsText(p.path_len).toLowerCase()}`}
+                      onOpenNode={(key) => openNodePage(key)}
+                    />
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
         </Section>
+
+        {meta?.favorite && identityOk ? (
+          <Section
+            id="quiet"
+            title="Quiet alert"
+            summary={
+              meta.quiet_since
+                ? `Quiet since ${timeAgo(meta.quiet_since)}`
+                : `After ${quietAfterLabel(meta.quiet_after).toLowerCase()}`
+            }
+          >
+            <QuietAfterSetting
+              publicKey={contact.public_key}
+              meta={meta}
+              usualGapS={nodeStats?.usual_gap_s}
+              onSaved={setMetaOverride}
+            />
+          </Section>
+        ) : null}
 
         <Section
           id="note"

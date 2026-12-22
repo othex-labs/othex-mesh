@@ -7,8 +7,8 @@ They read theme tokens, so they also work in Othex light and the other themes.
 
 Tones (`Tone`): `ok` | `warn` | `off` | `info`.
 
-- `PageHeader` — `title` (never wraps), `summary?` (up to two lines), `actions?`, `icon?`, `className?`.
-- `StatTile` — `label`, `value`, `hint?`, `tone?` (dot before the label), `sparkline?` (slot), `className?`.
+- `PageHeader` — `title` (one line; a long title ends in an ellipsis), `summary?` (up to two lines), `actions?`, `icon?`, `flush?` (no side padding, so the title lines up with the content below), `wrapTitle?` (a long title takes two lines before it is cut), `className?`.
+- `StatTile` — `label`, `value`, `hint?`, `tone?` (dot before the label), `sparkline?` (slot), `className?`. The value never truncates; the sparkline shrinks to 40px and wraps under it; hints wrap to two lines. Lay tiles out with `TILE_GRID_3` / `TILE_GRID_4` (two columns on narrow panes, more while each tile keeps about 156px).
 - `Sparkline` — `values: number[]` (oldest first), `width?`=80, `height?`=24, `tone?`='info', `label?` (aria), `className?`. Plain inline SVG.
 - `Section` — `title`, `summary?` (shown while closed, up to two lines), `id?`, `defaultOpen?`, `open?`/`onOpenChange?`, `icon?`, `children`. 44 px header row with a chevron.
 - `SectionGroup` — wraps Sections so one is open at a time. `defaultOpenId?`, `openId?`/`onOpenChange?` (controlled), `children`.

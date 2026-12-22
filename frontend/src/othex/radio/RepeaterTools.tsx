@@ -10,8 +10,8 @@ import { getEffectiveContactRoute } from '../../utils/pathUtils';
 import { cn } from '@/lib/utils';
 import type { ConfirmRequest } from '../ConfirmDialog';
 import { HopChain, type HopChainNode } from '../HopChain';
-import { navigateOthex, useOthexShellContext } from '../nav';
-import { othexApi, useOthexData, type DirectoryNode } from '../networkApi';
+import { navigateOthex, openNodePage, useOthexShellContext } from '../nav';
+import { isFullPublicKey, othexApi, useOthexData, type DirectoryNode } from '../networkApi';
 import { shortKey, timeAgo } from '../format';
 import { Hint } from './bits';
 import { plainRadioError } from './radioFacts';
@@ -266,6 +266,15 @@ function RepeaterPanel({
           >
             <TerminalSquare className="mr-2 h-4 w-4" aria-hidden="true" />
             Open dashboard
+          </Button>
+        )}
+        {isFullPublicKey(row.publicKey) && (
+          <Button
+            variant="ghost"
+            className="min-h-[44px] font-normal text-primary"
+            onClick={() => openNodePage(row.publicKey)}
+          >
+            View node
           </Button>
         )}
       </div>

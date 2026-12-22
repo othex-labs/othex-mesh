@@ -13,9 +13,18 @@ export interface MeshHeard {
   checks: number;
   observers: number | null;
   done: boolean;
-  url: string;
+  /** The analyzer's page for the packet; null while analyzer lookups are off (1.2.0). */
+  url: string | null;
   /** Seconds until an open record is worth asking for again (server's clock); null when done. */
   ask_again_in?: number | null;
+}
+
+/** The server's answer for a batch; `rev` is the switch's revision (1.2.0). */
+interface MeshHeardAnswer {
+  enabled?: unknown;
+  rev?: unknown;
+  boot?: unknown;
+  items?: MeshHeard[];
 }
 
 /** undefined: not known yet; null: no lookups for this message (switch off). */
@@ -49,9 +58,127 @@ let generation = 0;
 let switchHeard = 0;
 /** Goes up on every reconnect: an answer to a request sent before it is dropped. */
 let connection = 0;
+/**
+ * 1.2.0: a switch event was heard on the socket that is open now. Only that is the
+ * live word for analyzer links; a value from a chat answer, or from before the socket
+ * went down, may be stale (the switch can change elsewhere meanwhile).
+ */
+let switchLive = false;
+// Bumped by anything that makes an earlier read of the switch old: a change, a
+// fresh word, the socket going down or coming back.
+let switchEpoch = 0;
 /** Records kept over a reconnect: shown again, they are asked for, even finished ones. */
 const unconfirmed = new Set<number>();
+/**
+ * The socket is down: switch events are missed, so an answer is good only for the
+ * moment it came (a record shown again is asked for again, each time, until it is back).
+ */
+let socketDown = true; // until the first open: records fetched before it are asked again
+/** The socket has opened once (a first open reads again what was fetched before it). */
+let everOpened = false;
+/** Goes up each time the socket goes down: a request sent before is not live any more. */
+let socketDowns = 0;
+/** Something was read from the server before the socket first opened. */
+let askedBeforeOpen = false;
+/**
+ * 1.2.0: the newest word on the switch by the server's revision (it goes up on every
+ * change). Any answer older than it (a slow read, a PUT answered late) is dropped.
+ */
+let latest: { on: boolean | null; rev: number; boot: string | null } = {
+  on: null,
+  rev: -1,
+  boot: null,
+};
+/** Goes up whenever `latest` changes: a request notes it when it goes out. */
+let wordSeq = 0;
+/** Runs of the server whose word is over: a later run has answered since. */
+const pastBoots = new Set<string>();
+/** The run heard on the open socket (an event, or an answer to a request sent while
+ * it was open), and on which connection. */
+let liveRun: { boot: string; conn: number } | null = null;
+
+/** The run that is up now, as heard on the socket open now (null: not heard yet). */
+function runningBoot(): string | null {
+  if (liveRun === null || liveRun.conn !== connection || !everOpened || socketDown) return null;
+  return liveRun.boot;
+}
+
+/** When a run began: the server starts each run's id with it (null: not said). */
+function bootStart(boot: string): number | null {
+  const m = /^(\d+)\./.exec(boot);
+  return m ? Number(m[1]) : null;
+}
+
+/** Which run of the server gave the revision (null: not said, as by an older server). */
+function bootOf(body: { boot?: unknown } | null | undefined): string | null {
+  const boot = body?.boot;
+  return typeof boot === 'string' && boot !== '' ? boot : null;
+}
+
+/** The revision an answer carries (null: none, as from an older server). */
+function revOf(body: { rev?: unknown } | null | undefined): number | null {
+  const rev = body?.rev;
+  return typeof rev === 'number' && Number.isFinite(rev) ? rev : null;
+}
+
+/**
+ * Is this word on the switch not older than the newest one? Keeps it when newer.
+ * `asked`: `wordSeq` when the request went out (none for an event). `live`: it can
+ * only come from the run of the server that is up now (an event on the open socket,
+ * or an answer to a request sent while it was open).
+ */
+function freshWord(
+  on: boolean,
+  rev: number | null,
+  asked?: number,
+  boot: string | null = null,
+  live = false
+): boolean {
+  if (rev === null) return true;
+  const askedSince = asked === wordSeq;
+  const event = asked === undefined;
+  const running = runningBoot();
+  if (boot !== null && (event || live)) {
+    // From the run that is up now, whatever was heard before.
+    pastBoots.delete(boot);
+    liveRun = { boot, conn: connection };
+    live = true;
+  } else if (boot !== null && running !== null) {
+    // The run that is up is known: another run's answer is from one that is over.
+    if (boot !== running) return false;
+    live = true;
+  } else if (boot !== null && pastBoots.has(boot)) {
+    // A run a later one has answered for since (a PUT answered late by it).
+    return false;
+  }
+  if (boot !== null && latest.boot !== null && boot !== latest.boot) {
+    // Another run of the server (restarted, perhaps on a database restored from a
+    // backup): its revisions do not compare with the old run's. The run that is up
+    // now has the word (its event, or an answer to a request sent while the socket
+    // was open to it); otherwise a later run's word is newer, and an earlier run's
+    // counts only when asked after the newest word (the clock went back over a
+    // restart). The other run is over then.
+    const mine = bootStart(boot);
+    const theirs = bootStart(latest.boot);
+    const later = mine !== null && theirs !== null && mine > theirs;
+    if (!live && !later && !askedSince) return false;
+    pastBoots.add(latest.boot);
+  } else {
+    // Asked after the newest word came, and still older: the server went back (its
+    // database replaced). Its word is the newest now, or the asks never end.
+    if (rev < latest.rev && !askedSince) return false;
+    // The same revision both ways is only the moment a switch-off takes effect before
+    // it is stored: an "on" with it from a request older than the "off" is from before.
+    if (rev === latest.rev && latest.on === false && on && !askedSince) return false;
+  }
+  if (rev !== latest.rev || on !== latest.on || boot !== latest.boot) wordSeq += 1;
+  latest = { on, rev, boot };
+  return true;
+}
 const switchListeners = new Set<(on: boolean) => void>();
+// Told every fresh word on the switch (an event, or a server read after a reconnect),
+// changed or not: a link that read the switch while the socket was down needs it.
+const switchWordListeners = new Set<(on: boolean) => void>();
 
 function notify(id: number): void {
   waiters.get(id)?.forEach((fn) => fn());
@@ -147,12 +274,16 @@ async function flush(): Promise<void> {
     const part = ids.slice(i, i + MAX_IDS);
     const gen = generation;
     const conn = connection;
-    let body: { enabled?: unknown; items?: MeshHeard[] } | null = null;
+    const epoch = switchEpoch;
+    const asked = wordSeq;
+    if (!everOpened) askedBeforeOpen = true;
+    const live = openNow();
+    let body: MeshHeardAnswer | null = null;
     try {
       const res = await fetch(`${URL_BASE}?ids=${part.join(',')}`, {
         headers: { Accept: 'application/json' },
       });
-      if (res.ok) body = (await res.json()) as { enabled?: unknown; items?: MeshHeard[] };
+      if (res.ok) body = (await res.json()) as MeshHeardAnswer;
     } catch {
       body = null;
     }
@@ -162,7 +293,18 @@ async function flush(): Promise<void> {
     // Likewise for a reconnect: what was shown then was asked again already.
     if (conn !== connection) continue;
     if (body === null) {
-      failed(part);
+      failed(part); // with the growing wait, even when a newer word came meanwhile
+      continue;
+    }
+    // A newer word on the switch came meanwhile (even one that changed nothing, or
+    // the socket going down), or the answer is older than one already heard (by the
+    // server's revision): it may carry the switch from before. Ask again for what is
+    // still shown.
+    const fresh =
+      typeof body.enabled !== 'boolean' ||
+      freshWord(body.enabled, revOf(body), asked, bootOf(body), live());
+    if (epoch !== switchEpoch || !fresh) {
+      for (const id of part) if (waiters.has(id)) ask(id);
       continue;
     }
     if (typeof body.enabled === 'boolean' && body.enabled !== switchOn) {
@@ -180,7 +322,10 @@ async function flush(): Promise<void> {
     for (const id of part) {
       failures.delete(id);
       gaveUp.delete(id);
-      unconfirmed.delete(id);
+      // While the socket is down the switch may change unheard: shown again, ask again
+      // (a record first fetched in the outage too).
+      if (socketDown) unconfirmed.add(id);
+      else unconfirmed.delete(id);
     }
     if (typeof body.enabled === 'boolean') switchOn = body.enabled;
     // Lookups off: no chip for anything, even records kept from before.
@@ -205,6 +350,7 @@ function trim(): void {
     if (cache.size <= MAX_CACHED) break;
     if (waiters.has(id) || wanted.has(id)) continue;
     cache.delete(id);
+    unconfirmed.delete(id);
   }
 }
 
@@ -219,7 +365,14 @@ export function refreshMeshHeard(): void {
   // a record shown again is asked for, finished or not), and read the switch
   // for Settings.
   connection += 1;
-  for (const id of Array.from(cache.keys())) if (!waiters.has(id)) cache.delete(id);
+  switchLive = false;
+  socketDown = false;
+  switchEpoch += 1;
+  for (const id of Array.from(cache.keys())) {
+    if (waiters.has(id)) continue;
+    cache.delete(id);
+    unconfirmed.delete(id);
+  }
   for (const id of waiters.keys()) {
     if (cache.has(id)) unconfirmed.add(id);
     ask(id);
@@ -227,19 +380,32 @@ export function refreshMeshHeard(): void {
   checkSwitch(0);
 }
 
-const switchCared = () => waiters.size > 0 || switchListeners.size > 0;
+const switchCared = () =>
+  waiters.size > 0 || switchListeners.size > 0 || switchWordListeners.size > 0;
+
+function switchWord(): void {
+  switchEpoch += 1;
+  const on = switchOn;
+  if (on !== null) switchWordListeners.forEach((fn) => fn(on));
+}
 
 function checkSwitch(attempt: number): void {
   if (switchCheckTimer !== null) clearTimeout(switchCheckTimer);
   switchCheckTimer = null;
   const gen = generation;
   const conn = connection;
-  // A read from before a later reconnect (or switch change) is not the latest word.
-  const current = () => gen === generation && conn === connection;
-  getAnalyzerLookups()
-    .then((on) => {
+  const epoch = switchEpoch;
+  // A read from before a later reconnect, switch change or fresh word (an event, even
+  // one that changed nothing) is not the latest word.
+  const current = () => gen === generation && conn === connection && epoch === switchEpoch;
+  readAnalyzerLookups()
+    .then(({ on, newest }) => {
       // Not known yet (only events so far) counts as changed: start from the server.
-      if (current() && on !== switchOn) switchChanged(on);
+      // A read the revisions call the newest word counts even when something came
+      // meanwhile (a PUT answered late by a run since restarted, say).
+      if (!newest && !current()) return;
+      if (on !== switchOn) switchChanged(on);
+      switchWord();
     })
     .catch(() => {
       if (!current() || !switchCared()) return;
@@ -287,12 +453,42 @@ export function useMeshHeard(messageId: number, enabled = true): MeshHeardState 
 
 /** The "analyzer lookups" switch (server-wide, ships off). */
 export async function getAnalyzerLookups(): Promise<boolean> {
+  return (await readAnalyzerLookups()).on;
+}
+
+/** Read the switch; `newest`: its revision says it is the newest word (not just not older). */
+export async function readAnalyzerLookups(): Promise<{ on: boolean; newest: boolean }> {
+  const asked = wordSeq;
+  if (!everOpened) askedBeforeOpen = true;
+  const live = openNow();
   const res = await fetch(SWITCH_URL, { headers: { Accept: 'application/json' } });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  return Boolean(((await res.json()) as { enabled?: unknown }).enabled);
+  const body = (await res.json()) as { enabled?: unknown; rev?: unknown; boot?: unknown };
+  const on = Boolean(body.enabled);
+  const rev = revOf(body);
+  // Older than a word already heard: that one is the answer.
+  if (!freshWord(on, rev, asked, bootOf(body), live())) {
+    return { on: latest.on ?? on, newest: false };
+  }
+  // The newest word by its revision: everything follows it, whoever asked (Settings'
+  // own read after an older one answered first, say). Not known yet and on: records
+  // from events are fine as they are.
+  if (rev !== null && on !== switchOn && !(switchOn === null && on)) switchChanged(on);
+  return { on, newest: rev !== null };
+}
+
+/** Sent while the socket is open: still open, never down since, when answered. */
+function openNow(): () => boolean {
+  const conn = connection;
+  const downs = socketDowns;
+  const open = everOpened && !socketDown;
+  return () => open && conn === connection && downs === socketDowns && !socketDown;
 }
 
 export async function setAnalyzerLookups(enabled: boolean): Promise<boolean> {
+  const asked = wordSeq;
+  if (!everOpened) askedBeforeOpen = true;
+  const live = openNow();
   const heard = switchHeard;
   const gen = generation;
   const res = await fetch(SWITCH_URL, {
@@ -301,10 +497,22 @@ export async function setAnalyzerLookups(enabled: boolean): Promise<boolean> {
     body: JSON.stringify({ enabled }),
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const on = Boolean(((await res.json()) as { enabled?: unknown }).enabled);
-  // A switch event heard meanwhile (ours or another page's), or a change learned
-  // from a record answer, is the newer word.
-  if ((switchHeard !== heard || gen !== generation) && switchOn !== null) return switchOn;
+  const body = (await res.json()) as { enabled?: unknown; rev?: unknown; boot?: unknown };
+  const on = Boolean(body.enabled);
+  const rev = revOf(body);
+  const before = latest;
+  // An answer older than a word already heard (a change made elsewhere after this
+  // one, read after a reconnect while this answer was on the way) is not the switch.
+  if (!freshWord(on, rev, asked, bootOf(body), live())) return latest.on ?? on;
+  if (rev !== null) {
+    // The revision says it is the newest word, even after a reconnect read from
+    // before it; already applied (its own event came first): nothing to redo.
+    if (rev === before.rev && bootOf(body) === before.boot && switchOn === on) return on;
+  } else if ((switchHeard !== heard || gen !== generation) && switchOn !== null) {
+    // An older server (no revisions): a switch event heard meanwhile (ours or another
+    // page's), or a change learned from a record answer, is the newer word.
+    return switchOn;
+  }
   switchChanged(on);
   return on;
 }
@@ -316,6 +524,7 @@ export async function setAnalyzerLookups(enabled: boolean): Promise<boolean> {
  */
 function switchChanged(on: boolean): void {
   switchOn = on;
+  switchEpoch += 1;
   generation += 1;
   cache.clear();
   refetchTimers.forEach((t) => clearTimeout(t));
@@ -335,6 +544,63 @@ function switchChanged(on: boolean): void {
   switchListeners.forEach((fn) => fn(on));
 }
 
+/** The switch as last heard from the server, listened for or not (null: not yet). */
+export function analyzerSwitchHeard(): boolean | null {
+  return switchOn;
+}
+
+/**
+ * The switch as heard over the socket that is open now, or null when no event came on
+ * it (links then read the server, and unknown counts as off).
+ */
+export function analyzerSwitchLive(): boolean | null {
+  return switchLive ? switchOn : null;
+}
+
+/** The socket is open (the first time too): switch events are heard again. */
+export function noteMeshHeardSocketOpen(): void {
+  const first = !everOpened;
+  everOpened = true;
+  socketDown = false;
+  // The first open: anything read before it (a record, the switch for Settings or a
+  // link, an answer still on the way) may predate a switch change it never heard (the
+  // server sends no switch state on connect). Read again, as after a reconnect (an
+  // answer still on the way is dropped; reconnects do that themselves).
+  if (first && (askedBeforeOpen || cache.size > 0 || switchOn !== null)) refreshMeshHeard();
+}
+
+/**
+ * The socket went down: switch events may be missed until it is back. Kept records
+ * are asked for again when shown next, and the switch is read from the server
+ * (it may change elsewhere meanwhile; links from cached records follow that read).
+ */
+export function markAnalyzerSwitchStale(): void {
+  switchLive = false;
+  socketDown = true;
+  socketDowns += 1;
+  switchEpoch += 1;
+  // Every kept record, shown now or not: one in a chat opened again while the socket
+  // is down must not show its link without asking.
+  for (const id of cache.keys()) unconfirmed.add(id);
+  if (switchCared()) checkSwitch(0);
+}
+
+/**
+ * A read of the switch made elsewhere (a link, Settings) at `epoch`: when nothing
+ * newer came since and it differs from what is known, it is the latest word.
+ */
+export function noteAnalyzerSwitchRead(on: boolean, epoch: number): void {
+  if (epoch !== switchEpoch || on === switchOn) return;
+  // Not known yet and on: records from events are fine as they are.
+  if (switchOn === null && on) return;
+  switchChanged(on);
+}
+
+/** Changes whenever an earlier read of the switch has become old. */
+export function analyzerSwitchEpoch(): number {
+  return switchEpoch;
+}
+
 /** Follow the switch (Settings shows it); returns the unsubscribe. */
 export function onAnalyzerSwitch(fn: (on: boolean) => void): () => void {
   switchListeners.add(fn);
@@ -343,12 +609,25 @@ export function onAnalyzerSwitch(fn: (on: boolean) => void): () => void {
   };
 }
 
+/** Hear every fresh word on the switch, changed or not; returns the unsubscribe. */
+export function onAnalyzerSwitchWord(fn: (on: boolean) => void): () => void {
+  switchWordListeners.add(fn);
+  return () => {
+    switchWordListeners.delete(fn);
+  };
+}
+
 /** The server says the switch changed ("othex_analyzer_lookups"). */
 export function applyAnalyzerSwitchEvent(data: unknown): void {
   const enabled = (data as { enabled?: unknown } | null)?.enabled;
   if (typeof enabled !== 'boolean') return;
+  // Older than a word already heard (a read made after a later change): not the switch.
+  const word = data as { rev?: unknown; boot?: unknown };
+  if (!freshWord(enabled, revOf(word), undefined, bootOf(word))) return;
   switchHeard += 1;
+  switchLive = true;
   if (enabled !== switchOn) switchChanged(enabled);
+  switchWord();
 }
 
 /** Tests only. */
@@ -368,8 +647,19 @@ export function resetMeshHeardForTests(): void {
   generation = 0;
   switchHeard = 0;
   connection = 0;
+  switchLive = false;
+  switchEpoch = 0;
+  socketDown = true;
+  everOpened = false;
+  socketDowns = 0;
+  askedBeforeOpen = false;
+  latest = { on: null, rev: -1, boot: null };
+  wordSeq = 0;
+  pastBoots.clear();
+  liveRun = null;
   unconfirmed.clear();
   switchListeners.clear();
+  switchWordListeners.clear();
   retryPlanned.clear();
   if (switchCheckTimer !== null) clearTimeout(switchCheckTimer);
   switchCheckTimer = null;

@@ -55,6 +55,7 @@ from app.frontend_static import (
 )
 from app.radio import RadioDisconnectedError
 from app.radio_sync import (
+    othex_store_rest,
     stop_background_contact_reconciliation,
     stop_message_polling,
     stop_periodic_advert,
@@ -102,6 +103,7 @@ async def _startup_radio_connect_and_setup() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Manage database and radio connection lifecycle."""
+    radio_manager.othex_closing = False  # Othex: also after a stop that failed half way
     await db.connect()
     logger.info("Database connected")
 
@@ -138,6 +140,7 @@ async def lifespan(app: FastAPI):
     yield
 
     logger.info("Shutting down")
+    radio_manager.othex_closing = True  # Othex: what is still queued stays on the radio
     if startup_radio_task and not startup_radio_task.done():
         startup_radio_task.cancel()
         try:
@@ -152,10 +155,12 @@ async def lifespan(app: FastAPI):
     await stop_periodic_advert()
     await stop_periodic_sync()
     await stop_telemetry_collect()
-    if radio_manager.meshcore:
-        await radio_manager.meshcore.stop_auto_message_fetching()
+    # Othex: the disconnect stops the fetcher itself, once the message it asked for is in,
+    # and everything taken off a radio is stored before the database closes
     await radio_manager.disconnect()
+    await othex_store_rest()
     await db.disconnect()
+    radio_manager.othex_closing = False  # Othex: the app may start again in this process
 
 
 app = FastAPI(

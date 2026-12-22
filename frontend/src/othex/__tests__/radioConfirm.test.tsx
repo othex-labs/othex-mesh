@@ -143,7 +143,11 @@ describe('SettingsModal radio section asks first', () => {
       />
     );
     // Othex 1.1: the full radio controls live on the Radio page now.
-    expect(screen.getByText('Radio controls are on the Radio page')).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'Radio name, frequency, keys, adverts and discovery are managed in Radio controls.'
+      )
+    ).toBeInTheDocument();
     expect(h.section).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Stop Trying' }));

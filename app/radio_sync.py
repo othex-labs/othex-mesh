@@ -13,10 +13,11 @@ import asyncio
 import logging
 import math
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext, suppress
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 
+from fastapi import HTTPException
 from meshcore import EventType, MeshCore
 
 from app.channel_constants import PUBLIC_CHANNEL_KEY, PUBLIC_CHANNEL_NAME
@@ -29,6 +30,7 @@ from app.repository import (
     AppSettingsRepository,
     ChannelRepository,
     ContactRepository,
+    MessageRepository,
     RepeaterTelemetryRepository,
 )
 from app.repository.contact_telemetry import ContactTelemetryRepository
@@ -138,14 +140,20 @@ async def upsert_channel_from_radio_slot(payload: dict, *, on_radio: bool) -> st
     """
     name = payload.get("channel_name", "")
     secret = payload.get("channel_secret", b"")
+    key_bytes = secret if isinstance(secret, bytes) else bytes(secret)
+    key_hex = key_bytes.hex().upper()
 
     # Skip empty channels
     if not name or name == "\x00" * len(name):
-        return None
+        # Othex: a key without a name is a channel; one the app knows keeps its name there
+        if len(key_bytes) != 16 or not any(key_bytes):
+            return None
+        from app.othex.readonly import slot_channel_name
+
+        known = await ChannelRepository.get_by_key(key_hex)
+        name = known.name if known else slot_channel_name(name, key_hex)
 
     is_hashtag = name.startswith("#")
-    key_bytes = secret if isinstance(secret, bytes) else bytes(secret)
-    key_hex = key_bytes.hex().upper()
 
     # Othex: a radio channel removed from the app only stays out (slot still mapped)
     from app.othex import chanradio as othex_chanradio
@@ -229,6 +237,10 @@ async def pause_polling():
         _polling_pause_count -= 1
 
 
+# Othex: a poll has asked the radio for messages and is storing them
+_othex_polling = False
+OTHEX_POLL_END = 60.0  # how long it may take to store the last one as the app stops
+
 # Background task handle
 _sync_task: asyncio.Task | None = None
 
@@ -309,31 +321,90 @@ async def sync_and_offload_channels(mc: MeshCore, max_channels: int | None = Non
     Sync channels from radio to database, then clear them from radio.
     Returns counts of synced and cleared channels.
     """
+    from app.othex.queue_tap import link_held
+
+    with link_held(mc):  # Othex: what is read here holds only while the radio is not away
+        return await _othex_offload_channels(mc, max_channels)
+
+
+async def _othex_offload_channels(mc: MeshCore, max_channels: int | None) -> dict:
+    from app.othex import channel_slots
+    from app.othex.queue_tap import ABSENT, open_tap, queue_tap
+    from app.othex.readonly import read_slots
+
     synced = 0
     cleared = 0
+    drained = 0
+
+    # Othex: messages the radio kept name their channel by slot only. While a tap is
+    # open they are read out first; until that is done no slot is cleared.
+    tap = queue_tap(mc)
 
     try:
+        if tap is not None and tap.unread:
+            drained = await drain_pending_messages(mc)
+            if queue_tap(mc) is not None:
+                return {"synced": 0, "cleared": 0, "drained": drained}
+            tap = None
+
         radio_manager.reset_channel_send_cache()
         channel_limit = get_radio_channel_limit(max_channels)
+        if tap is not None:
+            tap.slots = dict.fromkeys(range(channel_limit), "")  # not known yet
+            try:
+                await _othex_recall(mc, tap)
+            except Exception:
+                tap.unread = True  # its slots stay reserved; tried again in the background
+                raise
 
         # Check all available channel slots for this firmware variant
-        for idx in range(channel_limit):
-            result = await mc.commands.get_channel(idx)
-
-            if result.type != EventType.CHANNEL_INFO:
+        held: dict[int, str] = {}
+        failed: list[int] = []
+        async for idx, state, payload in read_slots(mc, range(channel_limit)):
+            if state == "failed":
+                failed.append(idx)
                 continue
-
-            key_hex = await upsert_channel_from_radio_slot(
-                result.payload,
-                on_radio=False,  # We're about to clear it
-            )
+            key_hex = None
+            if state == "channel":
+                key_hex = await upsert_channel_from_radio_slot(
+                    payload,
+                    on_radio=False,  # We're about to clear it
+                )
+            _othex_note_slot(mc, tap, idx, state, key_hex)
             if key_hex is None:
                 continue
 
+            held[idx] = key_hex
             radio_manager.remember_pending_message_channel_slot(key_hex, idx)
             synced += 1
-            logger.debug("Synced channel %s: %s", key_hex[:8], result.payload.get("channel_name"))
+            logger.debug("Synced channel %s: %s", key_hex[:8], payload.get("channel_name"))
 
+        if tap is not None:
+            drained = await drain_pending_messages(mc)
+            if queue_tap(mc) is not None:
+                logger.info("The radio's channel slots stay as they are until its queue is read")
+                return {"synced": synced, "cleared": 0, "drained": drained}
+            # with the slots that answered only just before the queue was read, and without
+            # those that are empty now: there is nothing to clear, or to remember any more
+            held = {
+                i: key
+                for i, key in tap.slots.items()
+                if key and key != ABSENT and i < channel_limit and i not in tap.recalled_slots
+            }
+            failed = []
+
+        if held or failed:
+            # A message that comes in while the slots are cleared names them by what they
+            # held. So the queue is read once more after that (``othex_read_after_clear``);
+            # until it is read out no send gets one of these slots.
+            after = open_tap(mc, {**held, **dict.fromkeys(failed, "")})
+            after.unread = after.after_clear = after.read_before = True
+        # ... and it may be read by the next connect only
+        await channel_slots.save(mc, held)
+        for idx in sorted(held):
+            if getattr(mc, "is_connected", True) is False:
+                logger.info("The link dropped; the rest of the channel slots stay as they are")
+                break  # Othex: a cleared slot is remembered, and read at the next connect
             # Clear from radio (set empty name and zero key)
             try:
                 clear_result = await mc.commands.set_channel(
@@ -352,9 +423,9 @@ async def sync_and_offload_channels(mc: MeshCore, max_channels: int | None = Non
 
     except Exception as e:
         logger.error("Error during channel sync: %s", e)
-        return {"synced": synced, "cleared": cleared, "error": str(e)}
+        return {"synced": synced, "cleared": cleared, "drained": drained, "error": str(e)}
 
-    return {"synced": synced, "cleared": cleared}
+    return {"synced": synced, "cleared": cleared, "drained": drained}
 
 
 def _split_channel_sender_and_text(text: str) -> tuple[str | None, str]:
@@ -380,7 +451,11 @@ async def _resolve_channel_for_pending_message(
     except Exception as exc:
         logger.debug("Failed to fetch channel slot %s for pending message: %s", channel_idx, exc)
     else:
-        if result.type == EventType.CHANNEL_INFO:
+        # Othex: a late answer about another slot says nothing about this one
+        if (
+            result.type == EventType.CHANNEL_INFO
+            and result.payload.get("channel_idx", channel_idx) == channel_idx
+        ):
             key_hex = await upsert_channel_from_radio_slot(result.payload, on_radio=False)
             if key_hex is not None:
                 radio_manager.remember_pending_message_channel_slot(key_hex, channel_idx)
@@ -395,6 +470,134 @@ async def _resolve_channel_for_pending_message(
 
     channel = await ChannelRepository.get_by_key(cached_key)
     return cached_key, channel.name if channel else None
+
+
+def _othex_note_slot(mc: MeshCore, tap, idx: int, state: str, key: str | None) -> None:
+    """Othex: what the radio said about one slot (``key``: the channel in it).
+
+    One it denied having is not given to a send: that error may have been the late answer
+    for another slot (``RadioManager.plan_channel_send_slot``)."""
+    from app.othex import channel_slots
+    from app.othex.queue_tap import ABSENT
+
+    denied = getattr(radio_manager, "othex_denied_slots", None)
+    if isinstance(denied, set):
+        (denied.add if state == "absent" else denied.discard)(idx)
+    if tap is not None:
+        tap.note_slot(idx, state, key)
+        said = tap.slots.get(idx)
+        if tap.in_doubt and idx in tap.recalled_slots:
+            said = None  # what it held before is not certain either: say only "empty"
+    else:
+        said = key.upper() if key else ABSENT if state == "absent" else None
+    before = tap.other_channel(idx, key) if key and tap is not None else None
+    if key and before:
+        said = channel_slots.either(key, before)
+    channel_slots.note_read(mc, idx, said or channel_slots.FREE)
+
+
+async def _othex_recall(mc: MeshCore, tap) -> None:
+    """Othex: load what the slots held before they were cleared. Raises when it cannot be
+    read: without it nothing is read off the radio, and no send gets a slot."""
+    from app.othex import channel_slots
+
+    if tap.recalled:
+        return
+    memory = await channel_slots.load(mc)
+    if not tap.read_before:
+        tap.filled |= await channel_slots.filled(mc)
+    tap.in_doubt = bool(memory) and await channel_slots.in_doubt(mc)
+    tap.remember(memory)
+    channel_slots.note_memory(mc, memory, tap.filled)
+    for idx in channel_slots.wanted(mc):
+        tap.slots.setdefault(idx, "")
+
+
+async def _othex_stored_under(channel_key: str, text: str, sender_timestamp: int) -> bool:
+    row = await MessageRepository.get_by_content(
+        msg_type="CHAN",
+        conversation_key=channel_key.upper(),
+        text=text,
+        sender_timestamp=sender_timestamp,
+    )
+    return row is not None
+
+
+async def _othex_set_aside(
+    mc: MeshCore, idx: int, text: str, sent: int, either: set[str] | None = None
+) -> tuple[None, None, bool]:
+    """Othex: a message whose channel is not certain goes to none of them, unless its raw
+    packet told the channel (one of ``either``, if given) and it is stored there."""
+    from app.othex import channel_slots
+
+    told = await channel_slots.stored_under(text, sent)
+    known = either and channel_slots.FREE not in either  # else it may be from any channel
+    if told is None or (known and told.upper() not in either):
+        why = channel_slots.CHANGED if either else channel_slots.EMPTY
+        await channel_slots.keep_aside(mc, idx, text, sent, why)
+    channel_slots.placed(mc, idx)
+    return None, None, True
+
+
+async def _othex_place_queued(
+    mc: MeshCore, tap, channel_idx: int, text: str, sender_timestamp: int
+) -> tuple[str | None, str | None, bool]:
+    """Othex: channel of a message read while the radio's queue is not read out yet.
+
+    Returns (key, name, already stored). It belongs to the channel its slot held at
+    connect, or was given by a send since: no slot in ``tap.slots`` goes to another channel
+    while the tap is open (see ``RadioManager.plan_channel_send_slot`` and
+    ``chanradio.queue_held``). Raises while the channel of any other slot is not known.
+    One that may be from either of two channels is kept aside, and counts as stored."""
+    from app.othex import channel_slots
+    from app.othex.queue_tap import ABSENT
+    from app.othex.readonly import _read_slot
+
+    key, before, doubt = tap.slots.get(channel_idx), None, False
+    if (not key or key == ABSENT) and radio_manager.meshcore is not mc:
+        # that radio is gone: it cannot be asked, and the slots of another one say nothing.
+        # Once it is back, its slot is read at the connect; the message waits for that.
+        channel_slots.want(mc, channel_idx)
+        key = channel_slots.slot_of_radio_that_left(mc, channel_idx)
+        if key == ABSENT:
+            raise LookupError(f"channel slot {channel_idx} of the radio was denied")
+        if key == channel_slots.FREE:  # empty by now, and nothing tells what it held
+            return await _othex_set_aside(mc, channel_idx, text, sender_timestamp)
+        if not key:
+            raise TimeoutError(f"channel slot {channel_idx} of a radio that left is not known")
+        # the radio is back, but what it held before is compared only later in the connect
+        before = (await channel_slots.load(mc)).get(channel_idx)
+        doubt = bool(before) and await channel_slots.in_doubt(mc)
+        if channel_idx in await channel_slots.filled(mc):
+            key = channel_slots.either(channel_slots.keys_of(key)[0], channel_slots.FREE)
+    elif not key or key == ABSENT:
+        # not read at connect (more slots than the radio said) or misread: ask for it
+        channel_slots.want(mc, channel_idx)  # until placed: also after a reconnect
+        state, payload = await _read_slot(mc, channel_idx)
+        if state == "failed":
+            raise TimeoutError(f"no answer for channel slot {channel_idx}")
+        if state == "absent":  # it just named that slot, so this error is about another ask
+            raise LookupError(f"no usable answer for channel slot {channel_idx}")
+        key = None
+        if state == "channel":
+            key = await upsert_channel_from_radio_slot(payload, on_radio=False)
+        _othex_note_slot(mc, tap, channel_idx, state, key)
+        key = tap.slots.get(channel_idx)
+        if not key:  # empty, and nothing tells what it held
+            return await _othex_set_aside(mc, channel_idx, text, sender_timestamp)
+    channels = {k.upper() for k in channel_slots.keys_of(key)}
+    if before := before or tap.memory.get(channel_idx):
+        channels.add(before.upper())
+    if channel_idx in tap.filled:
+        channels.add(channel_slots.FREE)
+    if doubt or (tap.in_doubt and channel_idx in tap.recalled_slots):
+        return await _othex_set_aside(mc, channel_idx, text, sender_timestamp)
+    if len(channels) > 1:
+        return await _othex_set_aside(mc, channel_idx, text, sender_timestamp, channels)
+    channel = await ChannelRepository.get_by_key(key)
+    channel_slots.placed(mc, channel_idx)
+    name = channel.name if channel else None
+    return key, name, await _othex_stored_under(key, text, sender_timestamp)
 
 
 async def _store_pending_direct_message(event) -> bool:
@@ -426,20 +629,31 @@ async def _store_pending_channel_message(mc: MeshCore, payload: dict) -> bool:
         logger.warning("Pending channel message had invalid channel_idx=%r", channel_idx)
         return False
 
-    channel_key, channel_name = await _resolve_channel_for_pending_message(
-        mc, normalized_channel_idx
-    )
+    received_at = int(time.time())
+    ts = payload.get("sender_timestamp")
+    sender_timestamp = ts if ts is not None else received_at
+    sender_name, message_text = _split_channel_sender_and_text(payload.get("text", ""))
+
+    from app.othex.queue_tap import queue_tap
+
+    tap = queue_tap(mc)
+    if tap is not None:  # Othex
+        full_text = f"{sender_name}: {message_text}" if sender_name else message_text
+        channel_key, channel_name, stored = await _othex_place_queued(
+            mc, tap, normalized_channel_idx, full_text, sender_timestamp
+        )
+        if stored:
+            return True
+    else:
+        channel_key, channel_name = await _resolve_channel_for_pending_message(
+            mc, normalized_channel_idx
+        )
     if channel_key is None:
         logger.warning(
             "Could not resolve channel slot %d for pending message; message cannot be stored",
             normalized_channel_idx,
         )
         return False
-
-    received_at = int(time.time())
-    ts = payload.get("sender_timestamp")
-    sender_timestamp = ts if ts is not None else received_at
-    sender_name, message_text = _split_channel_sender_and_text(payload.get("text", ""))
 
     await create_fallback_channel_message(
         conversation_key=channel_key,
@@ -485,6 +699,224 @@ def _othex_queue_held() -> bool:
     from app.othex import readonly as othex_readonly
 
     return othex_readonly.queue_halted(radio_manager)
+
+
+async def _othex_store_queued(mc: MeshCore, event) -> bool:
+    """Othex: store one message of a tapped queue. Raises when storing failed."""
+    if event.type == EventType.CHANNEL_MSG_RECV:
+        return await _store_pending_channel_message(mc, event.payload)
+    await on_contact_message(event)
+    return True
+
+
+def _othex_tell_once(tap, what: str) -> None:
+    """Othex: one alert for each reason a queue waits on the radio."""
+    if what not in tap.told:
+        tap.told.add(what)
+        logger.warning("%s; the radio's queue waits", what)
+        broadcast_error("Queued messages left on the radio", f"{what}. The server keeps trying.")
+
+
+async def _othex_slots_known(mc: MeshCore, tap) -> bool:
+    """Othex: ask again for the slots that could not be read at connect.
+
+    Reading a queued message takes it off the radio, and a channel message names its
+    channel by slot only: nothing is read while a slot is unknown."""
+    from app.othex.readonly import read_slots
+
+    try:
+        await _othex_recall(mc, tap)
+    except Exception:
+        logger.warning("Could not load what the channel slots held", exc_info=True)
+        tap.unread = True
+        _othex_tell_once(tap, "What the channel slots held could not be loaded")
+        return False
+    async for idx, state, payload in read_slots(mc, [i for i, k in tap.slots.items() if not k]):
+        if state == "failed":
+            tap.unread = True
+            _othex_tell_once(tap, f"Channel slot {idx} could not be read")
+            return False
+        key_hex = None
+        if state == "channel":
+            key_hex = await upsert_channel_from_radio_slot(payload, on_radio=False)
+        _othex_note_slot(mc, tap, idx, state, key_hex)
+    return True
+
+
+async def othex_slots_before_send(manager, mc: MeshCore, channel_key: str) -> None:
+    """Othex: with the sync skipped the radio keeps its queue, and nobody read its slots.
+
+    Before a send may load one, read them all and keep a tap open for the connection, so
+    no slot a queued message may name is given to another channel. Reads only.
+
+    In every mode: while a tap is open, no send goes out before it is known what the
+    slots held before they were cleared, and an empty slot it gets is noted first
+    (``channel_slots.filled``)."""
+    from app.othex import channel_slots
+    from app.othex import readonly as othex_readonly
+    from app.othex.queue_tap import open_tap, queue_tap
+
+    if othex_readonly.listen_sync_enabled():
+        return
+    if manager is not radio_manager and manager is not radio_manager.manager:
+        if (note := getattr(manager, "othex_note_filled", None)) is not None:
+            await _othex_noted(note(mc, channel_key.upper()))
+        return  # an extra radio does its own sync
+    tap = queue_tap(mc)
+    if tap is None:
+        if not settings.skip_post_connect_sync:
+            return
+        tap = open_tap(mc, dict.fromkeys(range(get_radio_channel_limit()), ""))
+    try:
+        await _othex_recall(mc, tap)
+    except Exception as exc:
+        logger.warning("Could not load what the channel slots held", exc_info=True)
+        raise HTTPException(
+            status_code=503,
+            detail="What the radio's channel slots held could not be loaded. Try again.",
+        ) from exc
+    key = channel_key.upper()
+    if settings.skip_post_connect_sync and key not in tap.slots.values():
+        unknown = [i for i, held in tap.slots.items() if not held]
+        async for idx, state, payload in othex_readonly.read_slots(mc, unknown):
+            if state != "failed":
+                secret = payload.get("channel_secret")
+                _othex_note_slot(mc, tap, idx, state, bytes(secret).hex() if secret else None)
+    if tap.read_before:
+        return
+    noted = None  # in this radio's own name, also when another one noted it before
+    while (slot := radio_manager.othex_free_slot_beside_queue(tap, key)) not in (None, noted):
+        await _othex_noted(channel_slots.fill(mc, slot))
+        noted = slot
+
+
+async def _othex_noted(saving) -> None:
+    """Othex: no send loads an empty slot that could not be noted."""
+    try:
+        await saving
+    except Exception as exc:
+        logger.warning("Could not note a channel slot before a send", exc_info=True)
+        raise HTTPException(
+            status_code=503,
+            detail="The channel slot for this message could not be noted. Try again.",
+        ) from exc
+
+
+async def _othex_drain_tapped(mc: MeshCore, tap) -> int:
+    """Othex: read a queue one message at a time (see app.othex.queue_tap)."""
+    from app.othex import channel_slots
+    from app.othex import readonly as othex_readonly
+    from app.othex.push_alerts import in_queue_drain, queue_done, queued_on_radio
+
+    if _othex_queue_held():
+        tap.close()
+        queue_done()
+        return 0
+    if not await _othex_slots_known(mc, tap):
+        return 0
+    with nullcontext() if in_queue_drain() else queued_on_radio(mc):
+        count = await tap.read(
+            lambda event: _othex_store_queued(mc, event),
+            lambda: _othex_stop_queue_after(False),
+            hold=not othex_readonly.listen_sync_enabled(),
+            closing=lambda: radio_manager.othex_closing is True,
+        )
+        if tap.stuck:
+            _othex_tell_once(tap, "A queued message could not be stored")
+        if not tap.unread:
+            queue_done()
+            if not _othex_queue_held():  # else the rest is still on the radio
+                await channel_slots.forget(mc)
+    return count
+
+
+def othex_finish_queue(manager, mc: MeshCore) -> bool:
+    """Othex: after the drain on connect. True when the queue is read out; otherwise the
+    rest is read in the background, and the library's fetcher (which reads ahead of
+    storage) starts after that."""
+    from app.othex import readonly as othex_readonly
+    from app.othex.push_alerts import queued_on_radio
+    from app.othex.queue_tap import finish_later, queue_tap
+
+    tap = queue_tap(mc)
+    if tap is None:
+        return True
+    if not tap.unread:
+        tap.close()
+        return True
+    if tap.task is not None and not tap.task.done():
+        return False
+    logger.info("The radio's queue is not read out yet; reading the rest in the background")
+
+    async def read_again() -> None:
+        async with manager.radio_operation("finish_queue") as current:
+            if current is mc and queue_tap(mc) is tap:
+                await drain_pending_messages(mc)
+
+    async def finished() -> None:
+        if radio_manager.othex_closing is True:
+            return  # the next connect does the rest
+        # starts the fetcher on the way out, unless the queue is held
+        async with manager.radio_operation("start_auto_fetch", suspend_auto_fetch=True) as current:
+            logger.info("The radio's queue is read out")
+            if current is mc and not othex_readonly.listen_sync_enabled():
+                try:
+                    await sync_and_offload_channels(mc)  # put off until now
+                    manager.clear_pending_message_channel_slots()
+                finally:
+                    await othex_read_after_clear(manager, mc)
+
+    async def store(event) -> bool:
+        with queued_on_radio():
+            return await _othex_store_queued(mc, event)
+
+    tap.task = asyncio.create_task(
+        finish_later(
+            tap,
+            # a link that dropped stays down (``hold_link``) until the app connects anew
+            current=lambda: manager.meshcore is mc,
+            connected=lambda: bool(mc.is_connected),
+            read_again=read_again,
+            finished=finished,
+            store=store,
+        )
+    )
+    return False
+
+
+async def othex_store_rest() -> None:
+    """Othex: the app stops, and the radios are let go. Store what they handed over and
+    is not stored yet, before the database closes; also from a radio that left before."""
+    from app.othex.channel_slots import keep_unplaced
+    from app.othex.push_alerts import queued_on_radio
+    from app.othex.queue_tap import open_taps, store_rest
+
+    for tap in open_taps():
+        mc = tap.mc
+        try:
+            with queued_on_radio():
+                await store_rest(
+                    tap,
+                    lambda event, mc=mc: _othex_store_queued(mc, event),
+                    lambda event, mc=mc: keep_unplaced(mc, event),
+                )
+        except Exception:
+            logger.warning("Could not store the rest of a radio's queue", exc_info=True)
+
+
+async def othex_read_after_clear(manager, mc: MeshCore) -> int:
+    """Othex: read what came in while the slots were cleared; what is left is read in the
+    background, with the slots reserved until then."""
+    from app.othex.queue_tap import queue_tap
+
+    count = 0
+    try:
+        if queue_tap(mc) is not None:
+            count = await drain_pending_messages(mc)
+    finally:
+        if queue_tap(mc) is not None:
+            othex_finish_queue(manager, mc)
+    return count
 
 
 async def ensure_default_channels() -> None:
@@ -565,15 +997,24 @@ async def drain_pending_messages(mc: MeshCore) -> int:
     Calls get_msg() repeatedly until NO_MORE_MSGS is received.
     Returns the count of messages retrieved.
     """
+    from app.othex.push_alerts import queue_done
+    from app.othex.queue_tap import queue_tap
+
+    tap = queue_tap(mc)
+    if tap is not None:  # Othex
+        return await _othex_drain_tapped(mc, tap)
+
     count = 0
     if _othex_queue_held():  # Othex: queue left on the radio until the next connect
+        queue_done()
         return 0
 
-    while True:
+    while radio_manager.othex_closing is not True:  # Othex
         try:
             result = await mc.commands.get_msg(timeout=2.0)
 
             if result.type == EventType.NO_MORE_MSGS:
+                queue_done()  # Othex: the backlog is all in
                 break
             elif result.type == EventType.ERROR:
                 logger.debug("Error during message drain: %s", result.payload)
@@ -582,6 +1023,7 @@ async def drain_pending_messages(mc: MeshCore) -> int:
                 stored = await _othex_store_pending(mc, result)  # Othex
                 count += 1
                 if _othex_stop_queue_after(stored):
+                    queue_done()  # Othex: the rest stays on the radio
                     break
 
             # Small delay between fetches
@@ -605,8 +1047,16 @@ async def poll_for_messages(mc: MeshCore) -> int:
 
     Returns the count of messages retrieved.
     """
+    from app.othex.queue_tap import queue_tap
+
+    if queue_tap(mc) is not None:
+        # Othex: still reading what the radio kept; nothing the live events missed
+        await drain_pending_messages(mc)
+        return 0
+
     count = 0
-    if _othex_queue_held():  # Othex: queue left on the radio until the next connect
+    # Othex: queue left on the radio until the next connect
+    if _othex_queue_held() or radio_manager.othex_closing is True:
         return 0
 
     try:
@@ -674,7 +1124,9 @@ async def audit_channel_send_cache(mc: MeshCore) -> bool:
         expected_channel = await ChannelRepository.get_by_key(channel_key)
         expected_name = expected_channel.name if expected_channel is not None else None
 
-        if observed_key != channel_key or expected_name is None or observed_name != expected_name:
+        # Othex: a slot may hold the key without a name
+        renamed = bool(observed_name.strip("\x00")) and observed_name != expected_name
+        if observed_key != channel_key or expected_name is None or renamed:
             mismatches.append(
                 f"slot {slot}: expected {expected_name or '(missing db row)'} "
                 f"{channel_key[:8]}, got {observed_name or '(empty)'} {observed_key[:8]}"
@@ -705,7 +1157,8 @@ async def audit_channel_send_cache(mc: MeshCore) -> bool:
 
 async def _message_poll_loop():
     """Background task that periodically polls for messages."""
-    while True:
+    global _othex_polling
+    while radio_manager.othex_closing is not True:  # Othex
         try:
             aggressive_fallback = settings.enable_message_poll_fallback
             await asyncio.sleep(
@@ -719,7 +1172,11 @@ async def _message_poll_loop():
                         blocking=False,
                         suspend_auto_fetch=True,
                     ) as mc:
-                        count = await poll_for_messages(mc)
+                        _othex_polling = True
+                        try:
+                            count = await poll_for_messages(mc)
+                        finally:
+                            _othex_polling = False
                         await audit_channel_send_cache(mc)
                         if count > 0:
                             if aggressive_fallback:
@@ -770,6 +1227,12 @@ async def stop_message_polling():
     """Stop the periodic message polling background task."""
     global _message_poll_task
     if _message_poll_task and not _message_poll_task.done():
+        # Othex: a poll under way has a message off the radio that only it can store. It
+        # ends after that one, as the app stops
+        with suppress(TimeoutError):
+            async with asyncio.timeout(OTHEX_POLL_END):
+                while _othex_polling and radio_manager.othex_closing is True:
+                    await asyncio.sleep(0.02)
         _message_poll_task.cancel()
         try:
             await _message_poll_task
@@ -1079,6 +1542,22 @@ async def sync_radio_time(mc: MeshCore, *, warn_on_failure: bool = True) -> bool
         return False
 
 
+async def _othex_sync_all_again(mc: MeshCore) -> None:
+    """Othex: the full sync on a connection that is up. The library's fetcher reads ahead
+    of storage, so it stops for as long as the slots are cleared and the queue is read."""
+    from app.othex.queue_tap import queue_tap
+
+    await mc.stop_auto_message_fetching()
+    try:
+        await sync_and_offload_all(mc)
+    finally:
+        try:
+            await othex_read_after_clear(radio_manager, mc)
+        finally:
+            if queue_tap(mc) is None and not radio_manager.othex_auto_fetch_held():
+                await mc.start_auto_message_fetching()
+
+
 async def _periodic_sync_loop():
     """Background task that periodically syncs and offloads."""
     while True:
@@ -1094,7 +1573,7 @@ async def _periodic_sync_loop():
                     blocking=False,
                 ) as mc:
                     if await should_run_full_periodic_sync(mc):
-                        await sync_and_offload_all(mc)
+                        await _othex_sync_all_again(mc)
                     await sync_radio_time(mc, warn_on_failure=False)
             except RadioOperationBusyError:
                 logger.debug("Skipping periodic sync: radio busy")

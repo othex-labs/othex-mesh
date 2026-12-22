@@ -92,6 +92,20 @@ describe('MessageInput', () => {
       expect(screen.getByText(/5\/156/)).toBeTruthy();
     });
 
+    it('renders one counter at every size, in a capped composer (1.2.0)', () => {
+      renderInput({ conversationType: 'contact' });
+      fireEvent.change(getInput(), { target: { value: 'Hello' } });
+      expect(screen.getAllByText(/5\/156/)).toHaveLength(1);
+      expect(screen.getAllByTestId('composer-count')).toHaveLength(1);
+      expect(getInput().style.minHeight).toBe('44px');
+      expect(getInput().closest('form')!.className).toContain('max-w-[1200px]');
+    });
+
+    it('has no divider line above the composer', () => {
+      renderInput({ conversationType: 'channel' });
+      expect(getInput().closest('form')!.className).not.toMatch(/(^|\s)(border-[tb]|border)(\s|$)/);
+    });
+
     it('shows byte counter for channel conversations', () => {
       renderInput({ conversationType: 'channel', senderName: 'MyNode' });
       fireEvent.change(getInput(), { target: { value: 'Hello' } });
@@ -152,10 +166,8 @@ describe('MessageInput', () => {
       // DM warning threshold = 140 bytes
       const text = 'x'.repeat(141);
       fireEvent.change(getInput(), { target: { value: text } });
-      // Rendered in both desktop and mobile variants
-      expect(screen.getAllByText(/may impact multi-repeater hop delivery/).length).toBeGreaterThan(
-        0
-      );
+      // One counter row at every size (1.2.0)
+      expect(screen.getAllByText(/May not get past several repeaters/)).toHaveLength(1);
     });
 
     it('shows truncation warning when exceeding DM hard limit', () => {
@@ -163,15 +175,15 @@ describe('MessageInput', () => {
       // DM hard limit = 156 bytes
       const text = 'x'.repeat(157);
       fireEvent.change(getInput(), { target: { value: text } });
-      // Rendered in both desktop and mobile variants
-      expect(screen.getAllByText(/likely truncated by radio/).length).toBeGreaterThan(0);
+      // One counter row at every size (1.2.0)
+      expect(screen.getAllByText(/Likely cut off by the radio/)).toHaveLength(1);
     });
 
     it('shows no warning for short messages', () => {
       renderInput({ conversationType: 'contact' });
       fireEvent.change(getInput(), { target: { value: 'Hello' } });
-      expect(screen.queryByText(/truncated/)).toBeNull();
-      expect(screen.queryByText(/may impact/)).toBeNull();
+      expect(screen.queryByText(/cut off/)).toBeNull();
+      expect(screen.queryByText(/several repeaters/)).toBeNull();
     });
   });
 

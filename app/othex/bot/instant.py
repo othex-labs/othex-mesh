@@ -136,7 +136,7 @@ _MATHY = re.compile(r"^[\d\s.+\-*/%()]*$|\b(?:sqrt|cbrt|factorial|sin|cos|tan|lo
 _HAS_OP = re.compile(
     r"\d\s*(?:\*\*|[+\-*/%])\s*[\d(.-]|\b(?:sqrt|cbrt|factorial|sin|cos|tan|log|ln|exp|abs)\s*\("
 )
-# A phone number, a ZIP+4 or a date ("954-555-1234", "33076-1234", "12/25/2026"):
+# A phone number, a ZIP+4 or a date ("813-555-1234", "33602-1234", "12/25/2026"):
 # not a sum to work out.
 _NOT_MATH = re.compile(r"^\d+(?:[-/.]\d+){2,}$|^\d{5}-\d{4}$|^\d{1,2}/\d{1,2}$")
 _THOUSANDS = re.compile(r"(?<![\d.])(\d{1,3}(?:,\d{3})+)(?![\d,])")
@@ -1250,7 +1250,7 @@ ASK_HINTS = {
     "los": "los: add antenna heights in feet, e.g. ask los 30 6",
     "fresnel": "fresnel: add a path in miles, e.g. ask fresnel 10",
     "wavelength": "wavelength: add a frequency in MHz, e.g. ask wavelength 915",
-    "grid": "grid: add a locator or lat lon, e.g. ask grid EL96",
+    "grid": "grid: add a locator or lat lon, e.g. ask grid EL87",
     "dbm": "dbm: add dBm or watts, e.g. ask dbm 30, ask 5 w to dbm",
     "convert": "convert: add a value and units, e.g. ask convert 72f to c",
 }

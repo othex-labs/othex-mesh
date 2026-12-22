@@ -213,6 +213,16 @@ describe('overheard packets and the chat render path', () => {
     expect(mocks.messageList.mock.calls.length).toBe(rendersBefore);
   });
 
+  it('the Channel Finder drawer has no divider line above it', async () => {
+    render(<App />);
+    await waitFor(() => {
+      expect(screen.getByTestId('message-list')).toBeInTheDocument();
+    });
+    const drawer = screen.getByTestId('cracker-drawer');
+    expect(drawer).toHaveClass('bg-surface-1', 'h-0');
+    expect(drawer.className).not.toMatch(/(^|\s)(border-[tb]|border)(\s|$)/);
+  });
+
   it('re-renders the message list once per batch if an ancestor subscribes', async () => {
     // Negative control. Proves the assertion above can actually fail — without this, a
     // render counter that never increments would look identical to a passing test.

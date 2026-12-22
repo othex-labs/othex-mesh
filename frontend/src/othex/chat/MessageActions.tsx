@@ -52,6 +52,7 @@ export function SheetRow({
   title,
   ariaLabel,
   tone,
+  pressed,
 }: {
   icon: ReactNode;
   label: string;
@@ -63,6 +64,8 @@ export function SheetRow({
   /** Spoken name when it should differ from the label; it must contain the label. */
   ariaLabel?: string;
   tone?: 'destructive';
+  /** Toggle rows (Favorite chat) announce their on/off state. */
+  pressed?: boolean;
 }) {
   const hintId = useId();
   return (
@@ -72,6 +75,7 @@ export function SheetRow({
       aria-disabled={disabled ? true : undefined}
       aria-label={ariaLabel ?? (hint ? label : undefined)}
       aria-describedby={hint ? hintId : undefined}
+      aria-pressed={pressed}
       title={title}
       data-testid={testId}
       className={cn(
@@ -105,12 +109,13 @@ export function MessageActions(props: MessageActionsProps) {
   const { reply, replyName } = props;
   if (!small) {
     // Larger screens: Reply always; the other buttons inline, shown on hover or focus
-    // (always shown where there is no hover, such as touch screens).
+    // (always shown where there is no hover, such as touch screens). Hidden ones keep
+    // their width, so nothing moves on hover; the cluster wraps as one piece.
     return (
-      <span className="othex-msg-actions inline-flex items-center whitespace-nowrap align-middle">
+      <span className="othex-msg-actions ml-1 inline-flex items-center whitespace-nowrap align-middle">
         <span className="inline-flex items-center transition-opacity [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover/msg:opacity-100 [@media(hover:hover)]:focus-within:opacity-100">
-          <CopyMessageButton text={props.text} className="ml-1 mr-0" />
-          {props.own && <DeleteMessageButton messageId={props.messageId} />}
+          <CopyMessageButton text={props.text} className="ml-1" />
+          {props.own && <DeleteMessageButton messageId={props.messageId} className="-my-2 mr-0" />}
           <SenderButtons
             actions={props.sender}
             onOpenDm={props.onOpenDm}
@@ -122,7 +127,7 @@ export function MessageActions(props: MessageActionsProps) {
     );
   }
   return (
-    <span className="othex-msg-actions inline-flex items-center whitespace-nowrap align-middle">
+    <span className="othex-msg-actions ml-1 inline-flex items-center whitespace-nowrap align-middle">
       {reply && <ReplyChip name={replyName} onReply={reply} />}
       <MoreSheet {...props} />
     </span>
@@ -157,7 +162,7 @@ function MoreSheet({
         aria-label="More actions"
         aria-haspopup="dialog"
         data-othex-more=""
-        className="inline-flex h-11 w-11 -my-3 flex-shrink-0 items-center justify-center rounded-md text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring active:text-primary"
+        className="inline-flex h-11 w-11 -my-2 flex-shrink-0 items-center justify-center rounded-md text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring active:text-primary"
       >
         <MoreHorizontal className="h-4 w-4" aria-hidden="true" />
       </button>

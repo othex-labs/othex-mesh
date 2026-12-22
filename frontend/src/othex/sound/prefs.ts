@@ -14,6 +14,8 @@ export interface SoundPrefs {
   volume: number;
   /** Conversation state keys ("channel-<key>", "contact-<key>") with sound off. */
   muted: string[];
+  /** Othex 1.2.0: push this device an alert when a favorite goes quiet or comes back. */
+  nodeAlerts: boolean;
 }
 
 export const SOUND_PREFS_KEY = 'othex_sound_prefs_v1';
@@ -22,6 +24,7 @@ export const DEFAULT_SOUND_PREFS: SoundPrefs = Object.freeze({
   mode: 'all',
   volume: 0.6,
   muted: [] as string[],
+  nodeAlerts: false,
 }) as SoundPrefs;
 export const MAX_MUTED = 500;
 
@@ -34,6 +37,7 @@ function sanitize(raw: unknown): SoundPrefs {
   if (typeof r.volume === 'number' && Number.isFinite(r.volume)) {
     base.volume = Math.min(1, Math.max(0, r.volume));
   }
+  if (typeof r.nodeAlerts === 'boolean') base.nodeAlerts = r.nodeAlerts;
   if (Array.isArray(r.muted)) {
     base.muted = Array.from(
       new Set(r.muted.filter((k): k is string => typeof k === 'string' && k.length <= 80))

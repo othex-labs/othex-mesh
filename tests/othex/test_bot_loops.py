@@ -947,7 +947,7 @@ class TestAskWeatherRoutes:
             ("Command ask wx 32801", "32801"),
             ("@[Acme Base] ask forecast for Naples", "Naples"),
             ("!ASK WX, 33101", "33101"),
-            ("Ask temp 33076", "33076"),
+            ("Ask temp 33602", "33602"),
             ("ask temperature in 33101?", "33101"),
             ("ask: temps for 32801", "32801"),
         ],
@@ -973,7 +973,7 @@ class TestAskWeatherRoutes:
         "text",
         [
             "ask weather Orlando tomorrow",
-            "ask weather 33076 tonight",
+            "ask weather 33602 tonight",
             "ask forecast Naples this weekend",
             "ask weather Miami saturday",
             "ask wx 33101 next week",

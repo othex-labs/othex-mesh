@@ -29,6 +29,7 @@ import asyncio
 import hashlib
 import hmac
 import logging
+import secrets
 import sqlite3
 import time
 from typing import Any
@@ -45,6 +46,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(tags=["othex"])
 
 SETTING_KEY = "analyzer_lookups"
+REV_KEY = "analyzer_lookups_rev"  # 1.2.0: goes up on every change (see lookups_state)
 DEFAULT_ENABLED = False  # ships off: the operator turns lookups on
 CHECK_AFTER_SECONDS = (10.0, 60.0)  # after the send (monotonic clock)
 LOOKUP_SLOTS = 3  # lookups in flight at once, so a burst of sends does not fan out
@@ -79,7 +81,14 @@ CREATE TABLE IF NOT EXISTS othex_mesh_heard (
 db = None
 _schema_db: object | None = None
 _enabled: bool | None = None  # the switch, read once per database
+# 1.2.0: the switch's revision, read with it. Every answer about the switch carries it,
+# so a page drops an answer older than one it already has (a slow read, a stale PUT).
+_rev: int | None = None
+_rev_issued = 0  # the highest revision handed out, so two changes never share one
+_switch_lock: asyncio.Lock | None = None
+_switch_lock_loop: asyncio.AbstractEventLoop | None = None
 _switch_offs = 0  # times the switch went off; a lookup planned across one is dropped
+_offs_waiting = 0  # switch-offs not stored yet: nothing turns lookups on meanwhile
 
 _first: dict[int, asyncio.Future] = {}  # message id -> heard at the first check
 _tasks: set[asyncio.Task] = set()
@@ -96,6 +105,21 @@ def _now() -> int:
     return int(time.time())
 
 
+def _new_boot(after: str | None = None) -> str:
+    """A run's id: when it began (ms; past `after` when given) and a random part."""
+    start = int(time.time() * 1000)
+    if after:
+        start = max(start, int(after.split(".")[0]) + 1)
+    return f"{start}.{secrets.token_hex(4)}"
+
+
+# 1.2.0: who gave a revision. A new one for each run of the server and each database
+# it opens: revisions from a database restored from a backup (lower than the ones
+# handed out before) are only compared with others from the same run, and a later
+# run's word is newer than any of an earlier one's.
+_boot = _new_boot()
+
+
 def _db():
     return db if db is not None else _database.db
 
@@ -106,12 +130,19 @@ async def ensure_schema() -> None:
 
 
 async def _with_table(fn):
-    global _schema_db, _enabled
+    global _schema_db, _enabled, _rev, _boot
     current = _db()
     if _schema_db is not current:
+        # Taken before the await: two first uses at once both see "first use".
+        previous = _schema_db
         await ensure_schema()
+        if previous is not None and previous is not current and _schema_db is previous:
+            # Another database: read its switch (a first use keeps a switch-off that
+            # took effect at once), with revisions of its own.
+            _enabled = None
+            _rev = None
+            _boot = _new_boot(_boot)
         _schema_db = current
-        _enabled = None
     try:
         return await fn(current)
     except sqlite3.OperationalError as exc:
@@ -122,9 +153,12 @@ async def _with_table(fn):
 
 
 def reset_cache() -> None:
-    global _schema_db, _enabled, _slot_sem, _slot_loop
+    global _schema_db, _enabled, _rev, _slot_sem, _slot_loop, _switch_lock, _offs_waiting
     _schema_db = None
+    _offs_waiting = 0
     _enabled = None
+    _rev = None
+    _switch_lock = None
     _slot_sem = None
     _slot_loop = None
     for fut in _first.values():
@@ -234,21 +268,34 @@ async def _message_exists(message_id: int) -> bool:
 
 
 async def lookups_enabled() -> bool:
-    global _enabled
-    if _enabled is not None and _schema_db is _db():
-        return _enabled
+    return (await lookups_state())[0]
 
-    async def q(conn_db) -> bool:
+
+async def lookups_state() -> tuple[bool, int]:
+    """The switch and its revision (0 until it was first changed). The revision only
+    goes up, across restarts too: it is stored with the switch."""
+    global _enabled, _rev
+    if _enabled is not None and _rev is not None and _schema_db is _db():
+        return _enabled, _rev
+
+    async def q(conn_db) -> tuple[bool, int]:
         async with conn_db.readonly() as conn:
             async with conn.execute(
-                "SELECT value FROM othex_settings WHERE key = ?", (SETTING_KEY,)
+                "SELECT key, value FROM othex_settings WHERE key IN (?, ?)",
+                (SETTING_KEY, REV_KEY),
             ) as cur:
-                row = await cur.fetchone()
-        return DEFAULT_ENABLED if row is None else row["value"] == "1"
+                rows = {r["key"]: r["value"] for r in await cur.fetchall()}
+        on = DEFAULT_ENABLED if SETTING_KEY not in rows else rows[SETTING_KEY] == "1"
+        rev = rows.get(REV_KEY) or "0"
+        return on, int(rev) if rev.isdigit() else 0
 
-    value = await _with_table(q)
-    _enabled = value
-    return value
+    on, rev = await _with_table(q)
+    # A change made meanwhile (or the switch going off at once) is newer than this read.
+    if _enabled is None:
+        _enabled = on and not _offs_waiting
+    if _rev is None:
+        _rev = rev
+    return _enabled, _rev
 
 
 def _cancel_planned() -> None:
@@ -264,31 +311,68 @@ def _cancel_planned() -> None:
             task.cancel()
 
 
+def _lock() -> asyncio.Lock:
+    global _switch_lock, _switch_lock_loop
+    loop = asyncio.get_running_loop()
+    if _switch_lock is None or _switch_lock_loop is not loop:
+        _switch_lock, _switch_lock_loop = asyncio.Lock(), loop
+    return _switch_lock
+
+
 async def set_lookups_enabled(on: bool) -> bool:
-    global _enabled, _switch_offs
+    return (await set_lookups_state(on))[0]
+
+
+async def set_lookups_state(on: bool) -> tuple[bool, int]:
+    global _offs_waiting
+    if on:
+        return await _store_switch(True)
+    # Off at once, before the write: a lookup about to go out sees it, and a change
+    # stored meanwhile (an "on" made before it) does not turn lookups back on.
+    _offs_waiting += 1
+    try:
+        return await _store_switch(False)
+    finally:
+        _offs_waiting = max(0, _offs_waiting - 1)
+
+
+async def _store_switch(on: bool) -> tuple[bool, int]:
+    global _enabled, _rev, _rev_issued, _switch_offs
     if not on:
-        # Off at once, before the write: a lookup about to go out sees it.
         _enabled = False
         _switch_offs += 1
         _cancel_planned()
+        # Off first, so no new lookup starts; then the ones already on the way stop
+        # before the off is stored and answered.
+        await analyzer.stop_lookups()
+    # One change at a time, so the stored switch and revision always go together.
+    async with _lock():
+        _, current = await lookups_state()
+        rev = max(current + 1, _rev_issued + 1, int(time.time() * 1000))
+        _rev_issued = rev
+        if not on:
+            # Readers get the pair being stored, not "off" with the old "on" revision.
+            _enabled, _rev = False, rev
 
-    async def q(conn_db) -> None:
-        async with conn_db.tx() as conn:
-            await conn.execute(
-                "INSERT INTO othex_settings (key, value, updated_at) VALUES (?, ?, ?) "
-                "ON CONFLICT(key) DO UPDATE SET value = excluded.value, "
-                "updated_at = excluded.updated_at",
-                (SETTING_KEY, "1" if on else "0", _now()),
-            )
-            if not on:
-                # The cancelled checks are over: their records are final as they are.
-                await conn.execute("UPDATE othex_mesh_heard SET done = 1 WHERE done = 0")
+        async def q(conn_db) -> None:
+            async with conn_db.tx() as conn:
+                for key, value in ((SETTING_KEY, "1" if on else "0"), (REV_KEY, str(rev))):
+                    await conn.execute(
+                        "INSERT INTO othex_settings (key, value, updated_at) VALUES (?, ?, ?) "
+                        "ON CONFLICT(key) DO UPDATE SET value = excluded.value, "
+                        "updated_at = excluded.updated_at",
+                        (key, value, _now()),
+                    )
+                if not on:
+                    # The cancelled checks are over: their records are final as they are.
+                    await conn.execute("UPDATE othex_mesh_heard SET done = 1 WHERE done = 0")
 
-    await _with_table(q)
-    _enabled = bool(on)
+        await _with_table(q)
+        # An "on" stored while a switch-off waits for its turn is over already.
+        _enabled, _rev = bool(on) and not _offs_waiting, rev
     logger.info("Othex: analyzer lookups %s", "on" if on else "off")
-    _broadcast_switch(_enabled)
-    return _enabled
+    _broadcast_switch(_enabled, rev)
+    return _enabled, rev
 
 
 # ------------------------------------------------------------------ the rows
@@ -308,7 +392,7 @@ def _ask_again_in(r, now: int, done: bool) -> int | None:
     return int(max(0, min(due, stale_at) - now)) + ASK_AGAIN_SLACK
 
 
-def _row(r, now: int) -> dict:
+def _row(r, now: int, lookups: bool = True) -> dict:
     done = bool(r["done"]) or now - int(r["sent_at"]) > STALE_SECONDS
     return {
         "message_id": r["message_id"],
@@ -318,13 +402,15 @@ def _row(r, now: int) -> dict:
         "observers": r["observers"],
         "done": done,
         "ask_again_in": _ask_again_in(r, now, done),
-        "url": analyzer.packet_page_url(r["packet_hash"]),
+        # 1.2.0: no analyzer link while the lookups switch is off
+        "url": analyzer.packet_page_url(r["packet_hash"]) if lookups else None,
     }
 
 
 async def get_many(ids: list[int]) -> list[dict]:
     if not ids:
         return []
+    lookups = await lookups_enabled()
 
     async def q(conn_db) -> list[dict]:
         marks = ",".join("?" for _ in ids)
@@ -336,7 +422,7 @@ async def get_many(ids: list[int]) -> list[dict]:
             ) as cur:
                 rows = await cur.fetchall()
         now = _now()
-        return [_row(r, now) for r in rows]
+        return [_row(r, now, lookups) for r in rows]
 
     return await _with_table(q)
 
@@ -359,12 +445,12 @@ def _broadcast(item: dict | None) -> None:
         logger.debug("Othex: mesh heard broadcast failed", exc_info=True)
 
 
-def _broadcast_switch(on: bool) -> None:
+def _broadcast_switch(on: bool, rev: int) -> None:
     """Every open page follows the switch: cached records are dropped and asked again."""
     try:
         from app.websocket import broadcast_event
 
-        broadcast_event(SWITCH_EVENT, {"enabled": bool(on)})
+        broadcast_event(SWITCH_EVENT, {"enabled": bool(on), "rev": rev, "boot": _boot})
     except Exception:
         logger.debug("Othex: analyzer switch broadcast failed", exc_info=True)
 
@@ -577,8 +663,9 @@ def _parse_ids(ids: str) -> list[int]:
 @router.get("/mesh-heard")
 async def mesh_heard(ids: str = Query("", max_length=4000)) -> dict[str, Any]:
     # Lookups off: no records, so no "mesh N" anywhere until it is turned on again.
-    enabled = await lookups_enabled()
-    return {"enabled": enabled, "items": await get_many(_parse_ids(ids)) if enabled else []}
+    enabled, rev = await lookups_state()
+    items = await get_many(_parse_ids(ids)) if enabled else []
+    return {"enabled": enabled, "rev": rev, "boot": _boot, "items": items}
 
 
 class LookupsUpdate(BaseModel):
@@ -589,9 +676,11 @@ class LookupsUpdate(BaseModel):
 
 @router.get("/analyzer/lookups")
 async def analyzer_lookups_get() -> dict:
-    return {"enabled": await lookups_enabled()}
+    enabled, rev = await lookups_state()
+    return {"enabled": enabled, "rev": rev, "boot": _boot}
 
 
 @router.put("/analyzer/lookups")
 async def analyzer_lookups_put(update: LookupsUpdate) -> dict:
-    return {"enabled": await set_lookups_enabled(update.enabled)}
+    enabled, rev = await set_lookups_state(update.enabled)
+    return {"enabled": enabled, "rev": rev, "boot": _boot}

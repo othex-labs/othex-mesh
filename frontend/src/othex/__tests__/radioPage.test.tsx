@@ -571,10 +571,8 @@ describe('RadioPage auto-add contacts', () => {
     expect(sw('Room servers')).toHaveAttribute('aria-checked', 'false');
     expect(sw('Sensors')).toHaveAttribute('aria-checked', 'false');
     expect(sw('Overwrite oldest when full')).toHaveAttribute('aria-checked', 'true');
-    expect(screen.getByRole('radio', { name: 'Any distance' })).toHaveAttribute(
-      'aria-checked',
-      'true'
-    );
+    expect(screen.getByRole('radiogroup', { name: 'Maximum hops' })).toBeInTheDocument();
+    expect(screen.getByRole('radio', { name: 'Any' })).toHaveAttribute('aria-checked', 'true');
     expect(
       screen.getByText(/saving writes only these settings to the radio, once/)
     ).toBeInTheDocument();
@@ -582,7 +580,7 @@ describe('RadioPage auto-add contacts', () => {
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
 
     fireEvent.click(sw('Companions'));
-    fireEvent.click(screen.getByRole('radio', { name: 'Up to 2 hops' }));
+    fireEvent.click(screen.getByRole('radio', { name: '2 hops' }));
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     const dialog = await screen.findByRole('dialog');
     expect(
@@ -592,9 +590,7 @@ describe('RadioPage auto-add contacts', () => {
       within(dialog).getByText(/once\. Nothing else on the radio changes/)
     ).toBeInTheDocument();
     expect(within(dialog).getByText(/Companions off → on/)).toBeInTheDocument();
-    expect(
-      within(dialog).getByText(/How far away Any distance → Up to 2 hops/)
-    ).toBeInTheDocument();
+    expect(within(dialog).getByText(/Maximum hops Any → 2 hops/)).toBeInTheDocument();
     expect(within(dialog).queryByText(/Repeaters/)).not.toBeInTheDocument();
     fireEvent.click(within(dialog).getByRole('button', { name: 'Write settings' }));
     expect(await screen.findByText('Saved.')).toBeInTheDocument();
@@ -634,9 +630,17 @@ describe('RadioPage auto-add contacts', () => {
     expect(await screen.findByTestId('othex-radio-readonly')).toBeInTheDocument();
     openSection('Auto-add contacts');
     expect(await screen.findByRole('switch', { name: 'Repeaters' })).toBeDisabled();
-    expect(screen.getAllByText(/Used only while Add every type is off/)).toHaveLength(4);
+    // 1.2.0: the note is said once, under the master switch
+    expect(screen.getAllByText('Turn off Add every type to choose individual types.')).toHaveLength(
+      1
+    );
+    expect(screen.queryByText(/Used only while Add every type is off/)).not.toBeInTheDocument();
+    expect(
+      screen.getAllByRole('switch', { name: /Companions|Repeaters|Room servers|Sensors/ })
+    ).toHaveLength(4);
     fireEvent.click(sw('Add every type'));
     expect(sw('Repeaters')).not.toBeDisabled();
+    expect(screen.queryByTestId('othex-autoadd-types-note')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
   });
 
@@ -659,7 +663,8 @@ describe('RadioPage auto-add contacts', () => {
     ).toBeInTheDocument();
     expect(screen.getByText('This radio does not report this setting.')).toBeInTheDocument();
     expect(screen.getByText('This radio does not report a distance limit.')).toBeInTheDocument();
-    expect(screen.queryByRole('radio', { name: 'Any distance' })).not.toBeInTheDocument();
+    expect(screen.getByText('Maximum hops')).toBeInTheDocument();
+    expect(screen.queryByRole('radio', { name: 'Any' })).not.toBeInTheDocument();
     expect(screen.queryByText(/saving writes only these settings/)).not.toBeInTheDocument();
     expect(sw('Repeaters')).not.toBeDisabled();
   });

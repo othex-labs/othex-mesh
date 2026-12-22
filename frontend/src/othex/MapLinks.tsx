@@ -228,8 +228,25 @@ function arrowIcon(color: string, angle: number): L.DivIcon {
   return icon;
 }
 
-function weightFor(count: number): number {
-  return Math.min(6, 1.5 + Math.log2(1 + count) * 0.8);
+/**
+ * Visible line style. Ordinary links stay at most 3 px wide and the selected
+ * node's links at most 5 px; unselected and unknown links are fainter so dense
+ * areas stay readable. Unknown links stay dashed.
+ */
+export function linkPathOptions(
+  count: number,
+  quality: SnrQuality,
+  lit: boolean,
+  anyLit: boolean
+): { color: string; weight: number; opacity: number; dashArray?: string } {
+  const unknown = quality === 'unknown';
+  const base = Math.min(3, 1 + Math.log2(1 + count) * 0.5);
+  return {
+    color: QUALITY_COLORS[quality],
+    weight: lit ? Math.min(5, base + 2) : base,
+    opacity: lit ? 1 : anyLit ? 0.2 : unknown ? 0.35 : 0.6,
+    dashArray: unknown && !lit ? '4 6' : undefined,
+  };
 }
 
 const QUALITY_WORDS: Record<SnrQuality, string> = {
@@ -342,6 +359,7 @@ export function OthexMapLinks({
 
   const legendBody = (
     <LegendBody
+      hours={hours}
       mode={mode}
       onMode={setMode}
       shownCount={shown.length}
@@ -359,20 +377,13 @@ export function OthexMapLinks({
       {paneReady &&
         shown.map((link) => {
           const lit = isLit(link);
-          const color = QUALITY_COLORS[link.quality];
-          const unknown = link.quality === 'unknown';
           return (
             <Polyline
               key={`${link.key}${lit ? ':lit' : ''}`}
               positions={link.positions}
               pane={LINKS_PANE}
               interactive={false}
-              pathOptions={{
-                color,
-                weight: weightFor(link.count) + (lit ? 2 : 0),
-                opacity: lit ? 1 : anyLit ? 0.25 : unknown ? 0.45 : 0.8,
-                dashArray: unknown && !lit ? '4 6' : undefined,
-              }}
+              pathOptions={linkPathOptions(link.count, link.quality, lit, anyLit)}
             />
           );
         })}
@@ -448,7 +459,7 @@ export function OthexMapLinks({
             onClick={() => setPanel({ kind: 'legend' })}
             aria-haspopup="dialog"
             data-testid="othex-map-legend-pill"
-            className="absolute bottom-6 left-[60px] z-[1000] min-h-[44px] rounded-full bg-card/95 px-4 text-sm text-foreground"
+            className="absolute bottom-6 left-3 z-[1000] min-h-[44px] rounded-full bg-card/95 px-4 text-sm text-foreground [@media(max-height:499px)]:left-[60px]"
           >
             Legend
             {mode !== 'off' && graph.data ? ` · ${shown.length} links` : ''}
@@ -458,7 +469,7 @@ export function OthexMapLinks({
         <div
           ref={shieldFromMap}
           data-testid="othex-map-legend"
-          className="absolute bottom-6 left-2 z-[1000] w-64 rounded-othex bg-card/95 p-3 text-xs text-muted-foreground"
+          className="absolute bottom-6 left-3 z-[1000] w-60 rounded-othex bg-card/95 p-3 text-xs text-muted-foreground"
         >
           {legendBody}
         </div>
@@ -481,6 +492,7 @@ function CloseButton({ label, onClick }: { label: string; onClick: () => void })
 }
 
 function LegendBody({
+  hours,
   mode,
   onMode,
   shownCount,
@@ -491,6 +503,7 @@ function LegendBody({
   showArrowsHint,
   extra,
 }: {
+  hours: number;
   mode: MapLinkMode;
   onMode: (m: MapLinkMode) => void;
   shownCount: number;
@@ -548,6 +561,9 @@ function LegendBody({
             </li>
           ))}
         </ul>
+      )}
+      {mode !== 'off' && hours >= MAX_GRAPH_HOURS && (
+        <p className="text-faint">Links cover the last 90 days, the longest history kept.</p>
       )}
       {mode !== 'off' && showArrowsHint && (
         <p className="text-faint">Arrows point from the sender to the node that heard it.</p>
@@ -642,18 +658,27 @@ function LinkCard({
   );
 }
 
-/** Popup line under a map marker: open that node's page. */
-export function OthexNodePopupLink({ publicKey }: { publicKey: string }) {
+/** Popup action under a map marker: open that node's page (44 px). */
+export function OthexNodePopupLink({
+  publicKey,
+  className,
+}: {
+  publicKey: string;
+  className?: string;
+}) {
   return (
     <button
       type="button"
-      className="mt-2 min-h-[44px] bg-transparent p-0 text-xs text-primary underline underline-offset-2"
+      className={cn(
+        'inline-flex min-h-[44px] items-center rounded-othex bg-surface-3 px-3 text-sm text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+        className
+      )}
       onClick={(event) => {
         event.stopPropagation();
         openNodePage(publicKey);
       }}
     >
-      Node details
+      View node
     </button>
   );
 }

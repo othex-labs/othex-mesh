@@ -149,6 +149,16 @@ def install(app: FastAPI) -> None:
 
     msgdelete.install(app)
 
+    # Othex 1.2.0 mesh stats: capture, DM delivery, daily rollup and retention.
+    from app.othex import meshobs
+
+    meshobs.install(app)
+
+    # Othex 1.2.0 watch: favorites that go quiet and come back (toast + opt-in push).
+    from app.othex import meshwatch
+
+    meshwatch.install(app)
+
     # Othex bot command center (ships disabled; never sends while read-only).
     from app.othex.bot import install as install_bot
 

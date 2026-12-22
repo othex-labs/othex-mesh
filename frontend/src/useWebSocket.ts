@@ -6,11 +6,15 @@ import { invalidateHeard } from './othex/HeardBy'; // Othex
 import {
   applyAnalyzerSwitchEvent,
   applyMeshHeardEvent,
+  markAnalyzerSwitchStale,
+  noteMeshHeardSocketOpen,
   refreshMeshHeard,
 } from './othex/chat/meshHeard'; // Othex 1.1.7
 import { handleSocketClose } from './othex/session'; // Othex
 import { applyDeletedEvent, isDeletedEvent, isHidden } from './othex/deletedMessages'; // Othex
 import { handleOthexChatEvent } from './othex/chat/chatEvents'; // Othex
+import { NODE_WATCH_EVENT, showNodeWatchToast } from './othex/nodeWatch'; // Othex 1.2.0
+import { invalidateWatchLine } from './othex/chat/watchLine'; // Othex 1.2.0
 import {
   PROBE_TIMEOUT_MS,
   isOverdue,
@@ -90,6 +94,7 @@ export function useWebSocket(options: UseWebSocketOptions) {
 
     ws.onopen = () => {
       noteSocketOpen(); // Othex
+      noteMeshHeardSocketOpen(); // Othex 1.2.0: the first open too, not only reconnects
       // Connection established (or re-established after disconnect)
       if (reconnectTimeoutRef.current) {
         clearTimeout(reconnectTimeoutRef.current);
@@ -112,6 +117,7 @@ export function useWebSocket(options: UseWebSocketOptions) {
         probeTimerRef.current = null;
       }
       noteSocketClosed(); // Othex
+      markAnalyzerSwitchStale(); // Othex 1.2.0: switch events may be missed now
 
       if (!shouldReconnectRef.current) {
         return;
@@ -237,6 +243,11 @@ export function useWebSocket(options: UseWebSocketOptions) {
               invalidateHeard(Number((msg.data as { message_id?: unknown })?.message_id));
               break;
             }
+            if (msg.rawType === NODE_WATCH_EVENT) {
+              showNodeWatchToast(msg.data); // Othex 1.2.0: a favorite went quiet or is back
+              invalidateWatchLine(); // and its chat-list line is asked again
+              break;
+            }
             if (handleOthexChatEvent(msg.rawType, msg.data)) break; // Othex: chat events
             console.warn('Unknown WebSocket message type:', msg.rawType);
         }
@@ -255,6 +266,7 @@ export function useWebSocket(options: UseWebSocketOptions) {
     // Othex: an open socket that stopped answering is dropped so it reconnects
     const dropStale = () => {
       noteSocketStale();
+      markAnalyzerSwitchStale(); // Othex 1.2.0
       const ws = wsRef.current;
       if (ws) {
         wsRef.current = null;

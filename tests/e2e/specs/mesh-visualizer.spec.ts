@@ -5,7 +5,7 @@ test.describe('Mesh Visualizer page', () => {
     await page.goto('/#visualizer');
 
     // Verify heading (may appear in sidebar too, use first())
-    await expect(page.getByText('Mesh Visualizer').first()).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByText('Mesh visualizer').first()).toBeVisible({ timeout: 15_000 });
 
     // Verify Three.js canvas element exists (may have 0x0 dimensions in headless mode,
     // so check attachment rather than visibility)

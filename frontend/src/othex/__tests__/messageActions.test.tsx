@@ -108,6 +108,32 @@ describe('message actions on small screens', () => {
     expect(screen.queryByRole('button', { name: 'More actions' })).toBeNull();
   });
 
+  it('keeps every action box inside the bubble padding (1.2.0)', () => {
+    for (const small of [false, true]) {
+      setSmallScreen(small);
+      const { unmount } = render(
+        <MessageList
+          messages={[msg(), msg({ id: 2, outgoing: true, text: 'Me: here' })]}
+          contacts={contacts}
+          loading={false}
+          othexOnReply={vi.fn()}
+          othexOnOpenDm={vi.fn()}
+          onOpenContactInfo={vi.fn()}
+        />
+      );
+      const boxes = document.querySelectorAll('.othex-msg-actions button');
+      expect(boxes.length).toBeGreaterThan(0);
+      for (const b of boxes) {
+        expect(b.className).toMatch(/\bh-11\b/);
+        expect(b.className).toMatch(/(^|\s)-my-2(\s|$)/);
+        expect(b.className).not.toMatch(/-my-3|(^|\s)-m[lrx]-/);
+      }
+      const bubble = document.querySelector('.group\\/msg')!;
+      expect(bubble.className).toMatch(/\bpy-2\b/);
+      unmount();
+    }
+  });
+
   it('puts a day line before the first message of each day and words delivery', () => {
     setSmallScreen(false);
     const day1 = new Date(2026, 11, 18, 9, 0).getTime() / 1000;
@@ -134,5 +160,37 @@ describe('message actions on small screens', () => {
     );
     expect(screen.getAllByTestId('day-separator')).toHaveLength(2);
     expect(screen.getByText('2 echoes')).toBeInTheDocument();
+  });
+
+  it('shows the best echo signal on our sends and the hop chip (1.2.0)', () => {
+    setSmallScreen(false);
+    render(
+      <MessageList
+        messages={[
+          msg({
+            id: 1,
+            paths: [
+              { path: 'AABB', path_len: 2, received_at: 1700000001, snr: 4.5 },
+              { path: 'CC', path_len: 1, received_at: 1700000002, snr: 7 },
+            ],
+          }),
+          msg({
+            id: 2,
+            outgoing: true,
+            acked: 2,
+            text: 'Me: on my way',
+            sender_name: null,
+            paths: [
+              { path: 'AA', path_len: 1, received_at: 1700000010, snr: -2 },
+              { path: 'BB', path_len: 1, received_at: 1700000011, snr: 6 },
+            ],
+          }),
+        ]}
+        contacts={contacts}
+        loading={false}
+      />
+    );
+    expect(screen.getByText('2 echoes · best 6 dB')).toBeInTheDocument();
+    expect(screen.getByText('1 hop · 2 routes · best 7 dB')).toBeInTheDocument();
   });
 });

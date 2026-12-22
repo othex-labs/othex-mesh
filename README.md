@@ -42,6 +42,7 @@ The full guide is in [docs/OTHEX.md](docs/OTHEX.md).
 | Chat | Channels and DMs, replies, `@` names, sounds and alert rules, image links, delete with Undo |
 | Maps | A live map with link quality, a node directory and a page per node |
 | Network health | Who hears whom, the hops on each message's path, packet feed, visualizer and trace |
+| Mesh stats | Hops and routes per node, DM delivery, hops by hour, busiest repeaters, and an alert when a favorite goes quiet |
 | Several radios | Extra radios on the Radios page, one shared history with "heard by" details |
 | Radio safety | Listen-only and protected modes; every on-air action asks first |
 | Radio link | Share a USB or Bluetooth companion over TCP, with an allow-list and a read-only filter |
@@ -63,7 +64,7 @@ Pick your system in the [install guide](docs/INSTALL.md):
 | Windows 10 or 11 | [docs/WINDOWS.md](docs/WINDOWS.md) |
 | Docker, with the published image `ghcr.io/othex-labs/othex-mesh` | [docs/INSTALL.md](docs/INSTALL.md#docker) |
 
-For 1.1.6 the install steps were run from start to finish on Ubuntu 24.04, Debian 13, Arch Linux, Windows and Docker.
+The install steps were last run from start to finish for 1.1.6, on Ubuntu 24.04, Debian 13, Arch Linux, Windows and Docker.
 
 Each release on the [Releases page](https://github.com/othex-labs/othex-mesh/releases) also has a zip with the web pages already built, for a computer without Node.js. Already at home in a terminal? See the [Quick start](#quick-start).
 
@@ -71,6 +72,7 @@ Each release on the [Releases page](https://github.com/othex-labs/othex-mesh/rel
 
 - Chat. Channels and DMs, replies and an `@` name list, copy buttons, safe links, sounds and per-device alert rules, image links through meshpic.org with metadata stripped first, and deleting your own sent messages from the archive (with Undo). Installs as an app on small screens and desktops alike, with the same sections and chat groups as the wide layout.
 - A command center. Network health and a who-hears-whom graph, a live map with link quality, a node directory with a page per node, a hop panel that names each repeater on a message's path, packet feed, visualizer, search and trace.
+- Mesh stats. The server keeps its own record of every packet heard and shows it back: median and best hops and route changes per node, a node's likely route to you, DM delivery by route length, hops by hour, which repeaters carry the most, and a toast (or opt-in push) when a favorite goes quiet and comes back. All of it from your own radio; nothing goes on air.
 - Several radios, one history. Add extra radios on the Radios page. Messages heard by more than one radio are stored once, with "heard by" details for each.
 - Gentle radio modes. Listen-only mode never transmits or changes the radio. Protected mode lets you send while leaving the radio's own contacts, channel slots, clock and flood scope alone. Every on-air action asks first, and the Radio page puts every companion control behind a confirm, including the radio's auto-add settings (which new nodes it keeps, and whether it replaces the oldest contact when full). The contacts-on-radio count shows what the radio really holds, including contacts it added on its own.
 - A radio link. A small bridge (`othex/radio-link/`) that shares a BLE or USB companion over TCP, with its own allow-list and read-only filter. Handy when the radio sits next to a laptop and the server is somewhere else.
@@ -118,7 +120,7 @@ Send an image: paste an image into the message box. It is cleaned of location an
 | <img src="docs/screens/packets-1280x720.png" alt="Packet feed"> | <img src="docs/screens/visualizer-1280x720.png" alt="Mesh visualizer"> |
 | Packet feed: every packet heard, decrypted as soon as you hold the key. | Mesh visualizer: a live graph of nodes and links next to the packet feed. |
 | [<img src="docs/screens/nodes-1280x720.png" alt="Nodes">](docs/screens/nodes-full-1280.png) | [<img src="docs/screens/node-detail-1280x720.png" alt="A node's page">](docs/screens/node-detail-full-1280.png) |
-| Nodes: every node heard: filter by type, sort by last heard, hops, distance and signal. Tap for the full page. | A node's page: last heard, signal history, hops, distance, location and one-tap actions. Tap for the full page. |
+| Nodes: every node heard: filter by type, sort by last heard, hops, distance, signal or traffic carried. Tap for the full page. | A node's page: today's packets, path stats and likely route, signal history, location and one-tap actions. Tap for the full page. |
 | <img src="docs/screens/trace-1280x720.png" alt="Trace"> | |
 | Trace: build a loop of repeaters and trace it back to your radio, hop by hop. | |
 

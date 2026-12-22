@@ -81,7 +81,7 @@ _UNITS_TAIL = re.compile(
 
 
 def place_and_units(text: str, units: str) -> tuple[str, str]:
-    """ "33076 in celsius" -> ("33076", "metric"); stray "?" and "!" go."""
+    """ "33602 in celsius" -> ("33602", "metric"); stray "?" and "!" go."""
     place = " ".join((text or "").split()).strip(" ?!.,;:")
     m = _UNITS_TAIL.search(place)
     if m and m.start() > 0:
@@ -91,7 +91,7 @@ def place_and_units(text: str, units: str) -> tuple[str, str]:
 
 
 def split_state(place: str) -> tuple[str, str | None]:
-    """ "Boca Raton FL" / "Austin, Texas" -> (city, full state name). A place
+    """ "Fort Myers FL" / "Austin, Texas" -> (city, full state name). A place
     that is all state ("Florida", "New York") is left whole."""
     m = _STATE_TAIL.match(place)
     if not m or _US_ZIP.match(place):
@@ -103,7 +103,7 @@ def split_state(place: str) -> tuple[str, str | None]:
 def pick_place(results: list[dict[str, Any]], state: str | None = None) -> Any:
     """The bot's users are in Florida: a Florida place by that name wins
     ("Naples" is Naples, FL), else the geocoder's first (largest) match.
-    With a ``state`` ("Boca Raton FL"), only a place in that state."""
+    With a ``state`` ("Fort Myers FL"), only a place in that state."""
     if state:
         return next(
             (r for r in results if r.get("country_code") == "US" and r.get("admin1") == state),

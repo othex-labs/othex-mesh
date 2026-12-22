@@ -66,32 +66,38 @@ interface SheetContentProps
 // body padding, so without this they render under the iOS status bar/home
 // indicator when the app is installed as a PWA.
 //
-// NOTE: these inline styles override the matching sides of the `p-6` default
-// in sheetVariants. All current consumers pass `p-0`; future sheets that want
-// the default padding should compose explicit per-side padding in their own
-// className rather than relying on the `p-6` shorthand being preserved.
+// NOTE: these inline styles override the matching sides of any padding class
+// (the `p-6` default, or a consumer's `pb-4`). Othex 1.2.0: a sheet that wants
+// space on top of the safe area sets it with a class on its own side variable,
+// e.g. `[--sheet-pad-bottom:1rem]`, and gets 1rem plus the safe area. A plain
+// `pb-*` class on such a side would lose to the inline style.
 type SheetSide = Exclude<VariantProps<typeof sheetVariants>['side'], null | undefined>;
 
-const sheetSafeAreaStyles: Record<SheetSide, React.CSSProperties> = {
+/** Safe area plus the sheet's own `--sheet-pad-<edge>` (0 when unset). */
+function safePad(edge: 'top' | 'bottom' | 'left' | 'right'): string {
+  return `calc(var(--sheet-pad-${edge}, 0px) + var(--safe-area-${edge}))`;
+}
+
+export const sheetSafeAreaStyles: Record<SheetSide, React.CSSProperties> = {
   top: {
-    paddingTop: 'var(--safe-area-top)',
-    paddingLeft: 'var(--safe-area-left)',
-    paddingRight: 'var(--safe-area-right)',
+    paddingTop: safePad('top'),
+    paddingLeft: safePad('left'),
+    paddingRight: safePad('right'),
   },
   bottom: {
-    paddingBottom: 'var(--safe-area-bottom)',
-    paddingLeft: 'var(--safe-area-left)',
-    paddingRight: 'var(--safe-area-right)',
+    paddingBottom: safePad('bottom'),
+    paddingLeft: safePad('left'),
+    paddingRight: safePad('right'),
   },
   left: {
-    paddingTop: 'var(--safe-area-top)',
-    paddingLeft: 'var(--safe-area-left)',
-    paddingBottom: 'var(--safe-area-bottom)',
+    paddingTop: safePad('top'),
+    paddingLeft: safePad('left'),
+    paddingBottom: safePad('bottom'),
   },
   right: {
-    paddingTop: 'var(--safe-area-top)',
-    paddingRight: 'var(--safe-area-right)',
-    paddingBottom: 'var(--safe-area-bottom)',
+    paddingTop: safePad('top'),
+    paddingRight: safePad('right'),
+    paddingBottom: safePad('bottom'),
   },
 };
 
@@ -115,15 +121,16 @@ const SheetContent = React.forwardRef<
           // push this button down. We offset `top` by safe-area-top manually
           // for sheets that pin to the viewport top (top/left/right). Bottom
           // sheets start mid-viewport, so no adjustment is needed there.
+          // Othex 1.2.0: 8px in from both edges, so the focus ring stays clear.
           style={
             side === 'bottom'
               ? undefined
               : {
-                  top: 'calc(var(--safe-area-top) + 0.25rem)',
-                  right: 'calc(var(--safe-area-right) + 0.25rem)',
+                  top: 'calc(var(--safe-area-top) + 0.5rem)',
+                  right: 'calc(var(--safe-area-right) + 0.5rem)',
                 }
           }
-          className="absolute right-1 top-1 inline-flex h-11 min-h-[44px] w-11 min-w-[44px] items-center justify-center rounded-[10px] text-muted-foreground opacity-80 ring-offset-background transition-opacity hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-ring disabled:pointer-events-none"
+          className="absolute right-2 top-2 inline-flex h-11 min-h-[44px] w-11 min-w-[44px] items-center justify-center rounded-[10px] text-muted-foreground opacity-80 ring-offset-background transition-opacity hover:opacity-100 focus:outline-none focus:ring-2 focus:ring-ring disabled:pointer-events-none"
         >
           <X className="h-5 w-5" aria-hidden="true" />
           <span className="sr-only">Close</span>
@@ -154,7 +161,7 @@ const SheetTitle = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <SheetPrimitive.Title
     ref={ref}
-    className={cn('text-lg font-semibold text-foreground', className)}
+    className={cn('text-lg font-medium text-foreground', className)}
     {...props}
   />
 ));

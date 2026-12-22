@@ -424,13 +424,23 @@ export function maxHopsLabel(n: number): string {
   return `Up to ${n - 1} hop${n === 2 ? '' : 's'}`;
 }
 
+/**
+ * 1.2.0: the chip under "Maximum hops": Any, Direct, 1 hop, 2 hops... The radio
+ * stores n for up to n-1 hops, so 2 is "1 hop".
+ */
+export function maxHopsShort(n: number): string {
+  if (n <= 0) return 'Any';
+  if (n === 1) return 'Direct';
+  return `${n - 1} hop${n === 2 ? '' : 's'}`;
+}
+
 const HOP_CHOICES = [0, 1, 2, 3, 4, 6, 9];
 
 /** The distance chips, with the radio's own value added when it is not a usual one. */
 export function maxHopsChips(current: number | null): { value: number; label: string }[] {
   const values = [...HOP_CHOICES];
   if (current !== null && !values.includes(current)) values.push(current);
-  return values.sort((a, b) => a - b).map((value) => ({ value, label: maxHopsLabel(value) }));
+  return values.sort((a, b) => a - b).map((value) => ({ value, label: maxHopsShort(value) }));
 }
 
 /** Only what the draft changes, as the save request sends it. */
@@ -461,9 +471,9 @@ export function describeAutoAddDiff(s: AutoAddSettings, d: AutoAddDraft): string
   if (c.max_hops !== undefined)
     lines.push(
       line(
-        'How far away',
-        s.max_hops === null ? undefined : maxHopsLabel(s.max_hops),
-        maxHopsLabel(c.max_hops)
+        'Maximum hops',
+        s.max_hops === null ? undefined : maxHopsShort(s.max_hops),
+        maxHopsShort(c.max_hops)
       )
     );
   return lines.join('\n');

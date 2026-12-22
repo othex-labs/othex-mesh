@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { DeliveryChip, ResendChip } from '../chat/DeliveryChip';
 import {
   GROUP_GAP_SECONDS,
+  bestSnr,
   dayLabel,
   isNewDay,
   offersResend,
@@ -38,6 +39,33 @@ describe('delivery labels', () => {
     expect(sentLabel({ type: 'PRIV', acked: 0 }).text).toBe('Sent');
     expect(sentLabel({ type: 'CHAN', acked: 1 }).text).toBe('1 echo');
     expect(sentLabel({ type: 'CHAN', acked: 2 }).text).toBe('2 echoes');
+  });
+
+  it('adds the best signal when it is known (1.2.0)', () => {
+    const echo = (snr: number | null) => ({ path: 'AA', path_len: 1, received_at: 1, snr });
+    const two = sentLabel({ type: 'CHAN', acked: 2, paths: [echo(-3.5), echo(6)] });
+    expect(two.text).toBe('2 echoes · best 6 dB');
+    expect(two.detail).toBe('2 echoes heard, best SNR 6 dB: repeaters passed it on');
+    expect(sentLabel({ type: 'CHAN', acked: 1, paths: [echo(-3.5)] }).text).toBe(
+      '1 echo · -3.5 dB'
+    );
+    expect(sentLabel({ type: 'CHAN', acked: 1, paths: [echo(null)] }).text).toBe('1 echo');
+    const meshed = sentLabel(
+      { type: 'CHAN', acked: 2, paths: [echo(1), echo(4)] },
+      { observers: 9, done: true, url: null }
+    );
+    expect(meshed.text).toBe('2 echoes · best 4 dB · mesh 9');
+    expect(meshed.base).toBe('2 echoes · best 4 dB');
+    expect(receivedLabel([{ path: 'AABBCC', path_len: 3, received_at: 1, snr: 7.25 }])?.text).toBe(
+      '3 hops · 7.3 dB'
+    );
+    expect(
+      receivedLabel([
+        { path: '', path_len: 0, received_at: 1, snr: -2 },
+        { path: 'AA', path_len: 1, received_at: 1, snr: 5 },
+      ])?.text
+    ).toBe('Direct · 2 routes · best 5 dB');
+    expect(bestSnr([echo(null)])).toBeNull();
     expect(sentLabel({ type: 'CHAN', acked: 0 })).toMatchObject({
       text: 'Not heard yet',
       tone: 'wait',

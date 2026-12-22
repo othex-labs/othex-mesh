@@ -25,6 +25,32 @@ def cleanup_test_db_dir():
     shutil.rmtree(_TEST_DB_DIR, ignore_errors=True)
 
 
+@pytest.fixture(autouse=True)
+def _slot_memory(monkeypatch):
+    """Othex: a connect setup tested without a database finds no saved slots, and a radio
+    of one test is not known to the next."""
+    from app.othex import channel_slots
+
+    load = channel_slots.load
+
+    async def load_if_connected(mc):
+        return await load(mc) if channel_slots._db()._connection is not None else {}
+
+    monkeypatch.setattr(channel_slots, "load", load_if_connected)
+    monkeypatch.setattr(channel_slots, "_reads", {})
+    monkeypatch.setattr(channel_slots, "_wanted", {})
+
+
+@pytest.fixture(autouse=True)
+def _no_open_radio_backlog():
+    """Othex: a test that stubs out a radio's queue drain leaves its backlog open
+    (as a drain cut short would); the next test starts with none."""
+    yield
+    from app.othex import push_alerts
+
+    push_alerts._backlog_open.clear()
+
+
 @pytest.fixture
 async def test_db():
     """Create an in-memory test database with schema + migrations."""

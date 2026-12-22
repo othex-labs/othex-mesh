@@ -45,10 +45,11 @@ export function Sparkline({
       width={width}
       height={height}
       viewBox={`0 0 ${width} ${height}`}
+      preserveAspectRatio="none"
       role={label ? 'img' : undefined}
       aria-label={label}
       aria-hidden={label ? undefined : true}
-      className={cn('shrink-0 overflow-visible', TONE_TEXT[tone], className)}
+      className={cn('max-w-full shrink overflow-visible', TONE_TEXT[tone], className)}
     >
       {points ? (
         <polyline

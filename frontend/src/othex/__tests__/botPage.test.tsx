@@ -225,6 +225,28 @@ describe('BotPage', () => {
     expect(now).toHaveTextContent('Right now: Off');
     const reasons = within(now).getByRole('list', { name: 'Why it is not answering' });
     expect(within(reasons).getByText('Master switch')).toBeInTheDocument();
+    // Othex 1.2.0: the switch sits in the top row beside the state, and the off
+    // explanation is said once (in the reasons), not again as a headline or hint.
+    expect(
+      within(screen.getByTestId('bot-now-row')).getByRole('switch', { name: 'Bot on' })
+    ).toBeInTheDocument();
+    // The state and the switch keep their natural width as flex basis, so on a
+    // phone the switch wraps below instead of overlapping (flex-1 has a 0 basis).
+    // Measured in Chromium at 320-430 px and 1280 px: no overlap.
+    const state = screen.getByTestId('bot-now-state');
+    expect(state.className).toContain('flex-[1_1_auto]');
+    expect(state.className).not.toMatch(/(^|\s)flex-1(\s|$)/);
+    expect(state.nextElementSibling?.className).toContain('flex-[0_1_auto]');
+    expect(screen.getByTestId('bot-now-row').className).toContain('flex-wrap');
+    expect(within(now).getAllByText(/never answers while this is off/)).toHaveLength(1);
+    expect(now).not.toHaveTextContent('never sends anything while this is off');
+    expect(screen.getByTestId('bot-state-tile')).toHaveTextContent('State');
+    expect(screen.getByTestId('bot-state-tile')).toHaveTextContent('reason');
+    expect(screen.getByTestId('bot-state-tile').className).toContain('min-h-14');
+    // The hint is a whole sentence on every screen size (it was cut on desktop only).
+    const stateHint = screen.getByTestId('bot-state-hint');
+    expect(stateHint).toHaveTextContent(/reasons? below/);
+    expect(stateHint.className).not.toMatch(/truncate|line-clamp/);
     expect(container.querySelector('[data-check="master"]')).toHaveAttribute('data-ok', 'false');
     expect(screen.getByTestId('bot-saved-summary')).toHaveTextContent(
       // The registry here is ping and status: only ping is on.

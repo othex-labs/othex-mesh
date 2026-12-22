@@ -157,9 +157,138 @@ export function resetOthexNavForTests(): void {
 }
 
 export function openOthexPage(route: OthexRoute): void {
+  if (route.page === 'node' && route.arg) {
+    openNodePage(route.arg);
+    return;
+  }
   setRoute(route);
   const hash = othexHash(route);
   if (window.location.hash !== hash) window.history.pushState(null, '', hash);
+}
+
+/**
+ * Where a node page was opened from, so it can offer "Back to map" instead of
+ * always "All nodes". Kept in the history entry's state: `steps` counts the
+ * node pages opened in a row, and going back that many entries lands on the
+ * origin exactly as it was (map focus, directory filter and scroll).
+ */
+export const NODE_ORIGINS = [
+  'nodes',
+  'network',
+  'map',
+  'packets',
+  'chat',
+  'visualizer',
+  'search',
+  'trace',
+  'radio',
+  'radios',
+  'repeater',
+  'bot',
+  'settings',
+  'other',
+] as const;
+export type NodeOriginId = (typeof NODE_ORIGINS)[number];
+
+export interface NodeOrigin {
+  from: NodeOriginId;
+  steps: number;
+}
+
+const ORIGIN_SET = new Set<string>(NODE_ORIGINS);
+
+const BACK_LABEL: Record<NodeOriginId, string> = {
+  nodes: 'All nodes',
+  network: 'Back to Network',
+  map: 'Back to map',
+  packets: 'Back to packets',
+  chat: 'Back to chat',
+  visualizer: 'Back to visualizer',
+  search: 'Back to search',
+  trace: 'Back to trace',
+  radio: 'Back to radio',
+  radios: 'Back to My radios',
+  repeater: 'Back to repeater',
+  bot: 'Back to bot',
+  settings: 'Back to settings',
+  other: 'Back',
+};
+
+/** Guess the origin from the hash being left. */
+export function nodeOriginFromHash(hash: string): NodeOriginId {
+  const route = parseOthexHash(hash);
+  if (route) {
+    if (route.page === 'nodes' || route.page === 'node') return 'nodes';
+    if (route.page === 'network' || route.page === 'radio' || route.page === 'radios') {
+      return route.page;
+    }
+    if (route.page === 'bot') return 'bot';
+    return 'other';
+  }
+  const h = hash.replace(/^#/, '');
+  const head = h.split('/')[0];
+  if (head === 'map') return 'map';
+  if (head === 'raw') return 'packets';
+  if (head === 'channel' || head === 'contact') return 'chat';
+  if (head === 'visualizer' || head === 'search' || head === 'trace' || head === 'settings') {
+    return head;
+  }
+  return h ? 'other' : 'nodes';
+}
+
+function readOrigin(state: unknown): NodeOrigin | null {
+  if (!state || typeof state !== 'object') return null;
+  const o = (state as { othexNodeFrom?: unknown }).othexNodeFrom;
+  if (!o || typeof o !== 'object') return null;
+  const { from, steps } = o as { from?: unknown; steps?: unknown };
+  if (typeof from !== 'string' || !ORIGIN_SET.has(from)) return null;
+  if (typeof steps !== 'number' || !Number.isInteger(steps) || steps < 1 || steps > 500) {
+    return null;
+  }
+  return { from: from as NodeOriginId, steps };
+}
+
+/** The origin of the node page on screen; null for a deep link or reload without one. */
+export function getNodeOrigin(): NodeOrigin | null {
+  if (typeof window === 'undefined') return null;
+  return readOrigin(window.history.state);
+}
+
+export function nodeBackLabel(origin: NodeOrigin | null): string {
+  return origin ? BACK_LABEL[origin.from] : BACK_LABEL.nodes;
+}
+
+/**
+ * Open a node page. `from` names the origin when the hash can't tell (a
+ * repeater dashboard lives on a contact hash); otherwise it is read from the
+ * hash being left. Node-to-node hops keep the first origin.
+ */
+export function openNodePage(publicKey: string, from?: NodeOriginId): void {
+  const route: OthexRoute = { page: 'node', arg: publicKey.toLowerCase() };
+  const hash = othexHash(route);
+  if (window.location.hash === hash) {
+    setRoute(route);
+    return;
+  }
+  const here = current?.page === 'node' ? getNodeOrigin() : null;
+  // A node opened from a deep-linked node page has no origin to go back to.
+  const origin: NodeOrigin | null = here
+    ? { from: here.from, steps: here.steps + 1 }
+    : current?.page === 'node'
+      ? null
+      : { from: from ?? nodeOriginFromHash(window.location.hash), steps: 1 };
+  // State first, so a page rendering for this route already reads its origin.
+  window.history.pushState(origin ? { othexNodeFrom: origin } : null, '', hash);
+  setRoute(route);
+}
+
+/** The node page's back action: return to the origin, else open the directory. */
+export function leaveNodePage(origin: NodeOrigin | null = getNodeOrigin()): void {
+  if (origin) {
+    window.history.go(-origin.steps);
+    return;
+  }
+  openOthexPage({ page: 'nodes' });
 }
 
 /** Close the Othex page; optionally push the hash of where the user goes next. */

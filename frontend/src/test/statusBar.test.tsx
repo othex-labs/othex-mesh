@@ -61,6 +61,58 @@ describe('StatusBar', () => {
     expect(screen.getByRole('button', { name: 'Connect' })).toBeInTheDocument();
   });
 
+  it('shows the status words on every screen size, as a 44px link to Network', () => {
+    const onStatusClick = vi.fn();
+    render(
+      <StatusBar
+        health={{ ...baseHealth, status: 'ok', radio_connected: true }}
+        config={null}
+        onSettingsClick={vi.fn()}
+        onStatusClick={onStatusClick}
+      />
+    );
+    const words = screen.getByText('Radio OK');
+    // Not tucked away below lg any more; 12px.
+    expect(words.className).not.toMatch(/hidden/);
+    expect(words.className).toContain('text-xs');
+    const link = screen.getByRole('link', { name: 'Radio OK' });
+    expect(link).toHaveAttribute('href', '#othex/network');
+    expect(link.className).toContain('min-h-[44px]');
+    expect(link).toContainElement(screen.getByRole('status', { name: 'Radio OK' }));
+    fireEvent.click(link);
+    expect(onStatusClick).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives the word mark way on narrow screens when the status needs the room', () => {
+    const { unmount } = render(
+      <StatusBar
+        health={{ ...baseHealth, status: 'ok', radio_connected: true }}
+        config={null}
+        onSettingsClick={vi.fn()}
+      />
+    );
+    expect(screen.getByText('Othex Mesh').className).not.toContain('max-[399px]:hidden');
+    unmount();
+    render(<StatusBar health={baseHealth} config={null} onSettingsClick={vi.fn()} />);
+    expect(screen.getByText('Othex Mesh').className).toContain('max-[399px]:hidden');
+    expect(screen.getByText('Radio Disconnected')).toBeInTheDocument();
+  });
+
+  it('in Settings, phones get a 44px back control top left', () => {
+    const onSettingsClick = vi.fn();
+    render(
+      <StatusBar health={baseHealth} config={null} settingsMode onSettingsClick={onSettingsClick} />
+    );
+    const back = screen.getByRole('button', { name: 'Close settings' });
+    expect(back.className).toContain('md:hidden');
+    expect(back.className).toContain('h-11');
+    expect(back.parentElement?.firstElementChild).toBe(back);
+    fireEvent.click(back);
+    expect(onSettingsClick).toHaveBeenCalledTimes(1);
+    // The top-bar Back to Chat stays for larger screens.
+    expect(screen.getByRole('button', { name: 'Back to Chat' })).toBeInTheDocument();
+  });
+
   it('toggles between Othex dark and Othex light from the shortcut button', () => {
     localStorage.setItem('remoteterm-theme', 'cyberpunk');
 
@@ -153,5 +205,28 @@ describe('MenuStatusStrip (the small-screen menu)', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Switch to Othex/ }));
     expect(localStorage.getItem('remoteterm-theme')).toMatch(/^othex/);
     for (const b of screen.getAllByRole('button')) expect(b.className).toMatch(/min-h-\[44px\]/);
+  });
+
+  it('has a 44px close button top right, beside the status and radio name', () => {
+    const onClose = vi.fn();
+    render(
+      <MenuStatusStrip
+        health={{ ...baseHealth, status: 'ok', radio_connected: true }}
+        config={{ name: 'Ridge Base', public_key: 'AB'.repeat(32) } as never}
+        onSettingsClick={vi.fn()}
+        onClose={onClose}
+      />
+    );
+    const close = screen.getByRole('button', { name: 'Close menu' });
+    expect(close.className).toMatch(/h-11/);
+    expect(close.className).toMatch(/w-11/);
+    // First row: status and name, then the close button; key, Settings and theme stay below.
+    const firstRow = close.parentElement!;
+    expect(firstRow.textContent).toMatch(/Radio OK/);
+    expect(firstRow.textContent).toMatch(/Ridge Base/);
+    expect(firstRow.lastElementChild).toBe(close);
+    expect(firstRow).not.toContainElement(screen.getByRole('button', { name: 'Settings' }));
+    fireEvent.click(close);
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

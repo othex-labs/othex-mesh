@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 from fastapi import HTTPException
 from meshcore import EventType
 
+from app.config import settings
 from app.models import (
     CONTACT_TYPE_REPEATER,
     CONTACT_TYPE_ROOM,
@@ -14,7 +15,10 @@ from app.models import (
     Contact,
     RepeaterLoginResponse,
 )
+from app.othex import readonly as othex_readonly
+from app.othex.queue_tap import queue_tap
 from app.radio_sync import (
+    _othex_stop_queue_after,
     _store_pending_channel_message,
     _store_pending_direct_message,
     drain_pending_messages,
@@ -120,6 +124,44 @@ async def _flush_pending_messages(mc) -> None:
         logger.debug("Pre-send message flush failed", exc_info=True)
 
 
+def _othex_refuse_held_queue(mc) -> None:
+    """Othex: a reply comes in through the radio's message queue. While queued messages
+    are being left on the radio, or are not read out yet, nothing may read past them."""
+    if othex_readonly.queue_halted(radio_manager):
+        raise HTTPException(
+            status_code=409,
+            detail="Queued messages are being left on the radio, so a reply could not be "
+            "read. The command was not sent. Reconnect the radio and try again.",
+        )
+    if settings.skip_post_connect_sync:
+        raise HTTPException(
+            status_code=409,
+            detail="The radio keeps its queued messages (MESHCORE_SKIP_POST_CONNECT_SYNC), "
+            "so a reply could not be read. The command was not sent.",
+        )
+    if queue_tap(mc) is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="The radio is still handing over the messages it kept. The "
+            "command was not sent. Try again in a minute.",
+        )
+
+
+async def _othex_store_other(mc, result) -> bool:
+    """Othex: store a message that is not the awaited reply; False = stop reading."""
+    try:
+        if result.type == EventType.CHANNEL_MSG_RECV:
+            stored = await _store_pending_channel_message(mc, result.payload)
+        else:
+            stored = await _store_pending_direct_message(result)
+    except Exception:
+        if not othex_readonly.listen_sync_enabled():
+            raise
+        logger.warning("Failed to store a message read during a command", exc_info=True)
+        stored = False
+    return not _othex_stop_queue_after(stored)
+
+
 async def fetch_contact_cli_response(
     mc,
     target_pubkey_prefix: str,
@@ -199,7 +241,8 @@ async def fetch_contact_cli_response(
                     txt_type,
                     target_pubkey_prefix,
                 )
-                await _store_pending_direct_message(result)
+                if not await _othex_store_other(mc, result):
+                    break
                 continue
 
             if result.type == EventType.CHANNEL_MSG_RECV:
@@ -207,7 +250,8 @@ async def fetch_contact_cli_response(
                     "Storing channel message (channel_idx=%s) consumed during CLI fetch",
                     result.payload.get("channel_idx"),
                 )
-                await _store_pending_channel_message(mc, result.payload)
+                if not await _othex_store_other(mc, result):
+                    break
                 continue
 
             logger.debug("Unexpected event type %s during CLI fetch, skipping", result.type)
@@ -425,6 +469,7 @@ async def batch_cli_fetch(
             pause_polling=True,
             suspend_auto_fetch=True,
         ) as mc:
+            _othex_refuse_held_queue(mc)
             # Re-ensure contact is loaded each iteration; another operation
             # may have evicted it while we didn't hold the lock.
             await _ensure_on_radio(mc, contact)
@@ -433,6 +478,7 @@ async def batch_cli_fetch(
             # Clear any stale buffered CLI response from a prior command so it
             # cannot be pulled and mis-attributed to this one.
             await _flush_pending_messages(mc)
+            _othex_refuse_held_queue(mc)
 
             send_result = await mc.commands.send_cmd(contact.public_key, cmd)
             if send_result.type == EventType.ERROR:
@@ -563,6 +609,7 @@ async def send_contact_cli_command(
         pause_polling=True,
         suspend_auto_fetch=True,
     ) as mc:
+        _othex_refuse_held_queue(mc)
         logger.info("Adding %s %s to radio", label, contact.public_key[:12])
         await _ensure_on_radio(mc, contact)
         await asyncio.sleep(1.0)
@@ -570,6 +617,7 @@ async def send_contact_cli_command(
         # Clear any stale buffered CLI response from a prior command so it
         # cannot be pulled and mis-attributed to this one.
         await _flush_pending_messages(mc)
+        _othex_refuse_held_queue(mc)
 
         # Othex: metadata only; commands and replies can carry passwords
         logger.info(

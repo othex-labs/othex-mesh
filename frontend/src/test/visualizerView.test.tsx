@@ -42,6 +42,25 @@ describe('VisualizerView packet feed', () => {
     expect(screen.getByText('Packet Details')).toBeInTheDocument();
   });
 
+  it('Othex: 44 px phone tabs and a proportional desktop packet pane', () => {
+    render(<VisualizerView contacts={[]} channels={[]} config={null} />);
+
+    for (const name of ['Visualizer', 'Packets']) {
+      expect(screen.getByRole('tab', { name }).className).toContain('min-h-[44px]');
+    }
+    const pane = screen.getByTestId('viz-packet-pane');
+    expect(pane.className).toContain('w-[clamp(320px,38%,560px)]');
+    expect(pane.className).not.toMatch(/xl:w-|border-/);
+  });
+
+  it('Othex: the header has no divider line under it', () => {
+    render(<VisualizerView contacts={[]} channels={[]} config={null} />);
+    const header = screen.getByTestId('visualizer-header');
+    expect(header).toHaveTextContent('Mesh visualizer');
+    expect(header.className).not.toMatch(/(^|\s)(border-[tb]|border)(\s|$)/);
+    expect(header.className).not.toMatch(/font-(semibold|bold)/);
+  });
+
   it('does not render the analyzer until a packet is selected', () => {
     render(<VisualizerView contacts={[]} channels={[]} config={null} />);
 

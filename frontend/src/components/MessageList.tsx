@@ -1416,7 +1416,7 @@ export function MessageList({
                   )}
                   <div
                     className={cn(
-                      'group/msg py-1.5 px-3 rounded-lg min-w-0', // Othex: group for hover actions
+                      'group/msg py-2 px-3 rounded-lg min-w-0', // Othex: group for hover actions; py-2 holds the 44px action boxes
                       msg.outgoing ? 'bg-msg-outgoing' : 'bg-msg-incoming',
                       highlightedMessageId === msg.id && 'message-highlight'
                     )}

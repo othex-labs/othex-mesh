@@ -188,6 +188,14 @@ function nextDraftHopId(prefix: string, currentLength: number): string {
   return `${prefix}-${Date.now()}-${currentLength}`;
 }
 
+/**
+ * Move up, move down and remove on a hop row: a 44 px target around a compact
+ * 32 px face, pulled into the row's padding so the row stays its usual height.
+ */
+const HOP_ACTION = 'group -my-1.5 h-11 w-11 min-h-[44px] min-w-[44px] hover:bg-transparent';
+const HOP_ACTION_FACE =
+  'flex h-8 w-8 items-center justify-center rounded-md border border-input bg-background transition-colors group-hover:bg-accent group-hover:text-accent-foreground';
+
 function TraceNodeRow({
   title,
   subtitle,
@@ -205,11 +213,13 @@ function TraceNodeRow({
   actions?: ReactNode;
   snr?: string | null;
 }) {
+  // On a narrow pane the hop buttons drop to a second line (right side) rather
+  // than squeezing the name to a letter or two.
   return (
-    <div className="flex items-center gap-2 rounded-md border border-border bg-background px-2.5 py-2">
+    <div className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-background px-2.5 py-2">
       <div
         className={cn(
-          'flex h-8 w-8 shrink-0 items-center justify-center rounded-full border text-[0.625rem] font-semibold uppercase tracking-wide',
+          'flex h-8 w-8 shrink-0 items-center justify-center rounded-full border text-[0.625rem] font-medium uppercase tracking-wide',
           fixed
             ? 'border-primary/30 bg-primary/10 text-primary'
             : 'border-border bg-muted text-muted-foreground'
@@ -217,7 +227,7 @@ function TraceNodeRow({
       >
         {fixed ? 'Self' : (badge ?? 'Hop')}
       </div>
-      <div className="flex min-w-0 flex-1 items-baseline gap-2">
+      <div className="flex min-w-[7rem] flex-1 items-baseline gap-2">
         <span className="truncate text-sm font-medium">{title}</span>
         <span className="truncate text-xs text-muted-foreground">{subtitle}</span>
         {meta ? (
@@ -232,7 +242,11 @@ function TraceNodeRow({
           <span className="font-mono text-sm">{snr}</span>
         </div>
       ) : null}
-      {actions ? <div className="ml-1 flex items-center gap-1">{actions}</div> : null}
+      {actions ? (
+        <div className="ml-auto flex items-center gap-1" data-testid="trace-hop-actions">
+          {actions}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -542,8 +556,8 @@ export function TracePane({ contacts, config, onRunTracePath }: TracePaneProps) 
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-y-auto lg:overflow-hidden">
-      <div className="shrink-0 border-b border-border px-4 py-3">
-        <h2 className="text-base font-semibold">Trace</h2>
+      <div className="shrink-0 px-4 py-3">
+        <h2 className="text-base font-medium">Trace</h2>
         <p className="mt-1 max-w-3xl text-sm text-muted-foreground">
           Build a repeater loop and trace it back to the local radio. The selectable hop list only
           includes known full-key repeaters, but you can also add custom repeater prefixes.
@@ -552,8 +566,8 @@ export function TracePane({ contacts, config, onRunTracePath }: TracePaneProps) 
 
       <div className="flex flex-1 flex-col gap-4 p-4 lg:min-h-0 lg:flex-row lg:overflow-hidden">
         <section className="flex w-full flex-col rounded-lg border border-border bg-card lg:min-h-0 lg:max-w-[24rem]">
-          <div className="shrink-0 border-b border-border p-4">
-            <h3 className="text-sm font-semibold">Repeater Hops</h3>
+          <div className="shrink-0 p-4">
+            <h3 className="text-sm font-medium">Repeater Hops</h3>
             <p className="mt-1 text-xs text-muted-foreground">
               Search by name or key, then add repeaters in the order you want to traverse them.
             </p>
@@ -561,7 +575,7 @@ export function TracePane({ contacts, config, onRunTracePath }: TracePaneProps) 
               type="button"
               size="sm"
               variant="outline"
-              className="mt-3"
+              className="mt-3 min-h-[44px]"
               onClick={() => setCustomDialogOpen(true)}
             >
               Custom path
@@ -571,7 +585,7 @@ export function TracePane({ contacts, config, onRunTracePath }: TracePaneProps) 
               onChange={(event) => setSearchQuery(event.target.value)}
               placeholder="Search name or public key"
               aria-label="Search repeaters"
-              className="mt-3"
+              className="mt-3 h-11"
             />
             <div className="mt-3 flex flex-wrap gap-2">
               {(
@@ -586,6 +600,7 @@ export function TracePane({ contacts, config, onRunTracePath }: TracePaneProps) 
                   key={value}
                   type="button"
                   size="sm"
+                  className="min-h-11"
                   variant={sortMode === value ? 'default' : 'outline'}
                   title={description}
                   onClick={() => setSortMode(value)}
@@ -684,9 +699,10 @@ export function TracePane({ contacts, config, onRunTracePath }: TracePaneProps) 
 
         <section className="flex flex-1 flex-col gap-4 lg:min-h-0 lg:overflow-hidden">
           <div className="flex flex-col rounded-lg border border-border bg-card lg:min-h-0 lg:flex-1 lg:overflow-hidden">
-            <div className="shrink-0 flex items-start justify-between gap-3 border-b border-border px-4 py-3">
-              <div>
-                <h3 className="text-sm font-semibold">Trace Path</h3>
+            {/* Othex 1.2.0: the path actions wrap onto their own row on narrow screens */}
+            <div className="shrink-0 flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-start sm:justify-between sm:gap-3">
+              <div className="min-w-0">
+                <h3 className="text-sm font-medium">Trace Path</h3>
                 <p className="mt-1 text-xs text-muted-foreground">
                   The first node is display-only. The terminal node is the local radio.
                 </p>
@@ -694,18 +710,24 @@ export function TracePane({ contacts, config, onRunTracePath }: TracePaneProps) 
                   <div className="mt-2">
                     <button
                       type="button"
-                      className="flex items-center gap-1 text-[0.625rem] uppercase tracking-wider text-muted-foreground font-medium hover:text-foreground transition-colors"
+                      className="flex min-h-[44px] items-center gap-1 rounded-md text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      aria-expanded={recentTracesOpen}
                       onClick={() => setRecentTracesOpen((o) => !o)}
                     >
                       {recentTracesOpen ? (
-                        <ChevronDown className="h-3 w-3" />
+                        <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
                       ) : (
-                        <ChevronRight className="h-3 w-3" />
+                        <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
                       )}
                       Recent traces ({recentTraces.length})
                     </button>
                     {recentTracesOpen && (
-                      <div className="mt-1.5 flex flex-wrap gap-1.5 max-h-20 overflow-y-auto">
+                      <p className="text-xs text-muted-foreground" data-testid="trace-recent-hint">
+                        Tap one to run it again. It asks before sending.
+                      </p>
+                    )}
+                    {recentTracesOpen && (
+                      <div className="mt-1.5 flex max-h-32 flex-wrap gap-1.5 overflow-y-auto">
                         {recentTraces.map((trace, i) => {
                           const label = trace.hops
                             .map((h) => {
@@ -722,8 +744,10 @@ export function TracePane({ contacts, config, onRunTracePath }: TracePaneProps) 
                             <button
                               key={i}
                               type="button"
-                              className="rounded-md border border-border px-2.5 py-1.5 text-xs hover:bg-accent transition-colors truncate max-w-full disabled:opacity-50 disabled:cursor-not-allowed"
+                              className="min-h-[44px] max-w-full truncate rounded-md border border-border px-2.5 py-1.5 text-xs transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
                               disabled={loading}
+                              aria-label={`Run again: ${label}`}
+                              title={`Run again: ${label}`}
                               onClick={() => handleLoadRecentTrace(trace)}
                             >
                               {label}
@@ -736,23 +760,23 @@ export function TracePane({ contacts, config, onRunTracePath }: TracePaneProps) 
                 )}
               </div>
               {draftHops.length > 0 ? (
-                <div className="flex shrink-0 items-center gap-1">
+                <div className="-ml-3 flex flex-wrap items-center gap-1 sm:ml-0 sm:shrink-0">
                   <Button
                     type="button"
                     size="sm"
                     variant="ghost"
-                    className="text-muted-foreground"
+                    className="min-h-[44px] font-normal text-muted-foreground"
                     onClick={handleReverseLink}
                     disabled={draftHops.length < 2}
-                    title="Append the reversed hop chain to build a return path"
+                    title="Add the hops again in reverse order, to build a return path"
                   >
-                    Reverse link
+                    Append reverse
                   </Button>
                   <Button
                     type="button"
                     size="sm"
                     variant="ghost"
-                    className="text-muted-foreground"
+                    className="min-h-[44px] font-normal text-muted-foreground"
                     onClick={() => {
                       setDraftHops([]);
                       clearPendingResult();
@@ -801,34 +825,40 @@ export function TracePane({ contacts, config, onRunTracePath }: TracePaneProps) 
                             <Button
                               type="button"
                               size="icon"
-                              variant="outline"
-                              className="h-8 w-8"
+                              variant="ghost"
+                              className={HOP_ACTION}
                               aria-label={`Move ${displayName} up`}
                               onClick={() => handleMoveHop(index, -1)}
                               disabled={index === 0}
                             >
-                              <ArrowUp className="h-4 w-4" />
+                              <span className={HOP_ACTION_FACE}>
+                                <ArrowUp className="h-4 w-4" />
+                              </span>
                             </Button>
                             <Button
                               type="button"
                               size="icon"
-                              variant="outline"
-                              className="h-8 w-8"
+                              variant="ghost"
+                              className={HOP_ACTION}
                               aria-label={`Move ${displayName} down`}
                               onClick={() => handleMoveHop(index, 1)}
                               disabled={index === draftHops.length - 1}
                             >
-                              <ArrowDown className="h-4 w-4" />
+                              <span className={HOP_ACTION_FACE}>
+                                <ArrowDown className="h-4 w-4" />
+                              </span>
                             </Button>
                             <Button
                               type="button"
                               size="icon"
-                              variant="outline"
-                              className="h-8 w-8"
+                              variant="ghost"
+                              className={HOP_ACTION}
                               aria-label={`Remove ${displayName}`}
                               onClick={() => handleRemoveHop(hop.id)}
                             >
-                              <X className="h-4 w-4" />
+                              <span className={HOP_ACTION_FACE}>
+                                <X className="h-4 w-4" />
+                              </span>
                             </Button>
                           </>
                         }
@@ -844,13 +874,17 @@ export function TracePane({ contacts, config, onRunTracePath }: TracePaneProps) 
                 fixed
               />
             </div>
-            <div className="shrink-0 flex flex-wrap items-center justify-between gap-3 border-t border-border px-4 py-3">
+            <div className="shrink-0 flex flex-wrap items-center justify-between gap-3 px-4 py-3">
               <div className="min-w-0 flex-1 text-xs text-muted-foreground">
                 {draftHops.length === 0
                   ? 'No hops selected'
                   : `${draftHops.length} hop${draftHops.length === 1 ? '' : 's'} selected · ${effectiveHopHashBytes}-byte trace · you must be able to hear the final repeater for trace success`}
               </div>
-              <Button onClick={handleRunTrace} disabled={loading || draftHops.length === 0}>
+              <Button
+                className="min-h-[44px] font-normal"
+                onClick={handleRunTrace}
+                disabled={loading || draftHops.length === 0}
+              >
                 {loading ? 'Tracing...' : 'Send trace'}
               </Button>
             </div>
@@ -858,8 +892,8 @@ export function TracePane({ contacts, config, onRunTracePath }: TracePaneProps) 
 
           {result || error ? (
             <div className="flex flex-col rounded-lg border border-border bg-card lg:min-h-0 lg:flex-1">
-              <div className="shrink-0 flex items-center justify-between gap-3 border-b border-border px-4 py-3">
-                <h3 className="text-sm font-semibold">
+              <div className="shrink-0 flex items-center justify-between gap-3 px-4 py-3">
+                <h3 className="text-sm font-medium">
                   Results{result ? ` (${result.timeout_seconds.toFixed(1)}s)` : ''}
                 </h3>
                 <Button

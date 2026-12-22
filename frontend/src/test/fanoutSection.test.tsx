@@ -250,6 +250,40 @@ describe('SettingsFanoutSection', () => {
     expect(screen.getByText('HTTP 500')).toBeInTheDocument();
   });
 
+  it('gives the integration row controls 44px touch targets and no divider lines', async () => {
+    mockedApi.getFanoutConfigs.mockResolvedValue([webhookConfig]);
+    renderSection({
+      health: {
+        ...baseHealth,
+        fanout_statuses: {
+          'wh-1': {
+            name: 'Test Hook',
+            type: 'webhook',
+            status: 'error',
+            last_error: 'HTTP 500',
+          },
+        },
+      },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText('Test Hook')).toBeInTheDocument();
+    });
+
+    const info = screen.getByRole('button', { name: 'View error details for Test Hook' });
+    const edit = screen.getByRole('button', { name: 'Edit' });
+    for (const el of [info, edit]) {
+      expect(el.className).toMatch(/\bmin-h-11\b/);
+      expect(el.className).not.toMatch(/\bh-6\b/);
+    }
+    expect(info.className).toMatch(/\bmin-w-11\b/);
+    expect(
+      screen.getByRole('checkbox', { name: 'Enable Test Hook' }).closest('label')!.className
+    ).toMatch(/\bh-11\b.*\bw-11\b/);
+    const card = screen.getByRole('group', { name: 'Integration Test Hook' });
+    expect(card.querySelector('.border-t')).toBeNull();
+  });
+
   it('does not show an error info button when the integration has no retained error', async () => {
     mockedApi.getFanoutConfigs.mockResolvedValue([webhookConfig]);
     renderSection({

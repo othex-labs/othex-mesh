@@ -6,7 +6,9 @@ import {
   activeOthexNav,
   navigateOthex,
   OTHEX_MOBILE_PRIMARY,
+  OTHEX_NAV_GROUPS,
   OTHEX_NAV_ITEMS,
+  OTHEX_TOOLS,
   OthexMobileNav,
   OthexSidebarNav,
   type OthexShell,
@@ -27,9 +29,13 @@ function fakeShell(overrides: Partial<OthexShell> = {}) {
   const onSelectConversation = vi.fn();
   const onToggleSettingsView = vi.fn();
   const onSidebarOpenChange = vi.fn();
+  const onToggleCracker = vi.fn();
   const shell = {
     sidebarProps: {
       onSelectConversation,
+      onToggleCracker,
+      showCracker: false,
+      crackerRunning: false,
       channels: [{ key: '8B3387E9C5CDEA6AC9E5EDBAA115CD72', name: 'Public' }],
       contacts: [],
     },
@@ -42,7 +48,13 @@ function fakeShell(overrides: Partial<OthexShell> = {}) {
     activeConversation: null,
     ...overrides,
   } as unknown as OthexShell;
-  return { shell, onSelectConversation, onToggleSettingsView, onSidebarOpenChange };
+  return {
+    shell,
+    onSelectConversation,
+    onToggleSettingsView,
+    onSidebarOpenChange,
+    onToggleCracker,
+  };
 }
 
 beforeEach(() => {
@@ -168,17 +180,72 @@ describe('nav lists', () => {
   it('has every section in the brief, in order', () => {
     expect(OTHEX_NAV_ITEMS.map((i) => i.label)).toEqual([
       'Chats',
-      'Network',
       'Map',
       'Packets',
       'Nodes',
       'Radio controls',
       'My radios',
+      'Network',
       'Bot',
       'Settings',
       'Credits',
     ]);
     expect(OTHEX_MOBILE_PRIMARY).toEqual(['chats', 'map', 'packets', 'nodes']);
+  });
+
+  it('one ordered group list covers every section exactly once', () => {
+    expect(OTHEX_NAV_GROUPS.map((g) => g.title)).toEqual([
+      'Main',
+      'Radio',
+      'Look around',
+      'Tools',
+      'App',
+    ]);
+    const ids = OTHEX_NAV_GROUPS.flatMap((g) => g.ids);
+    expect([...ids].sort()).toEqual(OTHEX_NAV_ITEMS.map((i) => i.id).sort());
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(OTHEX_NAV_GROUPS[0].ids).toEqual(OTHEX_MOBILE_PRIMARY);
+    expect(OTHEX_TOOLS.map((t) => t.label)).toEqual([
+      'Mesh visualizer',
+      'Trace',
+      'Message Search',
+      'Channel Finder',
+      'Recently deleted',
+    ]);
+  });
+
+  it('sidebar lists the sections in the same groups and order as More', () => {
+    render(<OthexSidebarNav activeConversation={null} />);
+    openSections();
+    const all = screen.getByRole('group', { name: 'Othex sections' });
+    const labels = within(all)
+      .getAllByRole('button')
+      .slice(1)
+      .map((b) => b.getAttribute('aria-label') ?? b.textContent);
+    expect(labels).toEqual([
+      'Chats',
+      'Map',
+      'Packets',
+      'Nodes',
+      'Radio controls',
+      'My radios',
+      'Network',
+      'Bot',
+      'Settings',
+      'Credits',
+    ]);
+    const look = screen.getByRole('group', { name: 'Look around' });
+    expect(
+      within(look)
+        .getAllByRole('button')
+        .map((b) => b.textContent)
+    ).toEqual(['Network', 'Bot']);
+    const app = screen.getByRole('group', { name: 'App' });
+    expect(
+      within(app)
+        .getAllByRole('button')
+        .map((b) => b.textContent)
+    ).toEqual(['Settings', 'Credits']);
   });
 
   it('sidebar starts folded to one row that names the current section, and remembers when opened', () => {
@@ -315,10 +382,88 @@ describe('nav lists', () => {
     render(<OthexMobileNav shell={shell} route={null} />);
     fireEvent.click(screen.getByRole('button', { name: 'More' }));
     const sheet = screen.getByRole('dialog');
-    expect(within(sheet).getByRole('region', { name: 'Radio' })).toBeInTheDocument();
-    expect(within(sheet).getByRole('region', { name: 'App' })).toBeInTheDocument();
+    expect(
+      within(sheet)
+        .getAllByRole('region')
+        .map((r) => r.getAttribute('aria-label'))
+    ).toEqual(['Radio', 'Look around', 'Tools', 'App']);
     expect(within(sheet).getByTestId('more-status').textContent).toMatch(/Server/);
     expect(within(sheet).queryByRole('button', { name: 'Install app' })).toBeNull();
+  });
+
+  it('More carries every sidebar tool in two columns of 48px rows, short names that fit 320 px', () => {
+    installHistoryBridge();
+    const { shell, onSelectConversation, onToggleCracker } = fakeShell();
+    render(<OthexMobileNav shell={shell} route={null} />);
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
+    const tools = within(screen.getByRole('dialog')).getByRole('region', { name: 'Tools' });
+    const grid = tools.querySelector('.grid');
+    expect(grid?.className).toContain('grid-cols-2');
+    expect(grid?.className).toContain('gap-2');
+    const buttons = within(tools).getAllByRole('button');
+    // "Mesh visua…", "Message S…" were cut off at 320 px: More shows one word each,
+    // and the full name stays the button's name (it contains the word shown).
+    expect(buttons.map((b) => b.textContent)).toEqual([
+      'Visualizer',
+      'Trace',
+      'Search',
+      'Finder',
+      'Deleted',
+    ]);
+    const names = buttons.map((b) => b.getAttribute('aria-label') ?? b.textContent ?? '');
+    expect(names).toEqual(OTHEX_TOOLS.map((t) => t.label));
+    buttons.forEach((b, i) =>
+      expect(names[i].toLowerCase()).toContain((b.textContent ?? '').toLowerCase())
+    );
+    for (const b of buttons) expect((b.textContent ?? '').length).toBeLessThanOrEqual(10);
+    for (const b of buttons) expect(b.className).toMatch(/min-h-\[48px\]/);
+    expect(within(tools).getByRole('button', { name: 'Channel Finder' })).toHaveAttribute(
+      'aria-pressed',
+      'false'
+    );
+
+    fireEvent.click(within(tools).getByRole('button', { name: 'Trace' }));
+    expect(onSelectConversation).toHaveBeenLastCalledWith({
+      type: 'trace',
+      id: 'trace',
+      name: 'Trace',
+    });
+    expect(window.location.hash).toBe('#trace');
+
+    fireEvent.click(screen.getByRole('button', { name: 'More' }));
+    fireEvent.click(
+      within(screen.getByRole('dialog')).getByRole('button', { name: 'Channel Finder' })
+    );
+    expect(onToggleCracker).toHaveBeenCalledTimes(1);
+  });
+
+  it('Recently deleted opens over More, like it does over the sidebar', async () => {
+    installHistoryBridge();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ items: [], now: 0 }) }))
+    );
+    try {
+      const { shell } = fakeShell();
+      render(<OthexMobileNav shell={shell} route={null} />);
+      fireEvent.click(screen.getByRole('button', { name: 'More' }));
+      fireEvent.click(screen.getByRole('button', { name: 'Recently deleted' }));
+      expect(await screen.findByRole('heading', { name: 'Recently deleted' })).toBeInTheDocument();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('the More tab lights up while a tool from it is open', () => {
+    installHistoryBridge();
+    const { shell } = fakeShell({
+      activeConversation: { type: 'visualizer', id: 'visualizer', name: 'Mesh Visualizer' },
+    });
+    render(<OthexMobileNav shell={shell} route={null} />);
+    const nav = screen.getByTestId('othex-mobile-nav');
+    expect(within(nav).getByRole('button', { name: 'More' })).toContainElement(
+      within(nav).getByTestId('tab-indicator')
+    );
   });
 
   it('the sidebar section grid shows on every screen size', () => {

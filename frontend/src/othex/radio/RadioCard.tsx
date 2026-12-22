@@ -92,10 +92,16 @@ export function RadioCard({
     <li className="rounded-[10px] bg-card px-4 py-3" data-testid="othex-radio-card">
       <div className="flex items-center gap-3">
         <ToneDot tone={stale ? 'off' : state.tone} />
-        <span className="min-w-0 flex-1 truncate text-base text-foreground">
-          {radio.label}
-          {radio.is_primary && <span className="ml-2 text-sm text-muted-foreground">main</span>}
-        </span>
+        <span className="min-w-0 flex-1 truncate text-base text-foreground">{radio.label}</span>
+        {/* 1.2.0: its own badge, so a long name never cuts it off */}
+        {radio.is_primary && (
+          <span
+            className="inline-flex h-5 shrink-0 items-center rounded-full bg-surface-2 px-2 text-xs text-muted-foreground"
+            data-testid="othex-radio-main-badge"
+          >
+            main
+          </span>
+        )}
       </div>
       <p className="mt-1 text-sm text-foreground" data-testid="othex-radio-card-state">
         {state.text}
@@ -105,12 +111,12 @@ export function RadioCard({
           {facts.map((f) => (
             <div key={f.label} className="min-w-0">
               <dt className="text-xs text-muted-foreground">{f.label}</dt>
-              <dd className="break-words text-sm text-foreground">{f.value}</dd>
+              <dd className="text-sm text-foreground [overflow-wrap:anywhere]">{f.value}</dd>
             </div>
           ))}
         </dl>
       )}
-      <p className="mt-2 text-xs text-muted-foreground">{where}</p>
+      <p className="mt-2 text-xs text-muted-foreground [overflow-wrap:anywhere]">{where}</p>
       {children}
     </li>
   );

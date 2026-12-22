@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
 import { api } from '../../api';
 import { HeardBy, heardByText, invalidateHeard, resetHeardCache, type HeardRow } from '../HeardBy';
 import { RadioPicker } from '../RadioPicker';
+import { getOthexRoute, resetOthexNavForTests } from '../navStore';
 import RadiosPage, { lastSeenText, shortKey } from '../pages/RadiosPage';
 import {
   composerSenderName,
@@ -217,6 +218,37 @@ describe('HeardBy', () => {
     expect(fetchMock.mock.calls[0][0]).toBe('./api/othex/radios/heard?ids=5,6');
   });
 
+  it('opens the list of radios from the heard-by text (1.2.0)', async () => {
+    setRadiosState(TWO());
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        jsonResponse({
+          '5': [
+            row({}),
+            row({ radio_id: 2, label: 'Truck radio', path_len: 2, snr: -3.5, rssi: -110 }),
+            row({ radio_id: 3, label: 'Shed radio', path_len: 1, snr: null, rssi: null }),
+          ],
+        })
+      )
+    );
+    render(<HeardBy messageId={5} outgoing={false} type="CHAN" />);
+    const heardBy = await screen.findByRole('button', { name: 'heard by Main radio +2' });
+    // A 24 px line item with a 44 px tap target (10 px ::after above and below).
+    expect(heardBy.className).toContain('min-h-6');
+    expect(heardBy.className).toContain('relative');
+    expect(heardBy.className).toContain('after:-inset-y-2.5');
+    expect(heardBy.className).toContain("after:content-['']");
+    fireEvent.click(heardBy);
+    const sheet = await screen.findByTestId('heard-by-sheet');
+    expect(within(sheet).getByText('3 radios have this message.')).toBeInTheDocument();
+    expect(within(sheet).getByText('Heard · direct · SNR 6 dB · RSSI -90 dBm')).toBeInTheDocument();
+    expect(
+      within(sheet).getByText('Heard · 2 hops · SNR -3.5 dB · RSSI -110 dBm')
+    ).toBeInTheDocument();
+    expect(within(sheet).getByText('Heard · 1 hop')).toBeInTheDocument();
+  });
+
   it('asks nothing while the profile has one radio', async () => {
     setRadiosState(profileState([radio({})]));
     const fetchMock = vi.fn();
@@ -306,6 +338,12 @@ describe('RadiosPage', () => {
     expect(screen.getByText('Offline')).toBeInTheDocument();
     // the main radio has no Remove button
     expect(screen.getAllByRole('button', { name: 'Remove' })).toHaveLength(1);
+    // 1.2.0: "main" is its own badge (never cut with the name); its card opens Radio controls
+    expect(screen.getAllByTestId('othex-radio-main-badge')).toHaveLength(1);
+    expect(screen.getByTestId('othex-radio-main-badge')).toHaveTextContent('main');
+    fireEvent.click(screen.getByRole('button', { name: 'Radio controls' }));
+    expect(getOthexRoute()).toEqual({ page: 'radio' });
+    resetOthexNavForTests();
     expect(container.innerHTML).not.toMatch(/font-(semibold|bold|extrabold|black)/);
 
     fireEvent.click(screen.getByRole('button', { name: 'Remove' }));

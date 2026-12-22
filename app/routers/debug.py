@@ -195,7 +195,10 @@ def _normalize_channel_secret(payload: dict[str, Any]) -> bytes:
 
 def _is_empty_channel_payload(payload: dict[str, Any]) -> bool:
     name = payload.get("channel_name", "")
-    return not name or name == "\x00" * len(name)
+    if name and name != "\x00" * len(name):
+        return False
+    # Othex: a key without a name is a channel
+    return not any(_normalize_channel_secret(payload))
 
 
 def _observed_channel_key(event: Any) -> str | None:

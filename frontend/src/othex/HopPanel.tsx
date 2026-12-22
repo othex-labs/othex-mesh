@@ -1,9 +1,11 @@
-import type { ReactNode } from 'react';
-import { ExternalLink, Map as MapIcon } from 'lucide-react';
+import { useEffect, useState, type ReactNode } from 'react';
+import { Map as MapIcon } from 'lucide-react';
 
 import type { Contact } from '../types';
 import { useDistanceUnit } from '../contexts/DistanceUnitContext';
 import { formatDistance, type ResolvedPath } from '../utils/pathUtils';
+import { AnalyzerLink } from './AnalyzerLink';
+import { onAnalyzerSwitch } from './chat/meshHeard';
 import { openNodePage } from './nav';
 import {
   analyzerPacketUrl,
@@ -13,6 +15,7 @@ import {
   type HeardPath,
   type MessagePathReport,
   type NodeSummary,
+  useAnalyzerLookupsOn,
 } from './networkApi';
 import { fmt, QUALITY_COLORS, shortKey, snrQuality, timeAgo } from './format';
 import {
@@ -152,7 +155,12 @@ export function HopPanel({
           </Section>
         )}
 
-        <AnalyzerBlock hash={hash} analyzer={analyzer.data} loading={analyzer.loading} />
+        <AnalyzerBlock
+          hash={hash}
+          analyzer={analyzer.data}
+          loading={analyzer.loading}
+          onSwitch={analyzer.retry}
+        />
       </SectionGroup>
     </section>
   );
@@ -322,29 +330,43 @@ function AnalyzerBlock({
   hash,
   analyzer,
   loading,
+  onSwitch,
 }: {
   hash: string | null;
   analyzer: AnalyzerPacket | null;
   loading: boolean;
+  /** Ask the analyzer again: the lookups switch changed while the panel is open. */
+  onSwitch: () => void;
 }) {
+  const [all, setAll] = useState(false);
+  // 1.2.0: the switch can change on another device while this panel is open. The
+  // link goes at once when it goes off, and the analyzer is asked again either way.
+  const lookupsOn = useAnalyzerLookupsOn();
+  useEffect(() => onAnalyzerSwitch(() => onSwitch()), [onSwitch]);
   if (!hash) return null;
   let summary: string;
   if (loading && !analyzer) summary = 'Asking the mesh analyzer...';
+  else if (analyzer?.lookups_off) summary = 'Analyzer lookups are off (Settings > Mesh analyzer).';
   else if (!analyzer || !analyzer.available) summary = 'Analyzer unavailable right now.';
   else if (!analyzer.found) summary = 'The analyzer has not seen this packet.';
+  // 1.2.0: the count is of observations (times seen), not of distinct observers
   else
-    summary = `Seen by ${analyzer.observation_count} observer${
+    summary = `Seen ${analyzer.observation_count} time${
       analyzer.observation_count === 1 ? '' : 's'
-    } on the wider mesh.`;
+    } on the mesh analyzer.`;
   const observers = analyzer?.observations ?? [];
+  const shown = all ? observers : observers.slice(0, OBSERVATION_ROWS);
+  const total = Math.max(analyzer?.observation_count ?? 0, observers.length);
+  // 1.2.0: no link while lookups are off or the answer is not in yet (as 973191f does)
+  const linkOk = lookupsOn && Boolean(analyzer) && !analyzer?.lookups_off;
   return (
     <div data-testid="othex-analyzer">
-      <Section id="wider-mesh" title="Wider mesh" summary={summary}>
+      <Section id="wider-mesh" title="Mesh analyzer" summary={summary}>
         <div className="space-y-1">
           <p className="text-muted-foreground">{summary}</p>
           {observers.length > 0 && (
             <ul className="space-y-0.5 text-xs text-muted-foreground">
-              {observers.slice(0, 8).map((o, i) => (
+              {shown.map((o, i) => (
                 <li key={i}>
                   {o.observer ?? 'Observer'}
                   {o.region ? ` (${o.region})` : ''}
@@ -353,18 +375,29 @@ function AnalyzerBlock({
               ))}
             </ul>
           )}
-          <a
-            href={analyzerPacketUrl(hash)}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex min-h-[44px] items-center gap-1 text-primary underline-offset-2 hover:underline"
-          >
-            Open in the mesh analyzer <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-          </a>
+          {shown.length < total && (
+            <div className="flex flex-wrap items-center gap-x-3 text-xs text-muted-foreground">
+              <span data-testid="othex-analyzer-showing">
+                Showing {shown.length} of {total}
+              </span>
+              {shown.length < observers.length && (
+                <button
+                  type="button"
+                  className="min-h-[44px] rounded-md px-2 text-sm text-primary hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  onClick={() => setAll(true)}
+                >
+                  Show all {observers.length}
+                </button>
+              )}
+            </div>
+          )}
+          {linkOk && <AnalyzerLink href={analyzerPacketUrl(hash)} />}
         </div>
       </Section>
     </div>
   );
 }
+
+const OBSERVATION_ROWS = 8;
 
 export default HopPanel;

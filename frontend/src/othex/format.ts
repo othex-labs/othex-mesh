@@ -66,9 +66,9 @@ export const QUALITY_COLORS: Record<SnrQuality, string> = {
 };
 
 export const QUALITY_LABELS: Record<SnrQuality, string> = {
-  good: 'Good (5 dB or more)',
-  fair: 'Fair (-5 to 5 dB)',
-  poor: 'Poor (below -5 dB)',
+  good: 'Good ≥5 dB',
+  fair: 'Fair −5 to <5 dB',
+  poor: 'Poor <−5 dB',
   unknown: 'No signal reading',
 };
 

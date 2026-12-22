@@ -183,7 +183,7 @@ class Place:
         return "here" if self.here else f"in {self.label}"
 
 
-DEFAULT_PLACE = Place("Fort Lauderdale, FL", 26.1224, -80.1373, DEFAULT_TZ)
+DEFAULT_PLACE = Place("Tampa, FL", 27.9506, -82.4572, DEFAULT_TZ)
 
 
 def _km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -222,7 +222,7 @@ def _rough(km: float) -> str:
 
 
 def _away(place: Place, lat: float, lon: float) -> str:
-    """ "about 1,050 mi from here" / "312 mi from Fort Lauderdale, FL"."""
+    """ "about 1,050 mi from here" / "312 mi from Tampa, FL"."""
     km = _km(place.lat, place.lon, lat, lon)
     if place.here:
         return f"{_rough(km)} from here"

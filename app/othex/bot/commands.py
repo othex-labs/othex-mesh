@@ -49,7 +49,7 @@ _ASK_WEATHER = re.compile(
     r"(?:$|[\s:,.?-]+(?P<arg>.*)$)",
     re.I | re.S,
 )
-# "ask temp 33076", "ask temperature in 33101?": a ZIP code after a temperature
+# "ask temp 33602", "ask temperature in 33603?": a ZIP code after a temperature
 # word is a place, never a number to read back. Anything else ("temperature of
 # the sun") stays a question.
 _ASK_TEMP = re.compile(
@@ -338,8 +338,8 @@ def parse_command(
         if route and not (route["arg"] or "").strip(" ?!.,"):
             route = None  # "ask weather?": no place, so the model answers for here
         if route and registry.resolve("weather"):
-            # "ask wx 33101", "ask weather Miami", "ask forecast Tampa" and
-            # "ask temp 33076" are the weather command (no LLM, no LLM quota).
+            # "ask wx 33603", "ask weather Miami", "ask forecast Tampa" and
+            # "ask temp 33602" are the weather command (no LLM, no LLM quota).
             place = _PLACE_LEAD.sub("", (route["arg"] or "").strip())
             return Command(name="weather", arg=place)
         name = registry.resolve("ask")

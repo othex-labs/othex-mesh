@@ -982,15 +982,17 @@ export function AutoAddSection({
           onCheckedChange={(on) => change({ every: on })}
         />
       )}
+      {/* 1.2.0: said once here, not under each of the four types */}
+      {typesApply ? null : (
+        <p className="pb-1 text-xs text-muted-foreground" data-testid="othex-autoadd-types-note">
+          Turn off Add every type to choose individual types.
+        </p>
+      )}
       {(Object.keys(AUTOADD_TYPE_NAMES) as (keyof AutoAddTypes)[]).map((k) => (
         <SwitchRow
           key={k}
           name={AUTOADD_TYPE_NAMES[k]}
-          hint={
-            typesApply
-              ? AUTOADD_TYPE_HINTS[k]
-              : `${AUTOADD_TYPE_HINTS[k]} Used only while Add every type is off.`
-          }
+          hint={AUTOADD_TYPE_HINTS[k]}
           checked={draft.types[k]}
           disabled={!typesApply}
           onCheckedChange={(on) => change({ types: { ...draft.types, [k]: on } })}
@@ -1005,17 +1007,18 @@ export function AutoAddSection({
         onCheckedChange={(on) => change({ overwrite: on })}
       />
       {draft.maxHops === null ? (
-        <Inactive name="How far away" reason="This radio does not report a distance limit." />
+        <Inactive name="Maximum hops" reason="This radio does not report a distance limit." />
       ) : (
         <FieldRow
-          label="How far away"
+          label="Maximum hops"
           hint="Nodes heard over more repeaters than this are not added, whatever the type."
         >
           <Chips
-            label="How far away"
+            label="Maximum hops"
             value={draft.maxHops}
             onChange={(v) => change({ maxHops: v })}
             options={maxHopsChips(shown.max_hops)}
+            className="grid grid-cols-2 min-[400px]:grid-cols-3 sm:flex sm:flex-wrap"
           />
         </FieldRow>
       )}

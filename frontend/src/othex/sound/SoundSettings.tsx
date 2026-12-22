@@ -140,6 +140,27 @@ function InAppSound() {
   );
 }
 
+function FavoriteWatchToggle() {
+  const prefs = useSoundPrefs();
+  return (
+    <label className={cn(ROW, 'cursor-pointer px-0')}>
+      <input
+        type="checkbox"
+        className="h-5 w-5 shrink-0 accent-[hsl(var(--primary))]"
+        checked={prefs.nodeAlerts}
+        onChange={(e) => setSoundPrefs({ nodeAlerts: e.target.checked })}
+      />
+      <span className="min-w-0">
+        <span className="block text-sm text-foreground">Favorite goes quiet or comes back</span>
+        <span className={cn(NOTE, 'block')}>
+          A notification on this device when a favorite node stops being heard, and when it is heard
+          again.
+        </span>
+      </span>
+    </label>
+  );
+}
+
 function ClosedAppAlerts() {
   const push = usePush();
   const endpoint = useDeviceEndpoint();
@@ -207,6 +228,7 @@ function ClosedAppAlerts() {
           device&apos;s notification sound. They follow the same choice of messages and the same
           muted conversations as the sound in the app.
         </p>
+        <FavoriteWatchToggle />
         {sync.error && (
           <p className="text-xs leading-snug text-warning" role="status">
             Not saved yet: {sync.error}

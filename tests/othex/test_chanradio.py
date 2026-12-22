@@ -237,6 +237,20 @@ async def test_unclear_slot_refuses(main):
     assert slot_writes(main.radio) == []
 
 
+async def test_a_nameless_channel_is_an_ordinary_one(main):
+    """A key without a name blocks no write elsewhere, and its own slot can be cleared."""
+    main.radio.channels[6] = fake_radio.Channel("", b"\x07" * 16)
+    await add_channel(NEW, NEW_KEY)
+    await add_channel("Unnamed 0707", "07" * 16)
+    async with client() as c:
+        assert (await plan(c, "07" * 16)).json()["slot"] == 6  # on the radio already
+        r = await put(c, NEW_KEY, 4)
+        assert r.status_code == 200 and r.json()["status"] == "written", r.text
+        r = await clear(c, "07" * 16, 6)
+        assert r.status_code == 200 and r.json()["status"] == "cleared", r.text
+    assert main.radio.channels[6] is None and main.radio.channels[4].name == NEW
+
+
 async def test_unreadable_slot_refuses(main, monkeypatch):
     real = main.mc.commands.get_channel
 

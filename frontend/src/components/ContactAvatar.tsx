@@ -64,7 +64,7 @@ export function ContactAvatar({
 
   return (
     <div
-      className={`flex items-center justify-center rounded-full font-semibold flex-shrink-0 select-none${clickable ? ' cursor-pointer' : ''}`}
+      className={`flex items-center justify-center rounded-full font-medium flex-shrink-0 select-none${clickable ? ' cursor-pointer' : ''}`}
       style={{
         background: avatar.background,
         color: avatar.textColor,

@@ -49,7 +49,7 @@ ET = ZoneInfo("America/New_York")
 # The samples were taken Sun Dec 20 2026, 7:09 PM ET.
 NOW = 1797811787
 NOW_ET = datetime.fromtimestamp(NOW, ET)
-MY = (26.2712, -80.2706)  # our radio in these tests (Coral Springs, FL)
+MY = (27.9506, -82.4572)  # our radio in these tests (Tampa, FL)
 REPLY = kw.REPLY_CHARS
 
 
@@ -65,11 +65,11 @@ def short(text: str | None) -> str:
 # Trimmed from the real APIs (Dec 20 2026).
 TIDES = {
     "predictions": [
-        {"t": "2026-12-21 05:28", "v": "2.98", "type": "H"},
-        {"t": "2026-12-21 11:31", "v": "0.394", "type": "L"},
-        {"t": "2026-12-21 17:29", "v": "2.652", "type": "H"},
-        {"t": "2026-12-21 23:43", "v": "-0.294", "type": "L"},
-        {"t": "2026-12-22 06:23", "v": "3.134", "type": "H"},
+        {"t": "2026-12-21 06:54", "v": "-0.372", "type": "L"},
+        {"t": "2026-12-21 14:22", "v": "1.455", "type": "H"},
+        {"t": "2026-12-21 16:03", "v": "0.897", "type": "L"},
+        {"t": "2026-12-21 23:29", "v": "2.742", "type": "H"},
+        {"t": "2026-12-22 07:47", "v": "-0.525", "type": "L"},
     ]
 }
 SUN = {
@@ -78,8 +78,8 @@ SUN = {
     "current": {"time": "2026-12-20T19:00", "interval": 900, "uv_index": 0.0},
     "daily": {
         "time": ["2026-12-20", "2026-12-21"],
-        "sunrise": ["2026-12-20T07:03", "2026-12-21T07:04"],
-        "sunset": ["2026-12-20T17:33", "2026-12-21T17:34"],
+        "sunrise": ["2026-12-20T07:16", "2026-12-21T07:17"],
+        "sunset": ["2026-12-20T17:38", "2026-12-21T17:39"],
         "uv_index_max": [4.9, 2.5],
     },
 }
@@ -265,7 +265,7 @@ CALLOOK_PERSON = {
     "current": {"callsign": "KK4ABC", "operClass": "EXTRA"},
     "name": "DOE, JANE Q",
     "address": {"line1": "1 ACME WAY", "line2": "SPRINGFIELD, FL 32401"},
-    "location": {"gridsquare": "EL96wc"},
+    "location": {"gridsquare": "EM70ed"},
     "otherInfo": {"expiryDate": "05/01/2030"},
 }
 CALLOOK_BAD = {"status": "INVALID"}
@@ -292,24 +292,23 @@ DEFINE = [
 GEO = {
     "results": [
         {
-            "name": "Coral Springs",
-            "latitude": 26.27119,
-            "longitude": -80.2706,
+            "name": "Tampa",
+            "latitude": 27.94752,
+            "longitude": -82.45843,
             "country_code": "US",
             "timezone": "America/New_York",
-            "population": 129485,
+            "population": 414547,
             "country": "United States",
             "admin1": "Florida",
         },
         {
-            "name": "Coral Springs",
-            "latitude": 51.10139,
-            "longitude": -113.93056,
-            "country_code": "CA",
-            "timezone": "America/Edmonton",
-            "population": 5610,
-            "country": "Canada",
-            "admin1": "Alberta",
+            "name": "Tampa",
+            "latitude": 45.63378,
+            "longitude": 25.59333,
+            "country_code": "RO",
+            "timezone": "Europe/Bucharest",
+            "country": "Romania",
+            "admin1": "Brasov County",
         },
     ]
 }
@@ -372,8 +371,8 @@ class Mesh:
     def __init__(self, now: float = NOW) -> None:
         self.calls = []
         self.nodes = [
-            Heard("Acme Ridge", "ab" * 32, 2, int(now) - 60, 1, 26.20, -80.20),
-            Heard("Ada", "cd" * 32, 1, int(now) - 60, 0, 26.40, -80.10),
+            Heard("Acme Ridge", "ab" * 32, 2, int(now) - 60, 1, 27.88, -82.50),
+            Heard("Ada", "cd" * 32, 1, int(now) - 60, 0, 28.15, -82.40),
             Heard("Far Away", "ef" * 32, 1, int(now) - 60, 0, 28.50, -81.40),
         ]
 
@@ -404,9 +403,9 @@ async def ask(look, question):
     [
         ("tide", ("tide", "")),
         ("tides?", ("tide", "")),
-        ("tides near coral springs?", ("tide", "coral springs")),
+        ("tides near tampa?", ("tide", "tampa")),
         ("tide for Miami Beach", ("tide", "Miami Beach")),
-        ("tide in 33076 tomorrow", ("tide", "33076")),
+        ("tide in 33602 tomorrow", ("tide", "33602")),
         ("sunrise", ("sun", "")),
         ("sunset tomorrow", ("sun", "")),
         ("sun in Orlando", ("sun", "Orlando")),
@@ -450,7 +449,7 @@ async def ask(look, question):
         ("scores nfl", ("score", "nfl")),
         ("score for the heat?", ("score", "the heat")),
         ("meshmap", ("meshmap", "")),
-        ("nodes near boca raton", ("meshmap", "boca raton")),
+        ("nodes near fort myers", ("meshmap", "fort myers")),
         ("distance miami to orlando", ("distance", "miami|orlando")),
         ("distance between tampa and orlando", ("distance", "tampa|orlando")),
         ("distance to orlando", ("distance", "|orlando")),
@@ -557,7 +556,7 @@ KEYWORD_EXAMPLES = {
     "los": "los 30 6",
     "fresnel": "fresnel 10",
     "wavelength": "wavelength 915",
-    "grid": "grid EL96",
+    "grid": "grid EL87",
     "dbm": "dbm 30",
     "crypto": "crypto",
     "metals": "metals",
@@ -598,7 +597,7 @@ def test_bare_keywords_that_need_more_get_a_hint():
         if keyword_ask(k) is None and k not in ("time", "holiday", "joke", "moon")
     )
     assert ask_hint("flight") == "flight: add a flight number, e.g. ask flight AA100"
-    assert ask_hint("Grid?") == "grid: add a locator or lat lon, e.g. ask grid EL96"
+    assert ask_hint("Grid?") == "grid: add a locator or lat lon, e.g. ask grid EL87"
     assert ask_hint("call sign") == ASK_HINTS["call"]
     assert ask_hint("flight AA100") is None and ask_hint("time") is None
     assert local_answer("convert", NOW_ET) == ASK_HINTS["convert"]
@@ -655,7 +654,7 @@ def page_examples(name: str) -> list[str]:
     for item in re.split(r", | \| ", HELP_TOPICS[name]):
         item = item.removeprefix("e.g. ").removeprefix("ask ")
         if item == "grid <locator or lat lon>":
-            out += ["grid EL96", "grid 26.1 -80.1"]
+            out += ["grid EL87", "grid 27.95 -82.46"]
             continue
         for k, v in _FILL.items():
             item = item.replace(k, v)
@@ -704,14 +703,14 @@ async def test_every_topic_page_example_is_answered_on_air_without_the_llm():
 
 # The start of the answer to each topic page example, on the fake services.
 PAGE_ANSWERS = {
-    "tide": "Tides, Deerfield Beach, Hillsboro River, FL: high Mon 5:28 AM 3.0 ft",
-    "sun": "Sun here tomorrow: rise 7:04 AM, set 5:34 PM",
+    "tide": "Tides, West Tampa, Hillsborough River, FL: low Mon 6:54 AM -0.4 ft",
+    "sun": "Sun here tomorrow: rise 7:17 AM, set 5:39 PM",
     "uv": "UV here: 0 now (low)",
     "air": "Air quality here: AQI 49 (good)",
     "quake": "M2.5+ quakes, past day: 4; biggest M5.8",
     "quake in Miami": "No M2.5+ quakes in Miami in the past day (USGS).",
-    "tide in Miami": "Tides, Miami Miamarina, Biscayne Bay, FL: high Mon 5:28 AM 3.0 ft",
-    "sun in Miami": "Sun in Miami, FL tomorrow: rise 7:04 AM",
+    "tide in Miami": "Tides, Miami Miamarina, Biscayne Bay, FL: low Mon 6:54 AM -0.4 ft",
+    "sun in Miami": "Sun in Miami, FL tomorrow: rise 7:17 AM",
     "uv in Miami": "UV in Miami, FL: 0 now (low)",
     "air in Miami": "Air quality in Miami, FL: AQI 49 (good)",
     "storms": "Active storms (2): Hurricane Beryl (cat 3) 115 mph",
@@ -730,8 +729,8 @@ PAGE_ANSWERS = {
     "los 30 6": "Line of sight, 30 ft and 6 ft antennas: about 11.2 mi",
     "fresnel 10": "Fresnel, 10 mi at 910.525 MHz: radius 119 ft",
     "wavelength 915": "915 MHz: wavelength 32.8 cm",
-    "grid EL96": "EL96 center: 26.5000N 81.0000W.",
-    "grid 26.1 -80.1": "Grid for 26.1, -80.1: EL96wc.",
+    "grid EL87": "EL87 center: 27.5000N 83.0000W.",
+    "grid 27.95 -82.46": "Grid for 27.95, -82.46: EL87sw.",
     "dbm 30": "30 dBm = 1 W.",
     "5 w to dbm": "5 W = 37 dBm.",
     "crypto": "Bitcoin: $88,123.00 USD",
@@ -805,8 +804,8 @@ def test_moving_holidays_2027():
             "915 MHz: wavelength 32.8 cm (12.9 in); 1/4 wave 8.2 cm (3.2 in), "
             "1/2 wave 16.4 cm (6.4 in) (free space).",
         ),
-        ("grid 26.1224 -80.1373", "Grid for 26.1224, -80.1373: EL96wc."),
-        ("grid EL96wc", "EL96wc center: 26.1042N 80.1250W."),
+        ("grid 27.9506 -82.4572", "Grid for 27.9506, -82.4572: EL87sw."),
+        ("grid EL87sw", "EL87sw center: 27.9375N 82.4583W."),
         ("30 dbm in watts", "30 dBm = 1 W."),
         ("5 w in dbm", "5 W = 37 dBm."),
         ("100 mw to dbm", "100 mW = 20 dBm."),
@@ -820,7 +819,7 @@ def test_radio_math(question, answer):
 def test_maidenhead_by_hand():
     # W1AW: callook's own grid for 41.714707, -72.728411
     assert maidenhead(41.714707, -72.728411) == "FN31pr"
-    assert maidenhead(26.1224, -80.1373) == "EL96wc"
+    assert maidenhead(27.9506, -82.4572) == "EL87sw"
     assert grid_center("FN31") == (41.5, -73.0)
 
 
@@ -843,9 +842,9 @@ def test_cap_cuts_at_a_word():
 
 # ---------------------------------------------------------------- parsers
 def test_parse_tides():
-    after = datetime(2026, 12, 21, 6, 0)
+    after = datetime(2026, 12, 21, 7, 0)
     events = kw.parse_tides(TIDES, after)
-    assert events[0] == (datetime(2026, 12, 21, 11, 31), 0.394, "L")
+    assert events[0] == (datetime(2026, 12, 21, 14, 22), 1.455, "H")
     assert len(events) == 4  # through the next morning
     with pytest.raises(FetchError):
         kw.parse_tides({"error": {"message": "No data"}}, after)
@@ -858,7 +857,7 @@ def test_nearest_tide_station():
 
 def test_parse_sun_after_sunset_is_tomorrow():
     day, rise, sets = kw.parse_sun(SUN, NOW)
-    assert (day, rise, sets) == (1, datetime(2026, 12, 21, 7, 4), datetime(2026, 12, 21, 17, 34))
+    assert (day, rise, sets) == (1, datetime(2026, 12, 21, 7, 17), datetime(2026, 12, 21, 17, 39))
     noon = datetime(2026, 12, 20, 12, 0, tzinfo=ET).timestamp()
     assert kw.parse_sun(SUN, noon)[0] == 0
 
@@ -904,7 +903,7 @@ def test_parse_storms():
     lines = kw.parse_storms(STORMS, kw.DEFAULT_PLACE)
     # nearest first; 100 kt = cat 3, 115 mph; 45 kt = 50 mph
     assert lines[0].startswith("Hurricane Beryl (cat 3) 115 mph, ")
-    assert lines[0].endswith(" mi from Fort Lauderdale, FL")
+    assert lines[0].endswith(" mi from Tampa, FL")
     assert lines[1].startswith("Tropical Storm Acme 50 mph, ")
     assert kw.parse_storms({"activeStorms": []}, kw.DEFAULT_PLACE) == []
     assert [kw._hurricane_cat(k) for k in (64, 83, 96, 113, 137)] == [1, 2, 3, 4, 5]
@@ -962,9 +961,9 @@ def test_flight_callsign(text, callsign):
 
 
 def test_parse_flight():
-    here = Place("here", 26.3, -80.3, here=True)
+    here = Place("here", 28.0, -82.5, here=True)
     assert kw.parse_flight(FLIGHT_GROUND, "AAL100", here) == (
-        "AAL100 (B77W) is on the ground, near 40.6N 73.8W, about 1,060 mi from here."
+        "AAL100 (B77W) is on the ground, near 40.6N 73.8W, about 1,005 mi from here."
     )
     air = kw.parse_flight(FLIGHT_AIR, "DAL2345", here)
     assert air.startswith("DAL2345 (A321): 35,000 ft, 452 kt, heading 187, near 30.1N 81.2W, ")
@@ -981,7 +980,7 @@ def test_ham_callsign():
 
 def test_parse_callook():
     assert kw.parse_callook(CALLOOK_PERSON, "KK4ABC") == (
-        "KK4ABC: Doe, Jane Q, Extra class, Springfield, FL, grid EL96wc, expires 05/01/2030."
+        "KK4ABC: Doe, Jane Q, Extra class, Springfield, FL, grid EM70ed, expires 05/01/2030."
     )
     assert kw.parse_callook(CALLOOK_CLUB, "W1AW") == (
         "W1AW: ARRL HQ OPERATORS CLUB (club), Newington, CT, grid FN31pr, expires 02/26/2031."
@@ -1118,13 +1117,13 @@ ROUTES = {
     [
         (
             "tide",
-            "Tides, Deerfield Beach, Hillsboro River, FL: high Mon 5:28 AM 3.0 ft, "
-            "low Mon 11:31 AM 0.4 ft, high Mon 5:29 PM 2.7 ft",
+            "Tides, West Tampa, Hillsborough River, FL: low Mon 6:54 AM -0.4 ft, "
+            "high Mon 2:22 PM 1.5 ft, low Mon 4:03 PM 0.9 ft",
         ),
-        ("sun", "Sun here tomorrow: rise 7:04 AM, set 5:34 PM, 10h 30m of daylight."),
+        ("sun", "Sun here tomorrow: rise 7:17 AM, set 5:39 PM, 10h 22m of daylight."),
         (
-            "sunrise in coral springs",
-            "Sun in Coral Springs, FL tomorrow: rise 7:04 AM, set 5:34 PM, 10h 30m of daylight.",
+            "sunrise in tampa",
+            "Sun in Tampa, FL tomorrow: rise 7:17 AM, set 5:39 PM, 10h 22m of daylight.",
         ),
         ("uv", "UV here: 0 now (low), tomorrow's max 2.5 (low)."),
         ("air quality", "Air quality here: AQI 49 (good), PM2.5 15.1 ug/m3."),
@@ -1152,11 +1151,11 @@ ROUTES = {
         (
             "iss",
             "ISS now: over 43.3N 51.3E, 262 mi up, 17,144 mph, in Earth's shadow, "
-            "about 6,730 mi from here.",
+            "about 6,705 mi from here.",
         ),
         (
             "flight aa100",
-            "AAL100 (B77W) is on the ground, near 40.6N 73.8W, about 1,060 mi from here.",
+            "AAL100 (B77W) is on the ground, near 40.6N 73.8W, about 1,005 mi from here.",
         ),
         (
             "call w1aw",
@@ -1271,8 +1270,8 @@ async def test_distance_between_two_places_and_from_here():
     # haversine 329 km = 204 mi; initial bearing 339 (NNW)
     assert short(f.best) == "Miami, FL to Orlando, FL: 204 mi (329 km), heading 339 (NNW)."
     f = await ask(look, "distance to orlando")
-    # from here (26.3, -80.3): 168 mi, in 5-mile steps; bearing 337, 8 points
-    assert short(f.best) == "Orlando, FL is about 170 mi NW of here."
+    # from here (28.0, -82.5): 78 mi, in 5-mile steps; bearing 61, 8 points
+    assert short(f.best) == "Orlando, FL is about 80 mi NE of here."
     f = await ask(look, "distance miami to miami")
     assert f.best == "That is the same place."
 
@@ -1290,9 +1289,7 @@ async def test_meshmap_is_local_and_rough_from_here():
     assert mesh.calls == [NOW - 7 * 86400]
     look, _ = session(mesh=mesh, here=None)
     f = await ask(look, "meshmap")
-    assert f.best.startswith(
-        "Mesh nodes within 30 mi of Fort Lauderdale, FL: 2. Closest: Acme Ridge "
-    )
+    assert f.best.startswith("Mesh nodes within 30 mi of Tampa, FL: 2. Closest: Acme Ridge ")
 
 
 @pytest.mark.asyncio
@@ -1367,7 +1364,7 @@ def yields():
 
 
 def _geocode(request):
-    """Miami and Orlando where they are; any other name is Coral Springs."""
+    """Miami and Orlando where they are; any other name is Tampa."""
     spots = {"miami": ("Miami", 25.7743, -80.1937), "orlando": ("Orlando", 28.5383, -81.3792)}
     found = spots.get(request.url.params["name"].lower())
     if found is None:
@@ -1471,8 +1468,8 @@ async def test_keyword_asks_on_air_skip_the_llm_and_its_caps():
     NoLlm.calls = 0
     eng, sent, _ = on_air()
     expect = {
-        "ask tide": "Tides, Deerfield Beach",
-        "ask sun?": "Sun here tomorrow: rise 7:04 AM",
+        "ask tide": "Tides, West Tampa, Hillsborough River",
+        "ask sun?": "Sun here tomorrow: rise 7:17 AM",
         "ask iss": "ISS now: over 43.3N 51.3E",
         "ask kp": "Kp 3.0 now (quiet)",
         "ask holidays": "Next: Christmas Fri Dec 25 (5 days)",
@@ -1527,10 +1524,10 @@ async def test_positioned_reads_contacts_with_a_position(test_db, monkeypatch):
 
     monkeypatch.setattr(contacts_repo, "db", test_db)
     rows = [
-        ("aa" * 32, "Acme Ridge", 2, 26.2, -80.2, NOW - 60),
+        ("aa" * 32, "Acme Ridge", 2, 27.9, -82.4, NOW - 60),
         ("bb" * 32, "No Spot", 1, None, None, NOW - 60),
         ("cc" * 32, "Zero", 1, 0.0, 0.0, NOW - 60),
-        ("dd" * 32, "Old", 1, 26.3, -80.3, NOW - 30 * 86400),
+        ("dd" * 32, "Old", 1, 28.0, -82.5, NOW - 30 * 86400),
     ]
     async with test_db.tx() as conn:
         for r in rows:
@@ -1540,7 +1537,7 @@ async def test_positioned_reads_contacts_with_a_position(test_db, monkeypatch):
                 r,
             )
     found = await MeshInfo().positioned(since=NOW - 7 * 86400)
-    assert [(h.name, h.lat, h.lon) for h in found] == [("Acme Ridge", 26.2, -80.2)]
+    assert [(h.name, h.lat, h.lon) for h in found] == [("Acme Ridge", 27.9, -82.4)]
 
 
 # ---------------------------------------------------------------- help

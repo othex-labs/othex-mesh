@@ -5,6 +5,26 @@ import { parseHashConversation } from './urlHash';
 export const REOPEN_LAST_CONVERSATION_KEY = 'remoteterm-reopen-last-conversation';
 export const LAST_VIEWED_CONVERSATION_KEY = 'remoteterm-last-viewed-conversation';
 
+/**
+ * Saved names of the fixed views. They are identities, never shown: the visible
+ * labels are Packets, Map, Mesh visualizer, Message Search and Trace. Older
+ * builds saved other names for some of them ('Map View', 'Network Visualizer',
+ * 'Route Trace'); those still resolve, by type, to the names below.
+ */
+export const VIEW_CONVERSATION_NAMES = {
+  raw: 'Raw Packet Feed',
+  map: 'Node Map',
+  visualizer: 'Mesh Visualizer',
+  search: 'Message Search',
+  trace: 'Trace',
+} as const satisfies Partial<Record<Conversation['type'], string>>;
+
+type ViewType = keyof typeof VIEW_CONVERSATION_NAMES;
+
+function isViewType(type: Conversation['type']): type is ViewType {
+  return type in VIEW_CONVERSATION_NAMES;
+}
+
 const SUPPORTED_TYPES: Conversation['type'][] = [
   'contact',
   'channel',
@@ -62,18 +82,21 @@ export function getLastViewedConversation(): Conversation | null {
       return null;
     }
 
+    // A fixed view always comes back under its own name, whatever an older build saved.
+    const name = isViewType(parsed.type) ? VIEW_CONVERSATION_NAMES[parsed.type] : parsed.name;
+
     if (parsed.type !== 'map') {
       return {
         type: parsed.type,
         id: parsed.id,
-        name: parsed.name,
+        name,
       };
     }
 
     return {
       type: 'map',
       id: parsed.id,
-      name: parsed.name,
+      name,
       ...(typeof parsed.mapFocusKey === 'string' && { mapFocusKey: parsed.mapFocusKey }),
     };
   } catch {

@@ -250,12 +250,10 @@ export function ConversationPane({
   if (activeConversation.type === 'map') {
     return (
       <>
-        <h2 className="flex justify-between items-center px-4 py-2.5 border-b border-border font-semibold text-base">
-          Node Map
-        </h2>
         <div className="flex-1 overflow-hidden">
           <Suspense fallback={<LoadingPane label="Loading map..." />}>
             <MapView
+              title="Map"
               contacts={contacts}
               focusedKey={activeConversation.mapFocusKey}
               config={config}

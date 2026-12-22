@@ -304,7 +304,7 @@ describe('chat list on small screens', () => {
     expect(screen.queryByRole('heading', { name: 'Unread' })).toBeNull();
     expect(screen.queryByRole('heading', { name: 'Recent' })).toBeNull();
     openSection('Tools');
-    expect(screen.getByText('Packet Feed')).toBeInTheDocument();
+    expect(screen.getByText('Packets')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Channels' })).toHaveAttribute(
       'aria-expanded',
       'false'
@@ -325,7 +325,7 @@ describe('chat list on small screens', () => {
       'false'
     );
     expect(screen.queryByText('Hilltop Relay')).toBeNull();
-    expect(screen.getByText('Packet Feed')).toBeInTheDocument();
+    expect(screen.getByText('Packets')).toBeInTheDocument();
   });
 
   it('shows the last message, a draft, and the time on each row', () => {
@@ -399,7 +399,10 @@ describe('chat row actions', () => {
     openSection('Channels');
     fireEvent.contextMenu(screen.getByText('Public'));
     const sheet = await screen.findByTestId('chat-action-sheet');
-    expect(within(sheet).getByText('Add to favorites')).toBeInTheDocument();
+    expect(within(sheet).getByRole('button', { name: 'Favorite chat' })).toHaveAttribute(
+      'aria-pressed',
+      'false'
+    );
     expect(within(sheet).queryByText('Delete channel')).toBeNull();
   });
 

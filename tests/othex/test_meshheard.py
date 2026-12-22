@@ -186,12 +186,14 @@ async def mh(test_db, monkeypatch):
     await msgdelete.ensure_schema()
     events: list[dict] = []
     switches: list[bool] = []
+    switch_revs: list[int] = []
 
     def fake_broadcast(event_type, data, **_kw):
         if event_type == meshheard.EVENT:
             events.append(data)
         elif event_type == meshheard.SWITCH_EVENT:
             switches.append(data["enabled"])
+            switch_revs.append(data["rev"])
 
     monkeypatch.setattr(websocket, "broadcast_event", fake_broadcast)
     sleeps: list[float] = []
@@ -206,6 +208,7 @@ async def mh(test_db, monkeypatch):
     monkeypatch.setattr(meshheard, "_monotonic", lambda: clock[0])
     test_db.events = events
     test_db.switches = switches
+    test_db.switch_revs = switch_revs
     test_db.sleeps = sleeps
     test_db.clock = clock
     yield test_db
@@ -297,10 +300,18 @@ async def test_switch_ships_off_and_plans_nothing(mh, mesh):
 
 async def test_switch_api_round_trip(mh):
     async with _api() as c:
-        assert (await c.get("/api/othex/analyzer/lookups")).json() == {"enabled": False}
+        boot = meshheard._boot
+        assert (await c.get("/api/othex/analyzer/lookups")).json() == {
+            "enabled": False,
+            "rev": 0,
+            "boot": boot,
+        }
         r = await c.put("/api/othex/analyzer/lookups", json={"enabled": True})
-        assert r.status_code == 200 and r.json() == {"enabled": True}
-        assert (await c.get("/api/othex/analyzer/lookups")).json() == {"enabled": True}
+        assert r.status_code == 200 and r.json()["enabled"] is True
+        rev = r.json()["rev"]
+        assert rev > 0
+        got = (await c.get("/api/othex/analyzer/lookups")).json()
+        assert got == {"enabled": True, "rev": rev, "boot": boot}
         assert (
             await c.put("/api/othex/analyzer/lookups", json={"enabled": "yes"})
         ).status_code == 422
@@ -452,7 +463,7 @@ async def test_mesh_heard_endpoint(mh, mesh):
     await meshheard.set_lookups_enabled(False)
     async with _api() as c:
         body = (await c.get(f"/api/othex/mesh-heard?ids={mid}")).json()
-    assert body == {"enabled": False, "items": []}  # off: no chip
+    assert body["enabled"] is False and body["items"] == []  # off: no chip
 
 
 @pytest.mark.parametrize(
@@ -485,6 +496,7 @@ def _radio_manager(mc):
     rm.path_hash_mode = None
     rm.path_hash_mode_supported = False
     rm.plan_channel_send_slot = MagicMock(return_value=(0, True, None))
+    rm.othex_note_filled = AsyncMock()
     return rm
 
 
@@ -828,11 +840,22 @@ async def test_path_report_rebuilds_the_hash_without_an_echo(mh, monkeypatch):
     assert await paths._packet_hash_for(theirs) is None
 
 
-async def test_analyzer_404_is_not_found_but_available(mesh):
+async def test_analyzer_404_is_not_found_but_available(mh, mesh):
+    await meshheard.set_lookups_enabled(True)
     mesh["count"] = None
     result = await analyzer.lookup_packet("c0ffee00c0ffee00")
     assert result["available"] is True and result["found"] is False
     assert result["observation_count"] == 0
+
+
+async def test_switch_off_leaves_hop_panel_lookups_unasked(mh, mesh):
+    """1.2.0: the hop panel's packet lookup follows the same switch (it ships off)."""
+    result = await analyzer.lookup_packet("c0ffee00c0ffee00")
+    assert result["lookups_off"] is True and result["skipped"] is True
+    assert mesh["calls"] == []
+    await meshheard.set_lookups_enabled(True)
+    assert (await analyzer.lookup_packet("c0ffee00c0ffee00"))["available"] is True
+    assert len(mesh["calls"]) == 1
 
 
 # --------------------------------------- the switch, Resend and the sender name
@@ -1086,3 +1109,219 @@ async def test_watchdog_skips_the_resend_when_the_mesh_heard_it_during_radio_pre
     mc.commands.set_channel = set_channel
     await _watchdog(mid, mc)
     mc.commands.send_chan_msg.assert_not_called()
+
+
+async def test_switch_off_hands_out_no_analyzer_link(mh, mesh):
+    """1.2.0: a kept record carries the analyzer page link only while lookups are on."""
+    await meshheard.set_lookups_enabled(True)
+    async with meshheard._db().tx() as conn:
+        await conn.execute(
+            "INSERT INTO othex_mesh_heard (message_id, packet_hash, sent_at) VALUES (?, ?, ?)",
+            (4242, "c0ffee00c0ffee00", int(meshheard._now())),
+        )
+    assert (await meshheard.get_one(4242))["url"] == analyzer.packet_page_url("c0ffee00c0ffee00")
+    await meshheard.set_lookups_enabled(False)
+    assert (await meshheard.get_one(4242))["url"] is None
+    assert mesh["calls"] == []
+
+
+async def test_every_switch_answer_carries_a_revision_that_only_goes_up(mh, monkeypatch):
+    """1.2.0: a page drops a switch answer older than one it has (a slow read, a PUT
+    whose answer comes late), so every answer and event carries the revision."""
+    monkeypatch.setattr(meshheard.time, "time", lambda: 1000.0)  # a clock that stands still
+    assert await meshheard.lookups_state() == (False, 0)
+    on, first = await meshheard.set_lookups_state(True)
+    off, second = await meshheard.set_lookups_state(False)
+    assert on is True and off is False and second > first > 0
+    assert mh.switch_revs == [first, second]  # the events carry it too
+    async with _api() as c:
+        assert (await c.get("/api/othex/analyzer/lookups")).json()["rev"] == second
+        assert (await c.get("/api/othex/mesh-heard?ids=1")).json()["rev"] == second
+        r = await c.put("/api/othex/analyzer/lookups", json={"enabled": True})
+        assert r.json()["rev"] > second
+    third = r.json()["rev"]
+    # A restart reads it back, and the clock going back never lowers it.
+    meshheard.reset_cache()
+    monkeypatch.setattr(meshheard.time, "time", lambda: 10.0)
+    assert await meshheard.lookups_state() == (True, third)
+    assert (await meshheard.set_lookups_state(False))[1] == third + 1
+
+
+async def test_two_changes_at_once_store_the_switch_and_revision_together(mh):
+    results = await asyncio.gather(
+        meshheard.set_lookups_state(True), meshheard.set_lookups_state(False)
+    )
+    assert results[0][1] != results[1][1]
+    newest = max(results, key=lambda r: r[1])
+    meshheard.reset_cache()
+    assert await meshheard.lookups_state() == newest  # memory and table agree
+
+
+async def test_off_at_once_holds_for_the_whole_write(mh):
+    """Off goes into effect before the write; a first read of the table (the switch
+    not read yet) must not turn it back on at any moment while the change runs."""
+    await meshheard.set_lookups_state(True)
+    meshheard.reset_cache()  # cold: this change is the first read of the table
+    task = asyncio.create_task(meshheard.set_lookups_state(False))
+    seen: list[tuple[bool, int]] = []
+    await asyncio.sleep(0)
+    while not task.done():
+        assert meshheard._enabled is False
+        seen.append(await meshheard.lookups_state())
+        await asyncio.sleep(0)
+    final = await task
+    assert seen and all(on is False for on, _ in seen)
+    assert await meshheard.lookups_state() == final == (False, mh.switch_revs[-1])
+
+
+async def test_two_first_uses_at_once_keep_a_switch_off(mh, monkeypatch):
+    """Two first uses of the table at once (a read just after the server started and a
+    switch-off): the one finishing its setup second is not "another database", so the
+    off that took effect at once stays, and no lookup checking meanwhile sees "on"."""
+    await meshheard.set_lookups_state(True)
+    meshheard.reset_cache()  # a restart: nobody has used the table yet
+    real, gates = meshheard.ensure_schema, []
+
+    async def held():
+        if len(gates) < 2:  # the first two setups wait; later ones run
+            gate = asyncio.Event()
+            gates.append(gate)
+            await gate.wait()
+        await real()
+
+    async def nothing(conn_db):
+        return None
+
+    monkeypatch.setattr(meshheard, "ensure_schema", held)
+    first = asyncio.create_task(meshheard._with_table(nothing))
+    second = asyncio.create_task(meshheard._with_table(nothing))
+    while len(gates) < 2:
+        await asyncio.sleep(0)
+    meshheard._enabled = False  # the switch-off took effect at once meanwhile
+    gates[0].set()
+    await first
+    gates[1].set()
+    await second
+    assert meshheard._enabled is False
+    assert await meshheard.lookups_enabled() is False
+
+
+async def test_every_switch_answer_says_which_run_gave_its_revision(mh):
+    """A database restored from a backup has lower revisions than were handed out; the
+    run id tells a page not to compare them with an answer from before."""
+    async with _api() as c:
+        boot = (await c.get("/api/othex/analyzer/lookups")).json()["boot"]
+        assert boot and (await c.get("/api/othex/mesh-heard?ids=1")).json()["boot"] == boot
+        assert (await c.put("/api/othex/analyzer/lookups", json={"enabled": True})).json()[
+            "boot"
+        ] == boot
+    meshheard.reset_cache()  # a restart of the same database keeps going
+    assert (await meshheard.lookups_state())[0] is True
+    assert meshheard._boot == boot
+
+
+async def test_an_on_stored_while_an_off_waits_never_lets_a_lookup_out(mh, monkeypatch):
+    """An "on" still being stored when a switch-off comes: the off waits for its turn,
+    and the "on" finishing first must not turn lookups back on meanwhile."""
+    await meshheard.set_lookups_state(False)
+    real, gate, held = meshheard._with_table, asyncio.Event(), []
+
+    async def slow(fn):
+        if not held and getattr(fn, "__name__", "") == "q" and gate is not None:
+            held.append(fn)
+            await gate.wait()
+        return await real(fn)
+
+    monkeypatch.setattr(meshheard, "_with_table", slow)
+    turn_on = asyncio.create_task(meshheard.set_lookups_state(True))
+    while not held:
+        await asyncio.sleep(0)
+    turn_off = asyncio.create_task(meshheard.set_lookups_state(False))
+    await asyncio.sleep(0)
+    gate.set()
+    seen = []
+    while not turn_off.done():
+        seen.append(meshheard._enabled)
+        await asyncio.sleep(0)
+    assert (await turn_on)[0] is False
+    assert (await turn_off)[0] is False
+    assert seen and all(on is False for on in seen)
+    assert await meshheard.lookups_state() == (False, mh.switch_revs[-1])
+
+
+def test_a_later_run_says_so_in_its_id():
+    """Pages tell an old run's late answer from the new run's word by when each began."""
+    first = meshheard._new_boot()
+    later = meshheard._new_boot(first)
+    assert int(later.split(".")[0]) > int(first.split(".")[0])
+
+
+class _Handshake(httpx.AsyncBaseTransport):
+    """The analyzer behind a slow handshake: a request counts as sent once connected."""
+
+    def __init__(self) -> None:
+        self.connecting = asyncio.Event()
+        self.connected = asyncio.Event()
+        self.sent: list[httpx.Request] = []
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        self.connecting.set()
+        await self.connected.wait()
+        self.sent.append(request)
+        return httpx.Response(200, json={"packet": None, "observations": [], "nodes": []})
+
+
+@pytest.mark.parametrize("which", ["packet", "nodes"])
+async def test_a_switch_off_stops_a_lookup_still_connecting(mh, monkeypatch, which):
+    """Turned off while a lookup is still connecting: by the time the off answers,
+    the lookup is stopped, its request never goes out, and it answers "off"."""
+    await meshheard.set_lookups_state(True)
+    analyzer.clear_cache()
+    net = _Handshake()
+    monkeypatch.setattr(analyzer, "_transport", net)
+    if which == "packet":
+        task = asyncio.create_task(analyzer.lookup_packet("c0ffee00c0ffee00"))
+    else:
+        task = asyncio.create_task(analyzer.search_nodes("gull"))
+    await asyncio.wait_for(net.connecting.wait(), 5)
+    on, _rev = await meshheard.set_lookups_state(False)
+    assert on is False and task.done()
+    net.connected.set()
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert net.sent == []
+    assert (await task)["lookups_off"] is True
+
+
+async def test_a_lookup_whose_caller_goes_away_is_still_cancelled(mh, monkeypatch):
+    await meshheard.set_lookups_state(True)
+    analyzer.clear_cache()
+    net = _Handshake()
+    monkeypatch.setattr(analyzer, "_transport", net)
+    task = asyncio.create_task(analyzer.lookup_packet("c0ffee00c0ffee00"))
+    await asyncio.wait_for(net.connecting.wait(), 5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert not analyzer._in_flight and net.sent == []
+
+
+async def test_a_lookup_started_while_a_switch_off_waits_sends_nothing(mh, monkeypatch):
+    """A lookup asked while a switch-off is still stopping the ones on the way sees
+    the switch off at once: it never connects."""
+    await meshheard.set_lookups_state(True)
+    analyzer.clear_cache()
+    net = _Handshake()
+    monkeypatch.setattr(analyzer, "_transport", net)
+    first = asyncio.create_task(analyzer.lookup_packet("c0ffee00c0ffee00"))
+    await asyncio.wait_for(net.connecting.wait(), 5)
+    net.connecting.clear()
+    off = asyncio.create_task(meshheard.set_lookups_state(False))
+    await asyncio.sleep(0)  # the off is stopping the first lookup now
+    second = await analyzer.lookup_packet("0ddba11c0ffee000")
+    assert second["lookups_off"] is True and not net.connecting.is_set()
+    assert (await off)[0] is False and (await first)["lookups_off"] is True
+    net.connected.set()
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert net.sent == []

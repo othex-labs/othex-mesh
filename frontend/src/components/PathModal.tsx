@@ -1,5 +1,5 @@
 import { useState, lazy, Suspense } from 'react';
-import { ExternalLink, Map as MapIcon, RotateCw } from 'lucide-react';
+import { Map as MapIcon, RotateCw } from 'lucide-react';
 import type { Contact, RadioConfig, MessagePath } from '../types';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from './ui/dialog';
 import {
@@ -13,6 +13,7 @@ import {
 import { formatTime } from '../utils/messageParser';
 import { useDistanceUnit } from '../contexts/DistanceUnitContext';
 import { cn } from '@/lib/utils';
+import { AnalyzerLink } from '../othex/AnalyzerLink';
 import { HopPanel } from '../othex/HopPanel'; // Othex: resolved hops + heard N times
 import { HopChain, type HopChainNode } from '../othex/HopChain';
 import { openNodePage } from '../othex/nav';
@@ -271,14 +272,8 @@ export function PathModal({
                     : 'Mesh analyzer: not seen'
                   : 'Mesh analyzer: checking'}
             </p>
-            <a
-              href={mesh.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex min-h-[44px] items-center gap-1 text-sm text-primary underline-offset-2 hover:underline"
-            >
-              Open in the mesh analyzer <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-            </a>
+            {/* no link while lookups are off (the record's url is null then) */}
+            {mesh.url ? <AnalyzerLink href={mesh.url} /> : null}
           </div>
         )}
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 
 import httpx
 import pytest
@@ -191,6 +192,30 @@ def test_group_paths_heard_n_times():
     assert top["best_snr"] == 6.5
 
 
+def test_group_paths_uses_the_hash_size_when_the_hop_count_is_missing():
+    legacy = {"path": "aa11cc55", "received_at": 5}
+    assert paths.group_paths([legacy])[0]["path_len"] == 4  # old rows: 1-byte hops
+    assert paths.group_paths([legacy], hash_size=2)[0]["path_len"] == 2
+    assert paths.group_paths([legacy], hash_size=3)[0]["path_len"] == 4  # does not divide
+
+
+def test_group_paths_takes_a_missing_hop_count_from_the_same_path():
+    groups = paths.group_paths([_obs("aa11cc55", 2, 10), {"path": "AA11CC55", "received_at": 11}])
+    assert [(g["path_len"], g["heard_count"]) for g in groups] == [(2, 2)]
+    # two different stored counts for the same bytes: no guess from siblings
+    filled = paths.fill_hop_counts(
+        [_obs("aa11cc55", 2, 1), _obs("aa11cc55", 4, 2), {"path": "aa11cc55"}], hash_size=2
+    )
+    assert [f["path_len"] for f in filled] == [2, 4, 2]
+
+
+def test_fill_hop_counts_leaves_the_input_alone():
+    raw = [{"path": "aa11", "received_at": 1}, "junk"]
+    filled = paths.fill_hop_counts(raw, hash_size=2)
+    assert filled == [{"path": "aa11", "received_at": 1, "path_len": 1}]
+    assert "path_len" not in raw[0]
+
+
 def test_build_path_report_incoming_channel_message():
     message = {
         "id": 7,
@@ -345,6 +370,18 @@ def test_extra_radio_without_a_known_key_or_place_leaves_the_local_hop_out():
     assert by_path["bb44"]["receiver"]["public_key"] is None
 
 
+def test_heard_row_without_a_hop_count_matches_a_two_byte_path():
+    message = _incoming([_obs("aa11cc55", 2, 100, 4.0)])
+    rows = [_row("aa11cc55", None, False, pubkey=TRUCK_KEY, snr=4.0)]
+    report = paths.build_path_report(message, CONTACTS + [TRUCK], ME, heard_rows=rows)
+    assert report["paths"][0]["receiver"]["public_key"] == TRUCK_KEY
+    assert [h["name"] for h in report["paths"][0]["hops"]] == ["Ridge Relay", "Unplaced Relay"]
+    # a stored count that differs is still a different path
+    rows = [_row("aa11cc55", 4, False, pubkey=TRUCK_KEY)]
+    report = paths.build_path_report(message, CONTACTS + [TRUCK], ME, heard_rows=rows)
+    assert report["paths"][0]["receiver"]["name"] == "Unknown radio"
+
+
 def test_send_through_an_extra_radio_starts_there():
     message = {"id": 3, "type": "CHAN", "outgoing": 1, "paths": json.dumps([_obs("aa", 1, 5)])}
     rows = [
@@ -439,6 +476,30 @@ async def test_message_path_endpoint_without_heard_table(path_db):
     assert report["heard_by"] == []
     assert report["packet_hash"] is None
     assert report["paths"][0]["hops"][0]["name"] == "Ridge Relay"
+
+
+async def test_message_path_reads_the_hash_size_from_the_stored_packet(path_db):
+    test_db, _ = path_db
+    async with test_db.tx() as conn:
+        cur = await conn.execute(
+            "INSERT INTO messages (type, conversation_key, text, received_at, paths,"
+            " outgoing, sender_name, sender_key) VALUES ('CHAN', ?, 'two-byte', 9999999991, ?,"
+            " 0, 'Acme Base', ?)",
+            ("00" * 16, json.dumps([{"path": "aa11cc55", "received_at": 7}]), SENDER["public_key"]),
+        )
+        mid = cur.lastrowid
+        await cur.close()
+        # flood group text, path byte 0x42: 2-byte hashes, 2 hops
+        packet = bytes.fromhex("1542aa11cc55") + bytes(range(12))
+        await conn.execute(
+            "INSERT INTO raw_packets (timestamp, data, message_id) VALUES (7, ?, ?)",
+            (packet, mid),
+        )
+    assert await paths._packet_hash_size(mid) == 2
+    report = await paths.message_path(mid)
+    assert report["paths"][0]["path_len"] == 2
+    assert [h["name"] for h in report["paths"][0]["hops"]] == ["Ridge Relay", "Unplaced Relay"]
+    assert await paths._packet_hash_size(mid + 1000) is None
 
 
 async def test_message_path_endpoint_reads_heard_table_when_present(path_db, monkeypatch):
@@ -549,6 +610,13 @@ def analyzer_mock(monkeypatch):
 
     analyzer.clear_cache()
     monkeypatch.setattr(analyzer, "_transport", httpx.MockTransport(handler))
+    switch = {"on": True}  # the analyzer lookups switch (it ships off)
+
+    async def lookups_on() -> bool:
+        return switch["on"]
+
+    monkeypatch.setattr(analyzer, "lookups_on", lookups_on)
+    state["switch"] = switch
     yield calls, state
     analyzer.clear_cache()
 
@@ -599,6 +667,59 @@ async def test_analyzer_rejects_bad_input_without_calling_out(analyzer_mock):
     assert (await analyzer.lookup_packet("../../etc"))["error"] == "invalid hash"
     assert (await analyzer.search_nodes("a/b?c"))["error"] == "invalid search"
     assert calls == []
+
+
+async def test_analyzer_switch_off_asks_nothing(analyzer_mock):
+    calls, state = analyzer_mock
+    assert (await analyzer.lookup_packet("c0ffee00c0ffee00"))["found"] is True
+    assert len(calls) == 1
+    state["switch"]["on"] = False
+    packet = await analyzer.lookup_packet("c0ffee00c0ffee00")  # cached, still not shown
+    nodes = await analyzer.search_nodes("aa11")
+    for answer in (packet, nodes):
+        assert answer["lookups_off"] is True and answer["available"] is False
+        assert answer["detail"] == analyzer.LOOKUPS_OFF_DETAIL
+    assert packet["observations"] == [] and packet["url"] is None
+    assert nodes["nodes"] == []
+    assert len(calls) == 1
+
+
+async def test_analyzer_routes_answer_lookups_off_not_an_error(analyzer_mock):
+    from fastapi import FastAPI
+
+    calls, state = analyzer_mock
+    state["switch"]["on"] = False
+    app = FastAPI()
+    app.include_router(analyzer.router, prefix="/api/othex")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+        r = await c.get("/api/othex/analyzer/packet/c0ffee00c0ffee00")
+        n = await c.get("/api/othex/analyzer/nodes", params={"search": "aa"})
+    assert r.status_code == 200 and r.json()["lookups_off"] is True
+    assert n.status_code == 200 and n.json()["lookups_off"] is True
+    assert calls == []
+
+
+async def test_analyzer_switch_unreadable_means_off(monkeypatch):
+    from app.othex import meshheard
+
+    async def broken() -> bool:
+        raise RuntimeError("database gone")
+
+    monkeypatch.setattr(meshheard, "lookups_enabled", broken)
+    assert await analyzer.lookups_on() is False
+
+
+async def test_analyzer_switch_ships_off(test_db, monkeypatch):
+    from app.othex import meshheard
+
+    monkeypatch.setattr(meshheard, "db", test_db)
+    meshheard.reset_cache()
+    try:
+        assert await analyzer.lookups_on() is False
+        await meshheard.set_lookups_enabled(True)
+        assert await analyzer.lookups_on() is True
+    finally:
+        meshheard.reset_cache()
 
 
 def test_analyzer_timeout_is_six_seconds():
@@ -737,3 +858,63 @@ async def test_graph_hours_window(path_db):
     assert graph["message_limit"] == paths.GRAPH_MESSAGE_LIMIT
     days = await paths.graph_for(7)
     assert days["hours"] is None and days["days"] == 7
+
+
+def _two_byte_relays():
+    first = {"public_key": key("c3d4"), "name": "Inlet Relay", "type": 2}
+    last = {"public_key": key("e5f6"), "name": "Reef Relay", "type": 2}
+    decoy = {"public_key": key("f6"), "name": "Shoal Relay", "type": 2}
+    for c, lon in ((first, -97.70), (last, -97.65), (decoy, -97.60)):
+        c.update(lat=38.52, lon=lon, last_seen=10)
+    msg = {
+        "id": 1,
+        "type": "CHAN",
+        "sender_key": SENDER["public_key"],
+        "outgoing": 0,
+        "received_at": 50,
+        "hash_size": 2,  # from the stored packet: two 2-byte hops, not four
+        "paths": json.dumps([{"path": "c3d4e5f6", "received_at": 50, "snr": 4.5}]),
+    }
+    return [SENDER, first, last, decoy], msg
+
+
+def test_signal_and_graph_split_legacy_paths_by_the_packet_hash_size():
+    contacts, msg = _two_byte_relays()
+    last, decoy = key("e5f6"), key("f6")
+    assert [p["snr"] for p in paths.signal_points(last, contacts, [msg], ME)] == [4.5]
+    assert paths.signal_points(decoy, contacts, [msg], ME) == []
+    graph = paths.build_graph(contacts, [], [msg], ME)
+    edges = {(e["source"], e["target"]) for e in graph["edges"]}
+    assert (last, ME["public_key"]) in edges
+    assert (key("c3d4"), last) in edges
+    assert not any(decoy in e for e in edges)
+
+
+async def test_graph_reads_read_the_hash_size_from_the_stored_packet(path_db):
+    test_db, _ = path_db
+    async with test_db.tx() as conn:
+        cur = await conn.execute(
+            "INSERT INTO messages (type, conversation_key, text, received_at, paths,"
+            " outgoing, sender_name, sender_key) VALUES ('CHAN', ?, 'two-byte', ?, ?,"
+            " 0, 'Acme Base', ?)",
+            (
+                "00" * 16,
+                int(time.time()) - 60,
+                json.dumps([{"path": "aa11cc55", "received_at": 7, "snr": 4.5}]),
+                SENDER["public_key"],
+            ),
+        )
+        mid = cur.lastrowid
+        await cur.close()
+        packet = bytes.fromhex("1542aa11cc55") + bytes(range(12))  # 2-byte hashes, 2 hops
+        await conn.execute(
+            "INSERT INTO raw_packets (timestamp, data, message_id) VALUES (7, ?, ?)",
+            (packet, mid),
+        )
+    counted = {"id": 0, "paths": json.dumps([{"path": "aa11", "path_len": 1}])}
+    msgs = [{"id": mid, "paths": json.dumps([{"path": "aa11cc55"}])}, counted]
+    await paths._attach_hash_sizes(msgs)
+    assert msgs[0]["hash_size"] == 2 and "hash_size" not in counted  # counted: no lookup
+    unplaced = next(c for c in await paths.load_contacts() if c["name"] == "Unplaced Relay")
+    report = await paths.node_signal_history(unplaced["public_key"], days=1)
+    assert 4.5 in [p["snr"] for p in report["points"]]

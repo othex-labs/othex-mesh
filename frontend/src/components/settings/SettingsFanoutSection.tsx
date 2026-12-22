@@ -3375,7 +3375,12 @@ export function SettingsFanoutSection({
       )}
 
       <div className="flex flex-wrap gap-2">
-        <Button type="button" size="sm" onClick={() => setCreateDialogOpen(true)}>
+        <Button
+          type="button"
+          size="sm"
+          className="min-h-11"
+          onClick={() => setCreateDialogOpen(true)}
+        >
           Add Integration
         </Button>
       </div>
@@ -3440,9 +3445,9 @@ export function SettingsFanoutSection({
                       aria-label={`Integration ${cfg.name}`}
                       className="border border-input rounded-md overflow-hidden"
                     >
-                      <div className="flex items-center gap-2 px-3 py-2 bg-muted/50">
+                      <div className="flex items-center gap-2 px-3 py-0.5 bg-muted/50">
                         <label
-                          className="flex items-center cursor-pointer"
+                          className="-ml-3 flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center"
                           onClick={(e) => e.stopPropagation()}
                         >
                           <input
@@ -3503,7 +3508,7 @@ export function SettingsFanoutSection({
                             type="button"
                             variant="ghost"
                             size="sm"
-                            className="h-6 w-6 px-0"
+                            className="h-11 w-11 min-h-11 min-w-11 px-0"
                             onClick={() =>
                               setErrorDialogState({
                                 integrationName: cfg.name,
@@ -3521,7 +3526,7 @@ export function SettingsFanoutSection({
                           type="button"
                           variant="ghost"
                           size="sm"
-                          className="h-6 px-2 text-xs"
+                          className="h-11 min-h-11 px-3 text-xs"
                           onClick={() => handleEdit(cfg)}
                         >
                           Edit
@@ -3529,7 +3534,7 @@ export function SettingsFanoutSection({
                       </div>
 
                       {cfg.type === 'mqtt_community' && (
-                        <div className="space-y-1 border-t border-input px-3 py-2 text-xs text-muted-foreground">
+                        <div className="space-y-1 px-3 py-2 text-xs text-muted-foreground">
                           <div>
                             Broker:{' '}
                             {formatBrokerSummary(communityConfig, {
@@ -3548,7 +3553,7 @@ export function SettingsFanoutSection({
                       )}
 
                       {cfg.type === 'mqtt_private' && (
-                        <div className="space-y-1 border-t border-input px-3 py-2 text-xs text-muted-foreground">
+                        <div className="space-y-1 px-3 py-2 text-xs text-muted-foreground">
                           <div>
                             Broker:{' '}
                             {formatBrokerSummary(cfg.config as Record<string, unknown>, {
@@ -3566,7 +3571,7 @@ export function SettingsFanoutSection({
                       )}
 
                       {cfg.type === 'webhook' && (
-                        <div className="space-y-1 border-t border-input px-3 py-2 text-xs text-muted-foreground">
+                        <div className="space-y-1 px-3 py-2 text-xs text-muted-foreground">
                           <div className="break-all">
                             URL:{' '}
                             <code>
@@ -3577,7 +3582,7 @@ export function SettingsFanoutSection({
                       )}
 
                       {cfg.type === 'apprise' && (
-                        <div className="space-y-1 border-t border-input px-3 py-2 text-xs text-muted-foreground">
+                        <div className="space-y-1 px-3 py-2 text-xs text-muted-foreground">
                           <div className="break-all">
                             Targets:{' '}
                             <code>
@@ -3590,7 +3595,7 @@ export function SettingsFanoutSection({
                       )}
 
                       {cfg.type === 'sqs' && (
-                        <div className="space-y-1 border-t border-input px-3 py-2 text-xs text-muted-foreground">
+                        <div className="space-y-1 px-3 py-2 text-xs text-muted-foreground">
                           <div className="break-all">
                             Queue:{' '}
                             <code>

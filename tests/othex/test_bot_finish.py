@@ -572,24 +572,24 @@ class TestWeatherPlaces:
 
         return WeatherClient(transport=httpx.MockTransport(handler))
 
-    @pytest.mark.parametrize("place", ["33076", "33076-1234"])
+    @pytest.mark.parametrize("place", ["33602", "33602-1234"])
     async def test_a_zip_code_is_looked_up_in_the_us(self, place):
         seen = []
         wx = self._client(
             [
                 {
-                    "name": "Pompano Beach",
+                    "name": "Tampa",
                     "admin1": "Florida",
                     "country_code": "US",
-                    "latitude": 26.2,
-                    "longitude": -80.1,
+                    "latitude": 27.9,
+                    "longitude": -82.5,
                 }
             ],
             seen,
         )
         text = await wx.lookup(place)
-        assert seen[0]["countryCode"] == "US" and seen[0]["name"] == "33076"
-        assert text.startswith("Pompano Beach, Florida")
+        assert seen[0]["countryCode"] == "US" and seen[0]["name"] == "33602"
+        assert text.startswith("Tampa, Florida")
 
     async def test_a_florida_place_wins(self):
         seen = []

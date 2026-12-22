@@ -13,6 +13,7 @@ import time
 from fastapi import APIRouter, Query
 
 from app.database import db
+from app.othex import meshobs
 
 router = APIRouter(tags=["othex"])
 
@@ -44,9 +45,12 @@ async def maintenance_preview(days: int = Query(14, ge=1, le=MAX_DAYS)) -> dict:
             "FROM raw_packets WHERE message_id IS NOT NULL"
         ) as cursor:
             linked = await cursor.fetchone()
+        stats = await meshobs.retention_spans(conn)
     return {
         "days": days,
         "cutoff": cutoff,
         "undecrypted": _span(undecrypted),
         "linked": _span(linked),
+        # Othex 1.2.0: the mesh stats tables and how long each is kept (pruned hourly)
+        "stats": stats,
     }

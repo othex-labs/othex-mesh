@@ -19,7 +19,7 @@ import {
 import { mergeById } from '../bot/ActivityPanel';
 import type { LogEntry } from '../bot/api';
 import { ContactPicker, rawKeyProblem, searchContacts } from '../bot/ContactPicker';
-import { JumpNav } from '../bot/JumpNav';
+import { chipScrollLeft, hasMoreRight, JumpNav } from '../bot/JumpNav';
 import { encodeQr, qrPath } from '../bot/qr';
 import { maskedLink } from '../bot/PrivateChannel';
 import { Section, SectionGroup } from '../ui';
@@ -423,6 +423,45 @@ function Jumpy() {
 }
 
 describe('jump nav', () => {
+  it('shows a continuation cue only while chips hide on the right', () => {
+    expect(hasMoreRight({ scrollLeft: 0, clientWidth: 320, scrollWidth: 640 })).toBe(true);
+    expect(hasMoreRight({ scrollLeft: 320, clientWidth: 320, scrollWidth: 640 })).toBe(false);
+    expect(hasMoreRight({ scrollLeft: 0, clientWidth: 640, scrollWidth: 640 })).toBe(false);
+  });
+
+  it('centers the current chip sideways, within the row', () => {
+    const row = { clientWidth: 300, scrollWidth: 900 };
+    expect(chipScrollLeft(row, { offsetLeft: 500, offsetWidth: 100 })).toBe(400);
+    expect(chipScrollLeft(row, { offsetLeft: 20, offsetWidth: 80 })).toBe(0);
+    expect(chipScrollLeft(row, { offsetLeft: 850, offsetWidth: 50 })).toBe(600);
+  });
+
+  it('scrolls the row to the chip it marks current, and shows the cue when it overflows', () => {
+    const scrollTo = vi.fn();
+    const proto = HTMLElement.prototype as unknown as Record<string, unknown>;
+    const had = Object.getOwnPropertyDescriptor(proto, 'scrollTo');
+    const widths = {
+      scrollWidth: Object.getOwnPropertyDescriptor(Element.prototype, 'scrollWidth'),
+      clientWidth: Object.getOwnPropertyDescriptor(Element.prototype, 'clientWidth'),
+    };
+    proto.scrollTo = scrollTo;
+    Object.defineProperty(Element.prototype, 'scrollWidth', { configurable: true, get: () => 600 });
+    Object.defineProperty(Element.prototype, 'clientWidth', { configurable: true, get: () => 300 });
+    try {
+      render(<Jumpy />);
+      expect(screen.getByTestId('bot-jump-more')).toBeInTheDocument();
+      const nav = screen.getByRole('navigation', { name: 'Jump to a section' });
+      fireEvent.click(within(nav).getByRole('button', { name: 'Limits' }));
+      expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({ behavior: 'auto' }));
+    } finally {
+      if (had) Object.defineProperty(proto, 'scrollTo', had);
+      else delete proto.scrollTo;
+      for (const [k, d] of Object.entries(widths)) {
+        if (d) Object.defineProperty(Element.prototype, k, d);
+      }
+    }
+  });
+
   it('opens the tapped section, closes the others and marks the chip current', () => {
     render(<Jumpy />);
     const nav = screen.getByRole('navigation', { name: 'Jump to a section' });

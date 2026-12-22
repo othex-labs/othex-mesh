@@ -98,6 +98,20 @@ describe('Resend with the mesh analyzer', () => {
 });
 
 describe('the chip', () => {
+  it('no analyzer link while lookups are off (1.2.0): plain "mesh 33" text', () => {
+    render(
+      <DeliveryChip
+        label={sentLabel({ type: 'CHAN', acked: 2 }, rec({ url: null }))}
+        onOpen={null}
+      />
+    );
+    const plain = screen.getByTestId('mesh-heard-link');
+    expect(plain).toHaveTextContent('mesh 33');
+    expect(plain.tagName).toBe('SPAN');
+    expect(plain).not.toHaveAttribute('href');
+    expect(plain.querySelector('svg')).toBeNull();
+  });
+
   it('"mesh 33" opens the analyzer page in a new tab; the echoes open the breakdown', () => {
     const onOpen = vi.fn();
     render(<DeliveryChip label={sentLabel({ type: 'CHAN', acked: 2 }, rec())} onOpen={onOpen} />);
@@ -107,6 +121,8 @@ describe('the chip', () => {
     expect(link).toHaveAttribute('target', '_blank');
     expect(link).toHaveAttribute('rel', 'noopener noreferrer');
     expect(link).toHaveAccessibleName(/Seen 33 times on the mesh analyzer \(opens in a new tab\)/);
+    // The external-link cue sits inside the link, hidden from screen readers.
+    expect(link.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
     fireEvent.click(link);
     expect(onOpen).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: /2 echoes heard.*Show delivery details/ }));
@@ -225,6 +241,8 @@ describe('Settings > Mesh analyzer', () => {
     const text = container.textContent ?? '';
     expect(text).toContain('One switch for this whole server');
     expect(text).toContain('bot replies included');
-    expect(text).toContain('packet’s short hash and this server’s IP address');
+    expect(text).toContain(
+      'packet’s short hash (a node page or search: the node’s key or the name searched) and this'
+    );
   });
 });

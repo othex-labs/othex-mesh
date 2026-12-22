@@ -1,7 +1,13 @@
 """Othex: read-only proxy to the public MeshCore analyzer (CoreScope).
 
 Looks up how a packet was heard across the wider mesh and finds nodes by key
-prefix. Found results are cached in memory for 10 minutes, "not found" for
+prefix. Every lookup first checks the "analyzer lookups" switch (Settings >
+Mesh analyzer, stored by ``app.othex.meshheard``; it ships off): while it is
+off nothing is asked, not even from the cache, and the answer says so
+(``lookups_off``) instead of failing. Lookups are GET requests for a packet
+hash or a search text only; nothing from our radio is ever sent.
+
+Found results are cached in memory for 10 minutes, "not found" for
 30 seconds (a packet may reach the analyzer a moment later); the analyzer
 answers an unknown packet with HTTP 404, which is "not found", not a failure.
 Any failure
@@ -9,7 +15,8 @@ Any failure
 as an error object without the result fields) fails soft and is not cached: an
 empty result with available=False, so the UI can say "analyzer unavailable" and
 carry on. Bodies are capped at MAX_RESPONSE_BYTES and each lookup has an
-overall deadline.
+overall deadline. A switch-off stops every lookup still on the way before it
+answers: one still connecting sends nothing, and it answers ``lookups_off``.
 """
 
 from __future__ import annotations
@@ -43,10 +50,17 @@ _HASH_RE = re.compile(r"^[0-9a-fA-F]{8,64}$")
 _SEARCH_RE = re.compile(r"^[0-9A-Za-z _.\-]{1,64}$")
 _KEY_RE = re.compile(r"^[0-9a-f]{1,64}$")
 
+LOOKUPS_OFF_DETAIL = "Analyzer lookups are off. Turn them on in Settings > Mesh analyzer."
+
 _cache: dict[str, tuple[float, float, Any]] = {}  # key -> (stored, ttl, value)
 
 # Tests set an httpx.MockTransport here.
 _transport: httpx.AsyncBaseTransport | None = None
+
+# Lookups on the way: a switch-off stops them (``stop_lookups``) before it answers.
+_in_flight: set[asyncio.Task] = set()
+# _get_json's answer for a lookup a switch-off stopped.
+STOPPED: Any = object()
 
 
 def _now() -> float:
@@ -77,6 +91,28 @@ def _cache_put(key: str, value: Any, ttl: float = CACHE_SECONDS) -> None:
         oldest = min(_cache, key=lambda k: _cache[k][0])
         _cache.pop(oldest, None)
     _cache[key] = (_now(), ttl, value)
+
+
+async def lookups_on() -> bool:
+    """The one switch for every analyzer lookup; off when it cannot be read."""
+    from app.othex import meshheard
+
+    try:
+        return await meshheard.lookups_enabled()
+    except Exception:  # noqa: BLE001 - unsure means off
+        logger.debug("Othex: analyzer switch unreadable; lookups stay off", exc_info=True)
+        return False
+
+
+def lookups_off_answer(answer: dict) -> dict:
+    """``answer`` (an empty result) marked as "lookups are off": nothing was asked."""
+    return {
+        **answer,
+        "available": False,
+        "skipped": True,
+        "lookups_off": True,
+        "detail": LOOKUPS_OFF_DETAIL,
+    }
 
 
 class _TooLarge(Exception):
@@ -116,13 +152,36 @@ async def _fetch_json(path: str, params: dict | None) -> Any | None:
     return json.loads(body)
 
 
-async def _get_json(path: str, params: dict | None = None) -> Any | None:
-    """GET BASE_URL+path. Returns parsed JSON, or None on any failure."""
+async def _fetch_bounded(path: str, params: dict | None) -> Any | None:
     try:
         return await asyncio.wait_for(_fetch_json(path, params), DEADLINE_SECONDS)
     except (httpx.HTTPError, ValueError, RecursionError, TimeoutError, _TooLarge) as exc:
         logger.info("Analyzer %s unavailable: %s", path, exc.__class__.__name__)
         return None
+
+
+async def _get_json(path: str, params: dict | None = None) -> Any | None:
+    """GET BASE_URL+path. Returns parsed JSON, None on any failure, or STOPPED
+    when a switch-off stopped it on the way."""
+    task = asyncio.ensure_future(_fetch_bounded(path, params))
+    _in_flight.add(task)
+    task.add_done_callback(_in_flight.discard)
+    try:
+        return await task
+    except asyncio.CancelledError:
+        current = asyncio.current_task()
+        if not task.cancelled() or (current is not None and current.cancelling()):
+            raise  # the caller itself was cancelled
+        return STOPPED
+
+
+async def stop_lookups() -> None:
+    """Stop every lookup on the way and wait until they are stopped (a switch-off:
+    one still connecting never sends its request)."""
+    while tasks := [t for t in _in_flight if not t.done()]:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 # The analyzer is a third-party service: keep only the expected JSON types.
@@ -175,7 +234,8 @@ async def lookup_packet(
     """How the wider mesh heard a packet. ``fresh`` skips the cached answer
     (the result is still cached for other callers). ``gate`` is asked right
     before the request, with no wait in between; False sends nothing and
-    answers ``{"skipped": True, ...}``."""
+    answers ``{"skipped": True, ...}``. With the lookups switch off nothing is
+    asked and the answer also carries ``lookups_off``."""
     h = (packet_hash or "").strip().lower()
     empty = {
         "available": False,
@@ -187,6 +247,8 @@ async def lookup_packet(
     }
     if not _HASH_RE.match(h):
         return {**empty, "available": True, "error": "invalid hash"}
+    if not await lookups_on():
+        return lookups_off_answer(empty)
     key = f"packet:{h}"
     cached = None if fresh else _cache_get(key)
     if cached is not None:
@@ -194,6 +256,8 @@ async def lookup_packet(
     if gate is not None and not gate():
         return {**empty, "skipped": True}
     data = await _get_json(f"/api/packets/{h}")
+    if data is STOPPED:
+        return lookups_off_answer(empty)
     # Not cached, so a later try can succeed. "packet" must be there (an
     # object, or null when not found); an error object has no such field.
     if not isinstance(data, dict) or "packet" not in data:
@@ -227,11 +291,15 @@ async def search_nodes(search: str) -> dict:
     empty = {"available": False, "search": q, "nodes": []}
     if not _SEARCH_RE.match(q):
         return {**empty, "available": True, "error": "invalid search"}
+    if not await lookups_on():
+        return lookups_off_answer(empty)
     key = f"nodes:{q.lower()}"
     cached = _cache_get(key)
     if cached is not None:
         return cached
     data = await _get_json("/api/nodes", {"search": q})
+    if data is STOPPED:
+        return lookups_off_answer(empty)
     # A list, or an object with a "nodes" list; anything else is not cached.
     raw = data.get("nodes") if isinstance(data, dict) else data
     if not isinstance(raw, list):

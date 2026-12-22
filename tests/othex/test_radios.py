@@ -12,6 +12,8 @@ import importlib
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
@@ -828,7 +830,8 @@ def test_slot_state_needs_the_full_empty_form():
     zero, key = bytes(16), b"\x01" * 16
     assert radios._slot_state({"channel_name": "", "channel_secret": zero}) == "empty"
     assert radios._slot_state({"channel_name": "#x", "channel_secret": key}) == "occupied"
-    assert radios._slot_state({"channel_name": "", "channel_secret": key}) == "unknown"
+    assert radios._slot_state({"channel_name": "", "channel_secret": key}) == "occupied"
+    assert radios._slot_state({"channel_name": "", "channel_secret": b"\x01" * 5}) == "unknown"
     assert radios._slot_state({"channel_name": "#x", "channel_secret": zero}) == "unknown"
     assert radios._slot_state({"channel_name": "", "channel_secret": bytes(15)}) == "unknown"
     assert radios._slot_state({"channel_name": None, "channel_secret": zero}) == "unknown"
@@ -842,8 +845,8 @@ async def test_answer_for_another_slot_or_half_empty_slot_is_unknown(profile):
     def odd(code, f):
         if code == 31 and f[1] == 4:  # a late answer for slot 5
             return [bytes([18, 5]) + bytes(32) + bytes(16)]
-        if code == 31 and f[1] == 6:  # no name but a secret: not the empty form
-            return [bytes([18, 6]) + bytes(32) + b"\x07" * 16]
+        if code == 31 and f[1] == 6:  # a name but no secret: not the empty form
+            return [bytes([18, 6]) + b"odd".ljust(32, b"\0") + bytes(16)]
         return real(code, f)
 
     fl.radio._dispatch = odd
@@ -854,6 +857,530 @@ async def test_answer_for_another_slot_or_half_empty_slot_is_unknown(profile):
     assert sec.drain_stopped and len(fl.radio.queue) == 3
     slot, _, _ = sec.runtime.plan_channel_send_slot("AB" * 16)
     assert slot == 5
+
+
+async def test_a_key_without_a_name_is_a_channel(profile):
+    from app.repository import ChannelRepository
+
+    fl = await profile.new_link(7)
+    real = fl.radio._dispatch
+
+    def nameless(code, f):
+        if code == 31 and f[1] == 6:
+            return [bytes([18, 6]) + bytes(32) + b"\x07" * 16]
+        return real(code, f)
+
+    fl.radio._dispatch = nameless
+    sec = profile.links[await add_ready(profile, "Truck", fl)]
+    assert sec.slot_by_key["07" * 16] == 6 and not sec.slot_unknown
+    assert not sec.drain_stopped and fl.radio.queue == []  # its queue is read
+    assert (await ChannelRepository.get_by_key("07" * 16)).name == "Unnamed 0707"
+
+
+async def _cleared_as_main_radio(fl: FakeLink, slots: dict[int, str]) -> SimpleNamespace:
+    """The radio was the main one: its slots were cleared with messages left in the queue."""
+    from app.othex import channel_slots
+    from app.repository import ChannelRepository
+
+    was = SimpleNamespace(self_info={"public_key": fl.radio.pub.hex()})
+    for idx, key in slots.items():
+        await ChannelRepository.upsert(key=key, name=f"Crew {idx}")
+        fl.radio._queue_channel(idx, -20, "Heron 2", f"for slot {idx}", 1300 + idx, [])
+    await channel_slots.save(was, slots)
+    return was
+
+
+async def _filed(text: str) -> list[str]:
+    from app.repository import MessageRepository
+
+    rows = await MessageRepository.get_all(msg_type="CHAN")
+    return [m.conversation_key for m in rows if m.text == text]
+
+
+async def _kept_aside() -> list[tuple[int, str]]:
+    from app.othex import channel_slots
+
+    async with channel_slots._db().readonly() as conn:
+        async with conn.execute("SELECT slot, text FROM othex_unplaced ORDER BY id") as cur:
+            return [(r[0], r[1]) for r in await cur.fetchall()]
+
+
+async def test_a_radio_that_was_the_main_one_mixes_no_queued_channels(profile):
+    crew, club, now_there = "A7" * 16, "B8" * 16, "C9" * 16
+    fl = await profile.new_link(7)
+    await _cleared_as_main_radio(fl, {5: crew, 6: club})
+    real = fl.radio._dispatch
+
+    def loaded_since(code, f):  # another app gave slot 6 to a channel of its own
+        if code == 31 and f[1] == 6:
+            return [bytes([18, 6]) + b"theirs".ljust(32, b"\0") + bytes.fromhex(now_there)]
+        return real(code, f)
+
+    fl.radio._dispatch = loaded_since
+    sec = profile.links[await add_ready(profile, "Truck", fl)]
+    assert not sec.drain_stopped and sec.drained == 5 and fl.radio.queue == []
+    # empty, or from either of two channels: in none, and kept
+    assert await _filed("Heron 2: for slot 5") == await _filed("Heron 2: for slot 6") == []
+    assert await _kept_aside() == [(5, "Heron 2: for slot 5"), (6, "Heron 2: for slot 6")]
+    # read out: the slot is free for a send again, after the others
+    assert sec.slots_held == {}
+    taken = [sec.runtime.plan_channel_send_slot(f"{i:02X}" * 16)[0] for i in range(1, 4)]
+    assert taken == [4, 7, 5]
+
+
+async def test_an_extra_radio_leaves_the_slots_saved_for_the_main_one(profile):
+    """Both have one identity, and the main one still has messages in its queue."""
+    from app.othex import channel_slots
+
+    crew = "A7" * 16
+    fl = await profile.new_link(7)
+    main = await _cleared_as_main_radio(fl, {5: crew})
+    waiting, fl.radio.queue = fl.radio.queue, []
+    sec = profile.links[await add_ready(profile, "Truck", fl)]
+    assert not sec.drain_stopped and sec.slots_held == {} and sec.slots_before == {}
+    assert await channel_slots.load(main) == {5: crew}
+    # later the main radio is moved to this very connection, its slot given to another
+    # channel by an app of its own
+    theirs = bytes([18, 5]) + b"theirs".ljust(32, b"\0") + bytes.fromhex("C9" * 16)
+    real, fl.radio.queue, before = fl.radio._dispatch, waiting, sec.mc
+    fl.radio._dispatch = lambda code, f: [theirs] if code == 31 and f[1] == 5 else real(code, f)
+    before.connection_manager.connection.transport.abort()
+    await until(lambda: sec.mc is not before and sec.ready, 15, "the next connection")
+    assert fl.radio.queue == [] and await _filed("Heron 2: for slot 5") == []
+    assert await _kept_aside() == [(5, "Heron 2: for slot 5")]
+
+
+async def _raw_told(key: str, text: str, sent: int) -> None:
+    """The raw packet of a message was heard and stored in its channel."""
+    from app.repository import MessageRepository, RawPacketRepository
+
+    packet, _ = await RawPacketRepository.create(text.encode(), sent)
+    message = await MessageRepository.create(
+        msg_type="CHAN", text=text, conversation_key=key, sender_timestamp=sent, received_at=sent
+    )
+    assert message is not None
+    await RawPacketRepository.mark_decrypted(packet, message)
+
+
+@pytest.mark.parametrize("raw_told", [False, True])
+@pytest.mark.parametrize("saved", ["before", "after", "never"])
+async def test_a_message_of_a_slot_used_and_cleared_mixes_no_channels(
+    profile, monkeypatch, saved, raw_told
+):
+    """A private channel is put on an extra radio and cleared again; its last message is
+    still in the queue when the link drops. The slot may be saved for Public."""
+    from app.channel_constants import PUBLIC_CHANNEL_KEY
+    from app.config import settings
+    from app.othex import channel_slots, readonly
+    from tests.othex import test_chanradio as ch
+
+    monkeypatch.setattr(settings, "othex_protect_radio", True)
+    monkeypatch.setattr(settings, "radio_read_only", False)
+    readonly.install_command_guard()
+    private, text = "C9" * 16, "Heron 2: private"
+    fl = await profile.new_link(7, read_only=False)
+    main = SimpleNamespace(self_info={"public_key": fl.radio.pub.hex()})
+    if saved == "before":
+        await channel_slots.save(main, {5: PUBLIC_CHANNEL_KEY})
+    rid = await add_ready(profile, "Truck", fl)
+    sec = profile.links[rid]
+    assert await channel_slots.in_doubt(main) is (saved == "before")
+    await ch.add_channel("Crew", private)
+    await ch.add_channel("Public", PUBLIC_CHANNEL_KEY)
+    fl.radio.channels[4] = fake.Channel("x", bytes([1] * 16))
+    async with ch.client() as client:
+        slot = (await ch.plan(client, private, rid)).json()["slot"]
+        fl.radio.channels[4] = None
+        assert slot == 5 and (await ch.put(client, private, 5, rid)).status_code == 200
+        assert (await ch.clear(client, private, 5, rid)).status_code == 200
+    if saved == "after":  # by another radio with this identity
+        await channel_slots.save(main, {5: PUBLIC_CHANNEL_KEY})
+    if raw_told:
+        await _raw_told(private, text, 1400)
+    fl.radio._queue_channel(5, -20, "Heron 2", "private", 1400, [])
+    fl.radio._queue_channel(0, -20, "Heron 2", "goes on", 1401, [])
+    # connected anew, also under a new row
+    if saved == "after":
+        await profile.remove(rid)
+        sec = profile.links[await add_ready(profile, "Truck again", fl)]
+    else:
+        before = sec.mc
+        before.connection_manager.connection.transport.abort()
+        await until(lambda: sec.mc is not before and sec.ready, 15, "the next connection")
+    assert fl.radio.queue == [] and not sec.drain_stopped
+    assert len(await _filed("Heron 2: goes on")) == 1
+    assert await _filed(text) == ([private] if raw_told else [])
+    if not raw_told:
+        assert await _kept_aside() == [(5, text)]
+
+
+@pytest.mark.parametrize("raw_told", [False, True])
+async def test_the_main_radio_doubts_a_slot_it_had_as_an_extra_one(profile, monkeypatch, raw_told):
+    from app import radio_sync
+    from app.channel_constants import PUBLIC_CHANNEL_KEY
+    from app.config import settings
+    from app.othex import channel_slots
+    from app.othex.queue_tap import open_tap
+    from app.radio import radio_manager
+
+    text = "Heron 2: private"
+    mc = MagicMock(self_info={"public_key": "ab" * 32})
+    await channel_slots.save(mc, {5: PUBLIC_CHANNEL_KEY})
+    await channel_slots.note_extra(mc)  # connected as an extra radio in between
+    if raw_told:
+        await radio_sync.ChannelRepository.upsert(key="C9" * 16, name="Crew")
+        await _raw_told("C9" * 16, text, 1400)
+    monkeypatch.setattr(radio_manager, "_meshcore", mc)
+    monkeypatch.setattr(settings, "othex_protect_radio", False)
+    monkeypatch.setattr(settings, "radio_read_only", False)
+    tap = open_tap(mc)
+    await radio_sync._othex_recall(mc, tap)
+    radio_sync._othex_note_slot(mc, tap, 5, "empty", None)
+    # no send gives it to Public either: the next connect would take it for that
+    assert radio_manager.plan_channel_send_slot(PUBLIC_CHANNEL_KEY)[0] != 5
+    placed = await radio_sync._othex_place_queued(mc, tap, 5, text, 1400)
+    assert placed == (None, None, True)
+    if not raw_told:
+        assert await _kept_aside() == [(5, text)]
+    tap.close()
+    await channel_slots.forget(mc)  # read out: what is saved from now on counts
+    await channel_slots.save(mc, {5: PUBLIC_CHANNEL_KEY})
+    assert not await channel_slots.in_doubt(mc)
+
+
+@pytest.mark.parametrize("told", [None, "A7" * 16])
+@pytest.mark.parametrize("how", ["late", "reconnect", "halted", "moved"])
+async def test_a_send_never_gives_its_channel_to_an_older_message(profile, monkeypatch, how, told):
+    """Slot 5 is empty at the connect, but a message in the queue names it: it is from a
+    channel nobody knows any more, not from the one a send loads there meanwhile."""
+    from app import radio_sync
+    from app.config import settings
+    from app.othex import channel_slots, queue_tap
+    from app.repository import ChannelRepository
+
+    monkeypatch.setattr(settings, "othex_protect_radio", False)
+    monkeypatch.setattr(settings, "radio_read_only", False)
+    monkeypatch.setattr(queue_tap, "REPLY_TIMEOUT", 0.05)
+    monkeypatch.setattr(queue_tap, "LATE_REPLY", 0.05)
+    monkeypatch.setattr(queue_tap, "FINISH_DELAY", 0.4)
+    club, text = "D4" * 16, "Heron 2: for the crew only"
+    await ChannelRepository.upsert(key=club, name="Club")
+    if told:
+        await ChannelRepository.upsert(key=told, name="Crew")
+        await _raw_told(told, text, 1400)
+    fl = await profile.new_link(7)
+    fl.radio.queue = []
+    fl.radio._queue_channel(5, -20, "Heron 2", "for the crew only", 1400, [])
+    real, state = fl.radio._dispatch, {"silent": True, "loaded": False}
+
+    def odd(code, f):
+        if code == 10 and state["silent"]:
+            return []
+        if code == 31 and f[1] == 4 and how == "halted" and state["silent"]:
+            return [bytes([1, 2])]  # one slot not read: the queue is left alone
+        if code == 31 and f[1] == 5 and state["loaded"]:
+            name = b"Club".ljust(32, b"\0")
+            return [bytes([18, 5]) + name + bytes.fromhex(club)]
+        return real(code, f)
+
+    fl.radio._dispatch = odd
+    if how == "halted":
+        monkeypatch.setattr(radios.SecondaryLink, "_read_slot", _never_reads(4, state))
+    rid = await add_ready(profile, "Truck", fl)
+    sec = profile.links[rid]
+    assert sec.queue_unread and sec.drain_stopped is (how == "halted")
+    async with sec.op_lock:
+        sec.slot_empty -= {4, 7}  # so the send takes the one the message names
+        await radio_sync.othex_slots_before_send(sec.runtime, sec.mc, club)
+        assert sec.runtime.plan_channel_send_slot(club) == (5, True, None)
+        sec.runtime.note_channel_slot_loaded(club, 5)
+        state["loaded"] = True
+    assert await channel_slots.filled(sec.mc) == {5}
+    before = sec.mc
+    if how == "moved":  # it is the main radio now
+        await profile.remove(rid)
+        main = MagicMock(self_info=before.self_info, spec=["self_info", "subscribe"])
+        assert await channel_slots.filled(main) == {5}
+        return
+    state["silent"] = False
+    if how != "late":
+        before.connection_manager.connection.transport.abort()
+        await until(lambda: sec.mc is not before and sec.ready, 15, "the next connection")
+    await until(lambda: not fl.radio.queue and not sec.queue_unread, 10, "the queue")
+    assert await _filed(text) == ([told] if told else [])
+    if not told:
+        assert await _kept_aside() == [(5, text)]
+    assert await channel_slots.filled(sec.mc) == set() == sec.slots_filled
+
+
+async def test_a_radio_pointed_at_another_ones_address_starts_over(profile, monkeypatch):
+    """Two radios with one identity. One has read out its queue; pointed at the other, it
+    meets a queue nobody read, with slot 5 given to a channel meanwhile."""
+    from app import radio_sync
+    from app.config import settings
+    from app.othex import channel_slots, queue_tap
+    from app.repository import ChannelRepository
+
+    monkeypatch.setattr(settings, "othex_protect_radio", False)
+    monkeypatch.setattr(settings, "radio_read_only", False)
+    monkeypatch.setattr(queue_tap, "REPLY_TIMEOUT", 0.05)
+    monkeypatch.setattr(queue_tap, "LATE_REPLY", 0.05)
+    club, text = "D4" * 16, "Heron 2: for the crew only"
+    await ChannelRepository.upsert(key=club, name="Club")
+    a, b = await profile.new_link(7), await profile.new_link(7)
+    a.radio.queue = []
+    b.radio.queue = []
+    a.radio._queue_channel(5, -20, "Heron 2", "for the crew only", 1400, [])
+    real, state = a.radio._dispatch, {"silent": True, "loaded": False}
+
+    def odd(code, f):
+        if code == 10 and state["silent"]:
+            return []
+        if code == 31 and f[1] == 5 and state["loaded"]:
+            name = b"Club".ljust(32, b"\0")
+            return [bytes([18, 5]) + name + bytes.fromhex(club)]
+        return real(code, f)
+
+    a.radio._dispatch = odd
+    first = await add_ready(profile, "Truck", a)
+    sec = profile.links[first]
+    async with sec.op_lock:
+        sec.slot_empty -= {4, 7}
+        await radio_sync.othex_slots_before_send(sec.runtime, sec.mc, club)
+        assert sec.runtime.plan_channel_send_slot(club) == (5, True, None)
+        sec.runtime.note_channel_slot_loaded(club, 5)
+        state["loaded"] = True
+    second = await add_ready(profile, "Desk", b)
+    assert profile.links[second].mc.self_info["public_key"] == sec.mc.self_info["public_key"]
+    assert await channel_slots.filled(profile.links[second].mc) == set()  # read out
+    await profile.remove(first)
+    state["silent"] = False
+    await profile.update(second, port=a.port)
+    link = profile.links[second]
+    await until(lambda: link.ready and not link.queue_unread, 15, "the other radio")
+    assert not a.radio.queue and await _filed(text) == []
+    assert await _kept_aside() == [(5, text)]
+    assert await channel_slots.filled(link.mc) == set()
+
+
+def _never_reads(slot: int, state: dict):
+    real = radios.SecondaryLink._read_slot
+
+    async def read(self, idx):
+        if idx == slot and state["silent"]:
+            return "unknown", None
+        return await real(self, idx)
+
+    return read
+
+
+async def test_an_extra_radio_reads_nothing_before_its_slots_are_in_doubt(profile, monkeypatch):
+    from app.othex import channel_slots
+
+    note = AsyncMock(side_effect=[OSError("full"), None])
+    monkeypatch.setattr(channel_slots, "note_extra", note)
+    fl = await profile.new_link(7)
+    await _cleared_as_main_radio(fl, {5: "A7" * 16})
+    await add_ready(profile, "Truck", fl)  # the connect is tried again
+    assert note.await_count == 2 and fl.radio.queue == []
+    assert await _kept_aside() == [(5, "Heron 2: for slot 5")]
+
+
+async def test_text_alone_does_not_tell_the_channel(profile):
+    from app.othex import channel_slots
+    from app.repository import ChannelRepository, MessageRepository
+
+    await ChannelRepository.upsert(key="A7" * 16, name="Crew")
+    await MessageRepository.create(
+        msg_type="CHAN",
+        text="Rowan: hi",
+        conversation_key="A7" * 16,
+        sender_timestamp=9,
+        received_at=9,
+    )
+    assert await channel_slots.stored_under("Rowan: hi", 9) is None  # no raw packet
+    await _raw_told("A7" * 16, "Rowan: hello", 9)
+    assert await channel_slots.stored_under("Rowan: hello", 9) == "A7" * 16
+    assert await channel_slots.stored_under("Rowan: hello", 8) is None
+
+
+async def test_a_moved_radio_whose_slot_went_to_another_channel_mixes_none(profile):
+    """The main radio, connected as an extra one before the main connection is up."""
+    from app.othex import channel_slots
+
+    crew, public = "A7" * 16, "C9" * 16
+    fl = await profile.new_link(7)
+    main = await _cleared_as_main_radio(fl, {6: crew})
+    real = fl.radio._dispatch
+    fl.radio._dispatch = lambda code, f: (
+        [bytes([18, 6]) + b"theirs".ljust(32, b"\0") + bytes.fromhex(public)]
+        if code == 31 and f[1] == 6
+        else real(code, f)
+    )
+    sec = profile.links[await add_ready(profile, "Truck", fl)]
+    assert fl.radio.queue == [] and not sec.drain_stopped
+    assert await _filed("Heron 2: for slot 6") == []
+    assert await _kept_aside() == [(6, "Heron 2: for slot 6")]
+    assert await channel_slots.load(main) == {6: crew}
+
+
+@pytest.mark.parametrize("denied", [0, 1, 2, 3, 4])
+async def test_a_slot_that_answers_late_is_compared_with_what_it_held(profile, denied):
+    """Denied at the connect, and with another channel once its message is read."""
+    crew, now_there = "A7" * 16, "C9" * 16
+    fl = await profile.new_link(7)
+    await _cleared_as_main_radio(fl, {6: crew})
+    real, left = fl.radio._dispatch, [denied]
+
+    def odd(code, f):
+        if code == 31 and f[1] == 6:
+            if left[0]:
+                left[0] -= 1
+                return [bytes([1, 2])]
+            return [bytes([18, 6]) + b"theirs".ljust(32, b"\0") + bytes.fromhex(now_there)]
+        return real(code, f)
+
+    fl.radio._dispatch = odd
+    profile.links[await add_ready(profile, "Truck", fl)]
+    assert await _filed("Heron 2: for slot 6") == []
+
+
+@pytest.mark.parametrize("after", [None, 0.01, 0.4])
+async def test_an_extra_radio_stores_the_message_that_comes_in_as_it_is_let_go(profile, after):
+    from app.othex.queue_tap import open_tap
+    from app.othex.teardown import asks_of
+
+    fl = await profile.new_link(7)
+    link = profile.links[await add_ready(profile, "Truck", fl)]
+    idx, key = next(iter(link.key_by_slot.items()))
+    open_tap(link.mc, {idx: key})
+    asks_of(link.mc.dispatcher).note()  # asked for, not answered yet
+    sent = bytes([0x08, idx, 0xFF, 0]) + (1303).to_bytes(4, "little") + b"Heron: parting"
+    frame = b"\x3e" + len(sent).to_bytes(2, "little") + sent
+    cx = link.mc.connection_manager.connection
+    if after is None:
+        cx.handle_rx(frame)
+    else:
+        asyncio.get_running_loop().call_later(after, cx.handle_rx, frame)
+    await asyncio.wait_for(link.stop(), 4)
+    assert len(await _filed("Heron: parting")) == 1
+
+
+async def test_an_extra_radio_let_go_in_its_first_read_stores_the_message(profile):
+    fl = await profile.new_link(7)
+    real, asked = fl.radio._dispatch, []
+
+    def slow(code, f):
+        mcs = [sec.mc for sec in profile.links.values()]
+        if code == 10 and any(getattr(mc, "_auto_fetch_running", False) for mc in mcs):
+            if not asked:
+                fl.radio._queue_channel(0, -20, "Heron", "parting", 1303, [])
+                sent = fl.radio.queue.pop()
+                asyncio.get_running_loop().call_later(0.4, fl.radio.push, sent)
+            asked.append(code)
+            return []
+        return real(code, f)
+
+    fl.radio._dispatch = slow
+    rid = (await profile.add("Truck", "tcp", "127.0.0.1", fl.port))["id"]
+    await until(lambda: asked, 15, "the first read")
+    await asyncio.wait_for(profile.links[rid].stop(), 6)
+    assert len(await _filed("Heron: parting")) == 1
+
+
+async def test_an_extra_radio_let_go_before_a_slot_was_read_keeps_its_message_aside(profile):
+    from app.othex.queue_tap import open_tap
+
+    fl = await profile.new_link(7)
+    real = fl.radio._dispatch
+    fl.radio._dispatch = lambda code, f: (
+        [bytes([1, 2])] if code == 31 and f[1] == 6 else real(code, f)
+    )
+    sec = profile.links[await add_ready(profile, "Truck", fl)]
+    tap = open_tap(sec.mc, dict(sec.key_by_slot))
+    sent = bytes([0x08, 6, 0xFF, 0]) + (1303).to_bytes(4, "little") + b"Heron: parting"
+    sec.mc.connection_manager.connection.handle_rx(b"\x3e" + len(sent).to_bytes(2, "little") + sent)
+    await until(lambda: tap.events, 5, "the message")
+    await asyncio.wait_for(sec.stop(), 6)
+    assert await _filed("Heron: parting") == []
+    assert await _kept_aside() == [(6, "Heron: parting")]
+
+
+async def test_a_close_cancelled_half_way_loses_no_message(profile, monkeypatch):
+    from app.othex.queue_tap import open_tap
+
+    fl = await profile.new_link(7)
+    sec = profile.links[await add_ready(profile, "Truck", fl)]
+    idx, key = next(iter(sec.key_by_slot.items()))
+    tap = open_tap(sec.mc, {idx: key})
+    real, storing = sec._store_queued, asyncio.Event()
+
+    async def slow(event):
+        storing.set()
+        await asyncio.sleep(0.2)
+        return await real(event)
+
+    monkeypatch.setattr(sec, "_store_queued", slow)
+    for n in (1, 2):
+        sent = bytes([0x08, idx, 0xFF, 0]) + (1300 + n).to_bytes(4, "little")
+        sent += f"Heron: parting {n}".encode()
+        frame = b"\x3e" + len(sent).to_bytes(2, "little") + sent
+        sec.mc.connection_manager.connection.handle_rx(frame)
+    await until(lambda: len(tap.events) == 2, 5, "the messages")
+    closing = asyncio.create_task(sec._close())
+    await asyncio.wait_for(storing.wait(), 5)
+    closing.cancel()
+    await asyncio.gather(closing, return_exceptions=True)
+    await asyncio.wait_for(sec.stop(), 8)
+    assert [len(await _filed(f"Heron: parting {n}")) for n in (1, 2)] == [1, 1]
+
+
+async def test_no_send_gets_a_slot_the_queue_may_still_name(profile, monkeypatch):
+    from app.othex import channel_slots
+
+    crew = "A7" * 16
+    fl = await profile.new_link(7)
+    was = await _cleared_as_main_radio(fl, {4: crew})
+    fl.radio.queue.insert(0, fl.radio.queue.pop())  # its message comes first
+    real = radios.SecondaryLink._store_channel
+
+    async def store(self, payload):
+        return payload.get("channel_idx") != 1 and await real(self, payload)
+
+    monkeypatch.setattr(radios.SecondaryLink, "_store_channel", store)
+    sec = profile.links[await add_ready(profile, "Truck", fl)]
+    # one message could not be stored: the rest stays on the radio, and may name slot 4
+    assert sec.drain_stopped and fl.radio.queue
+    assert await _kept_aside() == [(4, "Heron 2: for slot 4")]
+    assert await channel_slots.load(was) == {4: crew}
+    assert sec.runtime.plan_channel_send_slot("AB" * 16)[0] == 5
+
+
+async def test_a_cleared_slot_that_does_not_answer_keeps_the_queue(profile):
+    fl = await profile.new_link(7)
+    await _cleared_as_main_radio(fl, {9: "A7" * 16})  # past the slots the radio reports
+    real = fl.radio._dispatch
+    fl.radio._dispatch = lambda code, f: (
+        [bytes([1, 3])] if code == 31 and f[1] == 9 else real(code, f)
+    )
+    sec = profile.links[await add_ready(profile, "Truck", fl)]
+    assert sec.drain_stopped and len(fl.radio.queue) == 4 and 9 in sec.slot_unknown
+
+
+async def test_an_extra_radio_tells_the_channel_of_its_own_held_messages_only(profile):
+    """Taken off the radio while its slot was not known; radios may share an identity."""
+    from app.othex import channel_slots
+
+    fl = await profile.new_link(7)
+    main = MagicMock(self_info={"public_key": fl.radio.pub.hex()})
+    channel_slots.note_connection(main)
+    sec = profile.links[await add_ready(profile, "Truck", fl)]
+    before = sec.mc
+    before.connection_manager.connection.transport.abort()
+    await until(lambda: sec.mc is not before and sec.ready, 15, "the next connection")
+    assert channel_slots.slot_of_radio_that_left(before, 0) == sec.key_by_slot[0]
+    assert channel_slots.slot_of_radio_that_left(before, 6) == channel_slots.FREE
+    assert channel_slots.slot_of_radio_that_left(main, 0) == ""
 
 
 async def test_planned_slot_is_pending_until_the_write_is_confirmed(profile):
@@ -1096,3 +1623,84 @@ async def test_heard_migration_recovers_rows_left_in_the_old_table(profile, test
     assert await _heard_sql(test_db) == ["othex_message_heard"]
     rows = await radio_store.heard_for_messages([5, 7])
     assert len(rows[5]) == 1 and [r["kind"] for r in rows[7]] == ["received"]
+
+
+@pytest.mark.parametrize("main", [False, True])
+async def test_a_local_radio_hearing_our_send_counts_in_the_stats(monkeypatch, main):
+    from app.othex import meshobs
+
+    offered: list[tuple[dict, int | None]] = []
+
+    async def own(_raw):
+        return 42
+
+    async def noop(*_a, **_k):
+        return None
+
+    monkeypatch.setattr(radios, "own_send_heard_locally", own)
+    monkeypatch.setattr(radios, "record_heard", noop)
+    monkeypatch.setattr(radios.manager, "note_seen", noop)
+    monkeypatch.setattr(radios.manager, "primary_id", 1)
+    monkeypatch.setattr(
+        meshobs, "offer", lambda data: offered.append((data, meshobs.current_radio.get()))
+    )
+    raw = bytes.fromhex("1500aabbcc")
+    assert await radios.heard_own_send(1 if main else 7, raw, 9.5, -60)
+    ((data, radio),) = offered
+    assert data["data"] == raw.hex() and data["snr"] == 9.5 and data["rssi"] == -60
+    assert radio == (None if main else 7)
+    assert meshobs.current_radio.get() is None  # put back
+
+
+async def test_a_queue_cut_short_is_finished_before_the_fetcher_starts(profile, monkeypatch):
+    from app.othex import queue_tap
+
+    monkeypatch.setattr(queue_tap, "REPLY_TIMEOUT", 0.1)
+    monkeypatch.setattr(queue_tap, "LATE_REPLY", 0.1)
+    monkeypatch.setattr(queue_tap, "SILENT_ASKS", 1)
+    monkeypatch.setattr(queue_tap, "FINISH_DELAY", 0.5)
+    fl = await profile.new_link(7)
+    real, silent = fl.radio._dispatch, [1]
+
+    def quiet_once(code, f):
+        if code == 10 and silent:
+            silent.pop()
+            return []
+        return real(code, f)
+
+    fl.radio._dispatch = quiet_once
+    rid = await add_ready(profile, "Truck", fl)
+    sec = profile.links[rid]
+    assert sec.drained == 0 and not sec.drain_stopped
+    assert getattr(sec.mc, "_auto_fetch_subscription", None) is None
+    await until(lambda: getattr(sec.mc, "_auto_fetch_subscription", None), 10, "live")
+    assert sec.drained == 3 and not fl.radio.queue
+    assert queue_tap.queue_tap(sec.mc) is None
+
+
+async def test_a_message_taken_off_a_radio_that_left_is_stored(profile, monkeypatch, test_db):
+    from meshcore.events import Event, EventType
+
+    from app.othex import push_alerts, queue_tap
+
+    fl = await profile.new_link(7)
+    rid = await add_ready(profile, "Truck", fl)
+    sec = profile.links[rid]
+    mc, slot = sec.mc, next(iter(sec.key_by_slot))
+    key = sec.key_by_slot[slot]
+    tap = queue_tap.open_tap(mc, sec.key_by_slot)
+    # a send wrote another channel into that slot since the connect
+    sec.key_by_slot = {**sec.key_by_slot, slot: "EE" * 16}
+    payload = {"channel_idx": slot, "text": "Heron: handed over last", "sender_timestamp": 1300}
+    seen, real = [], sec._store_queued
+
+    async def store(event):
+        seen.append(push_alerts.in_queue_drain())
+        return await real(event)
+
+    monkeypatch.setattr(sec, "_store_queued", store)
+    tap._on_message(Event(EventType.CHANNEL_MSG_RECV, payload))
+    fl.lk.backend._set_state(False, "test: radio lost")
+    ids = await until(lambda: message_ids(test_db, "handed over last"), 10, "stored")
+    assert (await _message(ids[0])).conversation_key == key
+    assert seen == [True]  # kept by the radio: not heard just now

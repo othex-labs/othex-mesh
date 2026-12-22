@@ -1,2 +1,2 @@
 /** Othex: the release name shown in About and the offline screen. */
-export const OTHEX_VERSION = '1.1.7';
+export const OTHEX_VERSION = '1.2.0';

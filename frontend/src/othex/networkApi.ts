@@ -1,5 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+import {
+  analyzerSwitchEpoch,
+  analyzerSwitchLive,
+  getAnalyzerLookups,
+  noteAnalyzerSwitchRead,
+  onAnalyzerSwitch,
+  onAnalyzerSwitchWord,
+} from './chat/meshHeard';
+
 /** Othex: client for the network-view endpoints under /api/othex. */
 
 const BASE = './api/othex';
@@ -144,11 +153,17 @@ export interface NodeMeta {
   favorite: boolean;
   note: string;
   updated_at: number | null;
+  /** 1.2.0: seconds of silence before this favorite counts as quiet; null = from its usual gap. */
+  quiet_after?: number | null;
+  /** 1.2.0: when the watch marked it quiet; null while it is heard. */
+  quiet_since?: number | null;
 }
 
 export interface NodeMetaUpdate {
   favorite?: boolean;
   note?: string;
+  /** 1.2.0: seconds (15 min to 30 days); 0 = automatic. */
+  quiet_after?: number;
 }
 
 export const NODE_NOTE_MAX = 280;
@@ -214,6 +229,9 @@ export interface AnalyzerPacket {
   observations: AnalyzerObservation[];
   url: string | null;
   error?: string;
+  /** 1.2.0: the analyzer lookups switch is off; nothing was asked. */
+  lookups_off?: boolean;
+  detail?: string;
 }
 
 export interface AnalyzerNodes {
@@ -229,6 +247,8 @@ export interface AnalyzerNodes {
     url: string | null;
   }[];
   error?: string;
+  lookups_off?: boolean;
+  detail?: string;
 }
 
 export const othexApi = {
@@ -276,6 +296,82 @@ export function analyzerNodeUrl(publicKey: string): string {
 
 export function analyzerPacketUrl(hash: string): string {
   return `${ANALYZER_URL}/#/packets/${hash.toLowerCase()}`;
+}
+
+/** A full 64-hex public key: the only thing a node page (ours or the analyzer's) is built from. */
+export function isFullPublicKey(key: string | null | undefined): key is string {
+  return typeof key === 'string' && /^[0-9a-f]{64}$/i.test(key);
+}
+
+/** The analyzer's node page, or null for a prefix, a name or anything else ambiguous. */
+export function analyzerNodeUrlFor(key: string | null | undefined): string | null {
+  return isFullPublicKey(key) ? analyzerNodeUrl(key) : null;
+}
+
+// 1.2.0: the analyzer lookups switch as links see it. Only a switch event heard over
+// the socket that is open now is the live word (not a chat answer, not an event from
+// before the socket went down). Until one is heard, each link that mounts reads the
+// server again (one shared request at a time); unknown counts as off. A read that
+// something newer overtook (see analyzerSwitchEpoch) is never shared or used.
+let lookupsRead: { epoch: number; read: Promise<boolean | null> } | null = null;
+
+/** The server's switch, or null when it did not answer; shares a request on the way. */
+function readLookups(): Promise<boolean | null> {
+  const epoch = analyzerSwitchEpoch();
+  if (lookupsRead?.epoch !== epoch) {
+    const read: Promise<boolean | null> = getAnalyzerLookups()
+      .then((on) => {
+        // Cached chat records follow it too (their links hide when it reads off).
+        noteAnalyzerSwitchRead(on, epoch);
+        return on;
+      })
+      .catch(() => null)
+      .finally(() => {
+        if (lookupsRead?.read === read) lookupsRead = null;
+      });
+    lookupsRead = { epoch, read };
+  }
+  return lookupsRead.read;
+}
+
+/**
+ * Are analyzer lookups on? Links to the analyzer show only while they are, the way
+ * the chat chip and the path dialog hide theirs (the server answers `lookups_off`).
+ */
+export function useAnalyzerLookupsOn(): boolean {
+  const [on, setOn] = useState<boolean>(() => analyzerSwitchLive() === true);
+  useEffect(() => {
+    let live = true;
+    const follow = (value: boolean) => {
+      if (live) setOn(value);
+    };
+    const stop = onAnalyzerSwitch(follow);
+    // A fresh word after a reconnect also counts when it did not change the switch:
+    // this link may have read "off" (or nothing) while the socket was down.
+    const stopWord = onAnalyzerSwitchWord(follow);
+    const heard = analyzerSwitchLive();
+    if (heard !== null) {
+      setOn(heard);
+    } else {
+      const epoch = analyzerSwitchEpoch();
+      void readLookups().then((value) => {
+        // Anything heard meanwhile (a change, a fresh word, the socket going down or
+        // coming back) is newer than this read: the listeners have the latest word.
+        if (live && analyzerSwitchEpoch() === epoch) setOn(value === true);
+      });
+    }
+    return () => {
+      live = false;
+      stop();
+      stopWord();
+    };
+  }, []);
+  return on;
+}
+
+/** Tests only. */
+export function resetAnalyzerLookupsForTests(): void {
+  lookupsRead = null;
 }
 
 /**

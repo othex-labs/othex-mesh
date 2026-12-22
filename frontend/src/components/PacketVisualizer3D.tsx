@@ -7,7 +7,11 @@ import { getVisualizerSettings, saveVisualizerSettings } from '../utils/visualiz
 import { VIZ_PRIMARY_BUTTON } from './visualizer/buttonStyles';
 import { VisualizerControls } from './visualizer/VisualizerControls';
 import { VisualizerLegend } from './visualizer/VisualizerLegend';
-import { VisualizerSheet } from './visualizer/VisualizerSheet';
+import {
+  resolveVisualizerNode,
+  VisualizerNodeActions,
+  VisualizerSheet,
+} from './visualizer/VisualizerSheet';
 import {
   VisualizerNodeDetails,
   VisualizerTooltip,
@@ -166,6 +170,12 @@ export function PacketVisualizer3D({
     renderedNodeIds: data.renderedNodeIds,
   };
   const nodeHeading = sheet === 'node' ? getVisualizerNodeHeading(nodeInfo) : null;
+  // Othex 1.2.0: onward links only when the prefix names exactly one contact
+  const pinnedNode = pinnedNodeId ? data.canonicalNodes.get(pinnedNodeId) : undefined;
+  const nodeContact =
+    sheet === 'node'
+      ? resolveVisualizerNode(pinnedNodeId, contacts, pinnedNode?.isAmbiguous ?? true)
+      : null;
   const showHoverCard = canHover && sheet === null && !pinnedNodeId && hoveredNodeId !== null;
 
   return (
@@ -239,6 +249,7 @@ export function PacketVisualizer3D({
           summary={nodeHeading.summary}
           onClose={closeSheet}
         >
+          <VisualizerNodeActions contact={nodeContact} />
           <VisualizerNodeDetails {...nodeInfo} />
         </VisualizerSheet>
       )}

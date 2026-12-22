@@ -316,7 +316,8 @@ export function ChatHeader({
             onToggleFavorite(conversation.type as 'channel' | 'contact', conversation.id)
           }
           title={favoriteTitle}
-          aria-label={isFav ? 'Remove from favorites' : 'Add to favorites'}
+          aria-label="Favorite chat"
+          aria-pressed={isFav}
         >
           {isFav ? (
             <Star className="h-5 w-5 fill-current text-favorite" aria-hidden="true" />
@@ -504,7 +505,7 @@ export function ChatHeader({
               <>
                 <SheetRow
                   icon={<Route className="h-5 w-5" />}
-                  label="Path Discovery"
+                  label="Find path"
                   hint={
                     activeContactIsPrefixOnly
                       ? 'Needs the full contact key first'

@@ -2079,3 +2079,57 @@ class TestChannelSendLockScope:
         ack_events = [entry for entry in broadcasts if entry["type"] == "message_acked"]
         assert len(message_events) == 1
         assert len(ack_events) == 1
+
+
+class TestOthexDmRouteSentOn:
+    """Othex 1.2.0: the stats record the route the radio sent the DM on."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("add_ok", "on_radio", "hops"),
+        [
+            (True, {"out_path": "cc", "out_path_len": 1}, 2),  # took ours: our 2 hops
+            (False, {"out_path": "cc", "out_path_len": 1}, 1),  # kept its own 1-hop route
+            (False, None, None),  # its route is not known
+        ],
+    )
+    async def test_route_is_the_one_the_radio_used(self, test_db, add_ok, on_radio, hops):
+        from app.path_utils import normalize_contact_route
+
+        mc = _make_mc()
+        pub_key = "d4" * 32
+        await _insert_contact(
+            pub_key, "Harbor Hill", direct_path="aabb", direct_path_len=2, direct_path_hash_mode=0
+        )
+        if not add_ok:
+            mc.commands.add_contact = AsyncMock(
+                return_value=MagicMock(type=EventType.ERROR, payload={"error": "table full"})
+            )
+        if on_radio is not None:
+            mc.get_contact_by_key_prefix = MagicMock(
+                return_value={"public_key": pub_key, "out_path_hash_mode": 0, **on_radio}
+            )
+        mc.commands.send_msg = AsyncMock(
+            return_value=_make_radio_result(
+                {"type": 0, "expected_ack": bytes.fromhex("a1b2c3d4"), "suggested_timeout": 1000}
+            )
+        )
+        seen: list[dict | None] = []
+        with (
+            patch("app.routers.messages.radio_manager.require_connected", return_value=mc),
+            patch.object(radio_manager, "_meshcore", mc),
+            patch("app.routers.messages.broadcast_event"),
+            patch.object(
+                message_send_service,
+                "_othex_note_dm_route",
+                side_effect=lambda _mid, sent_to, _result: seen.append(sent_to),
+            ),
+        ):
+            await send_direct_message(SendDirectMessageRequest(destination=pub_key, text="Hello"))
+
+        (sent_to,) = seen
+        assert sent_to is not None and sent_to["public_key"] == pub_key
+        _, got, _ = normalize_contact_route(
+            sent_to.get("out_path"), sent_to.get("out_path_len"), sent_to.get("out_path_hash_mode")
+        )
+        assert (got if got >= 0 else None) == hops

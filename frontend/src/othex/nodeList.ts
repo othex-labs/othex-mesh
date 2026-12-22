@@ -20,10 +20,14 @@ export const NODE_FILTERS: { id: NodeFilterId; label: string; types?: number[] }
   { id: 'clients', label: 'Clients', types: [1] },
   { id: 'rooms', label: 'Rooms', types: [3] },
   { id: 'sensors', label: 'Sensors', types: [4] },
-  { id: 'stale', label: 'Not heard 7 days' },
+  { id: 'stale', label: 'Quiet · 7d' },
 ];
 
-export type NodeSortId = 'last_heard' | 'name' | 'distance' | 'snr' | 'hops';
+/** Row badge and its full meaning for nodes past STALE_AFTER_SECONDS. */
+export const QUIET_BADGE = 'Quiet';
+export const QUIET_TITLE = 'Not heard in 7 days';
+
+export type NodeSortId = 'last_heard' | 'name' | 'distance' | 'snr' | 'hops' | 'traffic';
 
 export const NODE_SORTS: { id: NodeSortId; label: string }[] = [
   { id: 'last_heard', label: 'Last heard' },
@@ -31,7 +35,27 @@ export const NODE_SORTS: { id: NodeSortId; label: string }[] = [
   { id: 'distance', label: 'Distance' },
   { id: 'snr', label: 'Signal' },
   { id: 'hops', label: 'Hops' },
+  { id: 'traffic', label: 'Carries most traffic' },
 ];
+
+/** Packets each repeater relayed for us, by lowercase public key. */
+export type RelayCounts = ReadonlyMap<string, number>;
+
+export function relayCounts(
+  repeaters: readonly { public_key: string; carried: number }[] | null | undefined
+): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const r of repeaters ?? []) {
+    const k = r.public_key.toLowerCase();
+    out.set(k, (out.get(k) ?? 0) + r.carried);
+  }
+  return out;
+}
+
+export function relaysText(n: number | null | undefined): string {
+  if (n == null) return '—';
+  return `${n.toLocaleString()} relay${n === 1 ? '' : 's'}`;
+}
 
 export interface Place {
   lat: number | null | undefined;
@@ -134,7 +158,8 @@ export function filterNodeList(
 export function sortNodes(
   nodes: DirectoryNode[],
   sort: NodeSortId,
-  from?: Place | null
+  from?: Place | null,
+  relays?: RelayCounts | null
 ): DirectoryNode[] {
   const name = (n: DirectoryNode) => (n.name ?? n.public_key ?? '').toLowerCase();
   const tie = (a: DirectoryNode, b: DirectoryNode) =>
@@ -162,6 +187,9 @@ export function sortNodes(
       return list.sort(by((n) => n.snr, -1));
     case 'hops':
       return list.sort(by((n) => n.hops, 1));
+    case 'traffic':
+      // Nodes that relayed nothing for us go with the blanks, last.
+      return list.sort(by((n) => relays?.get((n.public_key ?? '').toLowerCase()) || null, -1));
     case 'last_heard':
     default:
       return list.sort(by((n) => n.last_heard, -1));
@@ -180,4 +208,48 @@ export function signalBars(snr: number | null | undefined): number {
 export function hopsText(hops: number | null | undefined): string {
   if (hops == null) return '—';
   return hops === 0 ? 'Direct' : `${hops} hop${hops === 1 ? '' : 's'}`;
+}
+
+export interface MapNeighbor {
+  lat: number;
+  lon: number;
+  name: string | null;
+  pubkey_prefix: string;
+  public_key: string;
+  snr: number;
+}
+
+/**
+ * Neighbors for the node's mini-map: links from both "heard by" and "hears",
+ * one marker per node (the stronger reading wins), placed ones with a reading.
+ */
+export function mergeNeighbors(
+  links: readonly {
+    public_key: string;
+    name?: string | null;
+    lat?: number | null;
+    lon?: number | null;
+    snr?: number | null;
+  }[]
+): MapNeighbor[] {
+  const byKey = new Map<string, MapNeighbor>();
+  for (const l of links) {
+    if (l.lat == null || l.lon == null || l.snr == null) continue;
+    const key = l.public_key.toLowerCase();
+    const seen = byKey.get(key);
+    if (seen) {
+      if (l.snr > seen.snr) seen.snr = l.snr;
+      if (!seen.name && l.name) seen.name = l.name;
+      continue;
+    }
+    byKey.set(key, {
+      lat: l.lat,
+      lon: l.lon,
+      name: l.name ?? null,
+      pubkey_prefix: key.slice(0, 12),
+      public_key: key,
+      snr: l.snr,
+    });
+  }
+  return [...byKey.values()];
 }

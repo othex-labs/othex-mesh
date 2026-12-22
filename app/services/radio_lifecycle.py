@@ -3,6 +3,7 @@ import logging
 from datetime import UTC, datetime
 
 from app.othex import push_alerts as othex_alerts  # Othex: queued messages stay quiet
+from app.othex.queue_tap import hold_link, open_tap, queue_tap, release_link
 
 logger = logging.getLogger(__name__)
 
@@ -27,10 +28,13 @@ def _decode_fixed_string(raw: bytes, start: int, length: int) -> str | None:
 
 async def run_post_connect_setup(radio_manager) -> None:
     """Run shared radio initialization after a transport connection succeeds."""
+    from app.config import settings as app_settings_config
     from app.event_handlers import register_event_handlers
     from app.keystore import export_and_store_private_key
     from app.radio_sync import (
         drain_pending_messages,
+        get_radio_channel_limit,
+        othex_finish_queue,
         send_advertisement,
         start_message_polling,
         start_periodic_advert,
@@ -60,6 +64,7 @@ async def run_post_connect_setup(radio_manager) -> None:
                 mc = radio_manager.meshcore
                 if not mc:
                     return
+                hold_link(mc)  # Othex: until the slots and the queue are read (queue_tap)
 
                 # Register event handlers against the locked, current transport.
                 register_event_handlers(mc)
@@ -228,8 +233,6 @@ async def run_post_connect_setup(radio_manager) -> None:
                 except Exception as exc:
                     logger.warning("Failed to apply configured flood scope to radio: %s", exc)
 
-                from app.config import settings as app_settings_config
-
                 # Othex: the skip setting wins over the read-only sync.
                 if app_settings_config.skip_post_connect_sync:
                     logger.info(
@@ -256,12 +259,15 @@ async def run_post_connect_setup(radio_manager) -> None:
                             + " could not be read",
                         )
                     else:
-                        with othex_alerts.queued_on_radio():  # Othex: no chime for the backlog
+                        open_tap(mc, radio_manager.pending_message_channel_slots())
+                        with othex_alerts.queued_on_radio(mc):  # Othex: no chime for the backlog
                             drained = await drain_pending_messages(mc)
                         logger.info("%s: drained %d queued message(s)", label, drained)
                 else:
                     # Sync contacts/channels from radio to DB and clear radio
                     logger.info("Syncing and offloading radio data...")
+                    # Othex: the queue is read out before slots are cleared
+                    first = open_tap(mc, dict.fromkeys(range(get_radio_channel_limit()), ""))
                     result = await sync_and_offload_all(mc)
                     c = result.get("contacts", {})
                     ch = result.get("channels", {})
@@ -281,8 +287,17 @@ async def run_post_connect_setup(radio_manager) -> None:
                     # Drain any messages that were queued before we connected.
                     # This must happen BEFORE starting auto-fetch, otherwise both
                     # compete on get_msg() with interleaved radio I/O.
-                    with othex_alerts.queued_on_radio():  # Othex: no chime for the backlog
-                        drained = await drain_pending_messages(mc)
+                    # Othex: what the radio kept is read before its slots are cleared
+                    # (sync_and_offload_channels); this reads what came in since.
+                    drained = ch.get("drained", 0)
+                    slots = {**first.slots, **radio_manager.pending_message_channel_slots()}
+                    tap = open_tap(mc, slots)
+                    # the first one closes only once the queue is read out
+                    tap.read_before = tap.read_before or tap is not first
+                    if tap.after_clear or not tap.unread:
+                        tap.after_clear = False
+                        with othex_alerts.queued_on_radio(mc):  # Othex: no chime for the backlog
+                            drained += await drain_pending_messages(mc)
                     if drained > 0:
                         logger.info("Drained %d pending message(s)", drained)
                     radio_manager.clear_pending_message_channel_slots()
@@ -293,10 +308,15 @@ async def run_post_connect_setup(radio_manager) -> None:
                     listen_sync and radio_manager.othex_queue_halted is not None
                 ):
                     logger.info("Auto message fetching not started; the radio keeps its queue")
-                else:
+                elif othex_finish_queue(radio_manager, mc):
                     await mc.start_auto_message_fetching()
                     logger.info("Auto message fetching started")
             finally:
+                if (left := queue_tap(mc)) is not None:
+                    # Othex: also when the setup failed half way through the queue
+                    left.unread = left.unread or not app_settings_config.skip_post_connect_sync
+                    othex_finish_queue(radio_manager, mc)
+                release_link(mc)
                 radio_manager._release_operation_lock("post_connect_setup")
 
             if listen_sync:

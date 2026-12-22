@@ -37,12 +37,23 @@ import { ActionsPane } from './repeater/RepeaterActionsPane';
 import { ConsolePane } from './repeater/RepeaterConsolePane';
 import { TelemetryHistoryPane } from './repeater/RepeaterTelemetryHistoryPane';
 import { ContactPathDiscoveryModal } from './ContactPathDiscoveryModal';
-import { useRadioListsLock } from '../othex/networkApi'; // Othex
+import {
+  analyzerNodeUrlFor,
+  isFullPublicKey,
+  useAnalyzerLookupsOn,
+  useRadioListsLock,
+} from '../othex/networkApi'; // Othex
+import { openNodePage } from '../othex/nav'; // Othex 1.2.0: View node
+import { AnalyzerLink } from '../othex/AnalyzerLink'; // Othex 1.2.0: the shared analyzer link
 import { confirmRadioAction } from '../othex/ConfirmDialog'; // Othex
 import { plainRadioError } from '../othex/radio/radioFacts';
 
 // Re-export for backwards compatibility (used by repeaterFormatters.test.ts)
 export { formatDuration, formatClockDrift } from './repeater/repeaterPaneShared';
+
+// Othex 1.2.0: header actions are 44 px targets
+const ICON_BUTTON =
+  'inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-md leading-none transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
 
 // --- Main Dashboard ---
 
@@ -176,6 +187,10 @@ export function RepeaterDashboard({
   }, [autoLoginAndLoadAll, onAutoLoginConsumed, loginAsGuest, loadAll]);
 
   const isFav = contact?.favorite ?? false;
+  // Othex 1.2.0: the node page (ours, and the analyzer's while lookups are on) needs a full key
+  const lookupsOn = useAnalyzerLookupsOn();
+  const nodeKey = isFullPublicKey(conversation.id) ? conversation.id : null;
+  const analyzerUrl = lookupsOn ? analyzerNodeUrlFor(nodeKey) : null;
 
   // Othex: every login, pane refresh and console command goes on air, so each asks first.
   const confirmLogin = (guest: boolean) =>
@@ -234,7 +249,7 @@ export function RepeaterDashboard({
         <span className="flex min-w-0 flex-col">
           <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
             <span className="flex min-w-0 flex-1 items-baseline gap-2">
-              <h2 className="min-w-0 flex-shrink font-semibold text-base">
+              <h2 className="min-w-0 flex-shrink text-base font-medium">
                 {onOpenContactInfo ? (
                   <button
                     type="button"
@@ -253,7 +268,7 @@ export function RepeaterDashboard({
                 )}
               </h2>
               <span
-                className="min-w-0 flex-1 truncate font-mono text-[0.6875rem] text-muted-foreground transition-colors hover:text-primary"
+                className="min-w-0 flex-1 truncate font-mono text-[0.6875rem] leading-6 text-muted-foreground transition-colors hover:text-primary"
                 role="button"
                 tabIndex={0}
                 onKeyDown={handleKeyboardActivate}
@@ -273,7 +288,11 @@ export function RepeaterDashboard({
             <ContactStatusInfo contact={contact} ourLat={radioLat} ourLon={radioLon} />
           </div>
         )}
-        <div className="flex items-center gap-0.5">
+        {/* Othex 1.2.0: below the name and key on phones; beside them from sm up */}
+        <div
+          className="col-span-2 flex flex-wrap items-center gap-0.5 sm:col-span-1"
+          data-testid="othex-repeater-actions"
+        >
           {loggedIn && (
             <Button
               onClick={handleLoadAll}
@@ -289,16 +308,16 @@ export function RepeaterDashboard({
           )}
           {contact && (
             <button
-              className="p-1 rounded hover:bg-accent text-lg leading-none transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className={ICON_BUTTON}
               onClick={() => setPathDiscoveryOpen(true)}
-              title="Path Discovery. Send a routed probe and inspect the forward and return paths"
-              aria-label="Path Discovery"
+              title="Find path: send a routed probe and see the forward and return paths"
+              aria-label="Find path"
             >
               <Route className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
             </button>
           )}
           <button
-            className="p-1 rounded hover:bg-accent text-lg leading-none transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className={ICON_BUTTON}
             onClick={onTrace}
             title="Direct Trace"
             aria-label="Direct Trace"
@@ -307,7 +326,7 @@ export function RepeaterDashboard({
           </button>
           {notificationsSupported && (
             <button
-              className="flex items-center gap-1 rounded px-1 py-1 hover:bg-accent text-lg leading-none transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className={cn(ICON_BUTTON, 'w-auto min-w-11 gap-1 px-2')}
               onClick={onToggleNotifications}
               title={
                 notificationsEnabled
@@ -328,21 +347,23 @@ export function RepeaterDashboard({
                 aria-hidden="true"
               />
               {notificationsEnabled && (
-                <span className="hidden md:inline text-[0.6875rem] font-medium text-status-connected">
-                  Notifications On
+                <span className="text-[0.6875rem] text-status-connected">
+                  <span className="md:hidden">On</span>
+                  <span className="hidden md:inline">Notifications On</span>
                 </span>
               )}
             </button>
           )}
           <button
-            className="p-1 rounded hover:bg-accent text-lg leading-none transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className={ICON_BUTTON}
             onClick={() => onToggleFavorite('contact', conversation.id)}
             title={
               isFav
                 ? 'Remove from favorites. Favorite contacts stay loaded on the radio for ACK support.'
                 : 'Add to favorites. Favorite contacts stay loaded on the radio for ACK support.'
             }
-            aria-label={isFav ? 'Remove from favorites' : 'Add to favorites'}
+            aria-label="Favorite chat"
+            aria-pressed={isFav}
           >
             {isFav ? (
               <Star className="h-4 w-4 fill-current text-favorite" aria-hidden="true" />
@@ -351,7 +372,10 @@ export function RepeaterDashboard({
             )}
           </button>
           <button
-            className="p-1 rounded hover:bg-destructive/10 text-muted-foreground hover:text-destructive text-lg leading-none transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-disabled:opacity-50"
+            className={cn(
+              ICON_BUTTON,
+              'text-muted-foreground hover:bg-destructive/10 hover:text-destructive aria-disabled:opacity-50'
+            )}
             onClick={
               () => (othexListsLock ? toast(othexListsLock) : onDeleteContact(conversation.id)) // Othex
             }
@@ -361,6 +385,25 @@ export function RepeaterDashboard({
           >
             <Trash2 className="h-4 w-4" aria-hidden="true" />
           </button>
+          {nodeKey && (
+            <button
+              type="button"
+              className={cn(ICON_BUTTON, 'w-auto px-3 text-sm text-primary')}
+              onClick={() => openNodePage(nodeKey)}
+            >
+              View node
+            </button>
+          )}
+          {analyzerUrl && (
+            // The shared analyzer link (new tab, no referrer), kept an icon button here.
+            <AnalyzerLink
+              href={analyzerUrl}
+              className={cn(ICON_BUTTON, 'gap-0 text-primary hover:no-underline')}
+              title="Open in mesh analyzer"
+            >
+              <span className="sr-only">Open in mesh analyzer</span>
+            </AnalyzerLink>
+          )}
         </div>
         {contact && (
           <ContactPathDiscoveryModal

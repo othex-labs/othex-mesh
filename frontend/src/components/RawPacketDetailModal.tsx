@@ -3,6 +3,10 @@ import { ChannelCrypto, PayloadType } from '@michaelhart/meshcore-decoder';
 
 import type { Channel, RawPacket } from '../types';
 import { cn } from '@/lib/utils';
+import { AnalyzerLink } from '../othex/AnalyzerLink';
+import { analyzerPacketUrl, useAnalyzerLookupsOn } from '../othex/networkApi';
+import { openNodePage, useOthexShellContext } from '../othex/nav';
+import { EMPTY_PACKET_HASH, packetHashFromHex } from '../utils/packetHash';
 import {
   createDecoderOptions,
   inspectRawPacketWithOptions,
@@ -57,6 +61,27 @@ interface RawPacketInspectionPanelProps {
   packet: RawPacket;
   signalOverride?: SignalOverride;
   channels: Channel[];
+  /** Closes the dialog before View node or Open chat moves to another view. */
+  onNavigate?: () => void;
+}
+
+const FULL_KEY = /^[0-9a-f]{64}$/i;
+
+/**
+ * The node this packet resolves to with a full public key: the advert's own key,
+ * or the contact a decrypted direct message belongs to. Null for prefixes only.
+ */
+function getResolvedNodeKey(
+  packet: RawPacket,
+  inspection: ReturnType<typeof inspectRawPacketWithOptions>
+): string | null {
+  if (inspection.decoded?.payloadType === PayloadType.Advert) {
+    const key = (inspection.decoded.payload.decoded as { publicKey?: string } | null)?.publicKey;
+    if (key && FULL_KEY.test(key)) return key.toLowerCase();
+  }
+  const contactKey = packet.decrypted_info?.contact_key;
+  if (contactKey && FULL_KEY.test(contactKey)) return contactKey.toLowerCase();
+  return null;
 }
 
 interface FieldPaletteEntry {
@@ -465,7 +490,7 @@ function FieldBox({
     >
       <div className="flex flex-col items-start gap-2 sm:flex-row sm:justify-between">
         <div className="min-w-0">
-          <div className="text-base font-semibold leading-tight text-foreground">{field.name}</div>
+          <div className="text-base font-medium leading-tight text-foreground">{field.name}</div>
           <div className="mt-0.5 text-[0.6875rem] text-muted-foreground">
             {formatByteRange(field)}
           </div>
@@ -569,7 +594,7 @@ function FieldSection({
 }) {
   return (
     <section className="rounded-lg border border-border/70 bg-card/70 p-3">
-      <div className="mb-2 text-sm font-semibold text-foreground">{title}</div>
+      <div className="mb-2 text-sm font-medium text-foreground">{title}</div>
       {fields.length === 0 ? (
         <div className="text-sm text-muted-foreground">No decoded fields available.</div>
       ) : (
@@ -593,7 +618,11 @@ export function RawPacketInspectionPanel({
   packet,
   channels,
   signalOverride,
+  onNavigate,
 }: RawPacketInspectionPanelProps) {
+  const shell = useOthexShellContext();
+  const lookupsOn = useAnalyzerLookupsOn();
+  const packetHash = useMemo(() => packetHashFromHex(packet.data), [packet.data]);
   const decoderOptions = useMemo(() => createDecoderOptions(channels), [channels]);
   const groupTextCandidates = useMemo(
     () => buildGroupTextResolutionCandidates(channels),
@@ -619,6 +648,16 @@ export function RawPacketInspectionPanel({
     () => packetShowsDecryptedState(packet, inspection),
     [inspection, packet]
   );
+  const nodeKey = useMemo(() => getResolvedNodeKey(packet, inspection), [inspection, packet]);
+  const chatContact = useMemo(
+    () =>
+      nodeKey
+        ? (shell?.sidebarProps.contacts.find(
+            (contact) => contact.public_key.toLowerCase() === nodeKey
+          ) ?? null)
+        : null,
+    [nodeKey, shell]
+  );
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto p-3">
@@ -629,7 +668,7 @@ export function RawPacketInspectionPanel({
               <div className="text-[0.625rem] uppercase tracking-wider text-muted-foreground">
                 Summary
               </div>
-              <div className="mt-1 text-base font-semibold leading-tight text-foreground">
+              <div className="mt-1 text-base font-medium leading-tight text-foreground">
                 {inspection.summary.summary}
               </div>
             </div>
@@ -649,6 +688,38 @@ export function RawPacketInspectionPanel({
                 <div className="mt-1 text-xs leading-tight text-muted-foreground">
                   {packetContext.secondary}
                 </div>
+              ) : null}
+            </div>
+          ) : null}
+          {nodeKey ? (
+            <div className="mt-2 flex flex-wrap gap-2" data-testid="packet-node-actions">
+              <Button
+                type="button"
+                variant="outline"
+                className="min-h-11"
+                onClick={() => {
+                  onNavigate?.();
+                  openNodePage(nodeKey);
+                }}
+              >
+                View node
+              </Button>
+              {chatContact && shell ? (
+                <Button
+                  type="button"
+                  className="min-h-11"
+                  title={`Open conversation with ${chatContact.name || nodeKey.slice(0, 12)}`}
+                  onClick={() => {
+                    onNavigate?.();
+                    shell.sidebarProps.onSelectConversation({
+                      type: 'contact',
+                      id: chatContact.public_key,
+                      name: chatContact.name || chatContact.public_key.slice(0, 12),
+                    });
+                  }}
+                >
+                  Open chat
+                </Button>
               ) : null}
             </div>
           ) : null}
@@ -706,7 +777,7 @@ export function RawPacketInspectionPanel({
 
       {inspection.validationErrors.length > 0 ? (
         <div className="mt-3 rounded-lg border border-warning/40 bg-warning/10 p-2.5 [[data-theme=othex]_&]:border-transparent">
-          <div className="text-sm font-semibold text-foreground">Validation notes</div>
+          <div className="text-sm font-medium text-foreground">Validation notes</div>
           <div className="mt-1.5 space-y-1 text-sm text-foreground">
             {inspection.validationErrors.map((error) => (
               <div key={error}>{error}</div>
@@ -716,19 +787,26 @@ export function RawPacketInspectionPanel({
       ) : null}
 
       <div className="mt-3 rounded-lg border border-border/70 bg-card/70 p-3">
-        <div className="flex items-center justify-between gap-3">
-          <div className="text-xl font-semibold text-foreground">Full packet hex</div>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              navigator.clipboard.writeText(packet.data);
-              toast.success('Packet hex copied!');
-            }}
-          >
-            Copy
-          </Button>
+        <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+          <div className="text-xl text-foreground">Full packet hex</div>
+          <div className="flex flex-wrap items-center gap-3">
+            {/* 1.2.0: the analyzer page for this packet; only while lookups are on. */}
+            {lookupsOn && packetHash !== EMPTY_PACKET_HASH ? (
+              <AnalyzerLink href={analyzerPacketUrl(packetHash)} testId="packet-analyzer-link" />
+            ) : null}
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="min-h-11"
+              onClick={() => {
+                navigator.clipboard.writeText(packet.data);
+                toast.success('Packet hex copied!');
+              }}
+            >
+              Copy
+            </Button>
+          </div>
         </div>
         <div className="mt-2.5">
           <FullPacketHex
@@ -801,12 +879,13 @@ export function RawPacketInspectorDialog({
         packet={source.packet}
         channels={channels}
         signalOverride={signalOverride}
+        onNavigate={() => onOpenChange(false)}
       />
     );
   } else if (source.kind === 'paste') {
     body = (
       <>
-        <div className="border-b border-border px-4 py-3 pr-14">
+        <div className="px-4 py-3 pr-14">
           <div className="flex flex-col gap-3">
             <label className="text-sm font-medium text-foreground" htmlFor="raw-packet-input">
               Packet Hex
@@ -825,7 +904,11 @@ export function RawPacketInspectorDialog({
           </div>
         </div>
         {analyzedPacket ? (
-          <RawPacketInspectionPanel packet={analyzedPacket} channels={channels} />
+          <RawPacketInspectionPanel
+            packet={analyzedPacket}
+            channels={channels}
+            onNavigate={() => onOpenChange(false)}
+          />
         ) : (
           <div className="flex flex-1 items-center justify-center p-6 text-sm text-muted-foreground">
             Paste a packet above to inspect it.
@@ -855,12 +938,12 @@ export function RawPacketInspectorDialog({
         container={container}
         className="flex h-[92dvh] max-w-[min(96vw,82rem)] flex-col gap-0 overflow-hidden p-0 [[data-theme=othex]_&]:border-transparent"
       >
-        <DialogHeader className="border-b border-border px-5 py-3">
+        <DialogHeader className="px-5 py-3">
           <DialogTitle>{title}</DialogTitle>
           <DialogDescription className="sr-only">{description}</DialogDescription>
         </DialogHeader>
         {notice ? (
-          <div className="border-b border-border px-3 py-3 text-sm text-foreground">
+          <div className="px-3 py-3 text-sm text-foreground">
             <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-destructive [[data-theme=othex]_&]:border-transparent">
               {notice}
             </div>

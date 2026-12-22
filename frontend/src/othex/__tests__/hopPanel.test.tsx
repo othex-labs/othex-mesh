@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 
+import { applyAnalyzerSwitchEvent, resetMeshHeardForTests } from '../chat/meshHeard';
 import { HopPanel } from '../HopPanel';
-import type { MessagePathReport } from '../networkApi';
+import { resetAnalyzerLookupsForTests, type MessagePathReport } from '../networkApi';
 
 const NOW = Math.floor(Date.now() / 1000);
 
@@ -129,8 +130,10 @@ const REPORT: MessagePathReport = {
 };
 
 function mockFetch(routes: Record<string, () => Promise<Response> | Response>) {
+  // The analyzer link shows only while lookups are on: on unless a test says otherwise.
+  const all = { './api/othex/analyzer/lookups': () => json({ enabled: true }), ...routes };
   const fetchMock = vi.fn((url: string) => {
-    for (const [prefix, make] of Object.entries(routes)) {
+    for (const [prefix, make] of Object.entries(all)) {
       if (url.startsWith(prefix)) return Promise.resolve(make());
     }
     return Promise.resolve(new Response('{"detail":"Not found"}', { status: 404 }));
@@ -145,6 +148,8 @@ const json = (body: unknown, status = 200) =>
 describe('HopPanel', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
+    resetAnalyzerLookupsForTests();
+    resetMeshHeardForTests();
   });
 
   it('resolves hop names, groups paths as heard N times, and explains ruled-out matches', async () => {
@@ -203,11 +208,13 @@ describe('HopPanel', () => {
     expect(paths[0]).toHaveTextContent('ruled out: 1500 km from the previous hop (over 250 km)');
 
     const analyzer = await screen.findByTestId('othex-analyzer');
-    await waitFor(() =>
-      expect(analyzer).toHaveTextContent('Seen by 2 observers on the wider mesh.')
-    );
-    fireEvent.click(within(analyzer).getByRole('button', { name: /Wider mesh/ }));
+    await waitFor(() => expect(analyzer).toHaveTextContent('Seen 2 times on the mesh analyzer.'));
+    expect(analyzer).not.toHaveTextContent(/observers/);
+    fireEvent.click(within(analyzer).getByRole('button', { name: /Mesh analyzer/ }));
     expect(analyzer).toHaveTextContent('Bayside Observer (TPA)');
+    expect(within(analyzer).getByTestId('othex-analyzer-showing')).toHaveTextContent(
+      'Showing 1 of 2'
+    );
     const link = within(analyzer).getByRole('link', { name: /mesh analyzer/ });
     expect(link).toHaveAttribute(
       'href',
@@ -237,6 +244,118 @@ describe('HopPanel', () => {
     render(<HopPanel messageId={7} />);
     const analyzer = await screen.findByTestId('othex-analyzer');
     await waitFor(() => expect(analyzer).toHaveTextContent('Analyzer unavailable right now.'));
+  });
+
+  it('says the lookups are off when the switch is off', async () => {
+    mockFetch({
+      './api/othex/messages/7/path': () => json(REPORT),
+      './api/othex/analyzer/packet/': () =>
+        json({
+          available: false,
+          hash: 'deadbeefcafe0011',
+          found: false,
+          observation_count: 0,
+          observations: [],
+          url: null,
+          skipped: true,
+          lookups_off: true,
+          detail: 'Analyzer lookups are off. Turn them on in Settings > Mesh analyzer.',
+        }),
+    });
+    render(<HopPanel messageId={7} />);
+    const analyzer = await screen.findByTestId('othex-analyzer');
+    await waitFor(() =>
+      expect(analyzer).toHaveTextContent('Analyzer lookups are off (Settings > Mesh analyzer).')
+    );
+    // 1.2.0: no link to the analyzer while lookups are off
+    fireEvent.click(within(analyzer).getByRole('button', { name: /Mesh analyzer/ }));
+    expect(within(analyzer).queryByRole('link')).not.toBeInTheDocument();
+  });
+
+  it('shows 8 observations, says how many more, and lists the rest on request (1.2.0)', async () => {
+    const obs = Array.from({ length: 11 }, (_, i) => ({
+      observer: `Acme Observer ${i + 1}`,
+      region: null,
+      snr: null,
+      rssi: null,
+      path: null,
+      resolved_path: null,
+      timestamp: null,
+    }));
+    mockFetch({
+      './api/othex/messages/7/path': () => json(REPORT),
+      './api/othex/analyzer/packet/': () =>
+        json({
+          available: true,
+          hash: 'deadbeefcafe0011',
+          found: true,
+          observation_count: 14,
+          observations: obs,
+          url: null,
+        }),
+    });
+    render(<HopPanel messageId={7} />);
+    const analyzer = await screen.findByTestId('othex-analyzer');
+    await waitFor(() => expect(analyzer).toHaveTextContent('Seen 14 times on the mesh analyzer.'));
+    fireEvent.click(within(analyzer).getByRole('button', { name: /Mesh analyzer/ }));
+    expect(within(analyzer).getAllByRole('listitem')).toHaveLength(8);
+    expect(within(analyzer).getByTestId('othex-analyzer-showing')).toHaveTextContent(
+      'Showing 8 of 14'
+    );
+    fireEvent.click(within(analyzer).getByRole('button', { name: 'Show all 11' }));
+    expect(within(analyzer).getAllByRole('listitem')).toHaveLength(11);
+    expect(within(analyzer).getByTestId('othex-analyzer-showing')).toHaveTextContent(
+      'Showing 11 of 14'
+    );
+    expect(within(analyzer).getByRole('link', { name: /Open in mesh analyzer/ })).toHaveAttribute(
+      'href',
+      'https://analyzer.mc.flmesh.us/#/packets/deadbeefcafe0011'
+    );
+  });
+
+  it('drops the analyzer link at once when lookups go off elsewhere, and asks again', async () => {
+    let off = false;
+    const found = {
+      available: true,
+      hash: 'deadbeefcafe0011',
+      found: true,
+      observation_count: 1,
+      observations: [],
+      url: null,
+    };
+    const fetchMock = mockFetch({
+      './api/othex/messages/7/path': () => json(REPORT),
+      './api/othex/analyzer/packet/': () =>
+        json(
+          off
+            ? { ...found, available: false, found: false, observation_count: 0, lookups_off: true }
+            : found
+        ),
+    });
+    render(<HopPanel messageId={7} />);
+    const analyzer = await screen.findByTestId('othex-analyzer');
+    fireEvent.click(within(analyzer).getByRole('button', { name: /Mesh analyzer/ }));
+    await waitFor(() =>
+      expect(within(analyzer).getByRole('link', { name: /mesh analyzer/ })).toBeInTheDocument()
+    );
+    const asked = () =>
+      fetchMock.mock.calls.filter(([url]) => url.startsWith('./api/othex/analyzer/packet/')).length;
+    expect(asked()).toBe(1);
+
+    // The switch event from another device arrives over the websocket.
+    off = true;
+    act(() => applyAnalyzerSwitchEvent({ enabled: false }));
+    expect(within(analyzer).queryByRole('link')).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(analyzer).toHaveTextContent('Analyzer lookups are off (Settings > Mesh analyzer).')
+    );
+    expect(asked()).toBe(2);
+
+    off = false;
+    act(() => applyAnalyzerSwitchEvent({ enabled: true }));
+    await waitFor(() => expect(analyzer).toHaveTextContent('Seen 1 time on the mesh analyzer.'));
+    expect(within(analyzer).getByRole('link', { name: /mesh analyzer/ })).toBeInTheDocument();
+    expect(asked()).toBe(3);
   });
 
   it('says the analyzer is unavailable when the proxy errors', async () => {

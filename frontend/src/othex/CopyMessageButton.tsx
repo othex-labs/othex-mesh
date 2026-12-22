@@ -34,7 +34,7 @@ export function CopyMessageButton({
         title={state === 'copied' ? 'Copied' : state === 'failed' ? 'Copy failed' : label}
         aria-label={state === 'copied' ? 'Copied' : label}
         className={cn(
-          'othex-copy inline-flex h-11 w-11 -my-3 -mr-3 items-center justify-center align-middle rounded-md',
+          'othex-copy inline-flex h-11 w-11 -my-2 items-center justify-center align-middle rounded-md',
           'text-muted-foreground opacity-60 hover:opacity-100 focus-visible:opacity-100',
           'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
           className

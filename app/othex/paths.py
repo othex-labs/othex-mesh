@@ -28,7 +28,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query
 
 from app import database as _database
-from app.path_utils import calculate_packet_hash
+from app.path_utils import calculate_packet_hash, parse_packet_envelope
 
 logger = logging.getLogger(__name__)
 
@@ -319,9 +319,53 @@ def _endpoint(c: dict | None, fallback_name: str, key: str | None = None) -> dic
 # Othex: which of the profile's radios observed a path. A path heard only by an
 # extra radio ends at that radio, never at the main one; when nobody can be
 # matched the local end is unknown and left out.
-def _path_key(path: Any, path_len: Any) -> tuple[str, int]:
+def _path_key(path: Any, path_len: Any) -> tuple[str, int | None]:
+    """(hex, hop count); the count is None when it was not stored."""
     path_hex = (path or "").lower()
-    return path_hex, path_len if isinstance(path_len, int) else len(path_hex) // 2
+    return path_hex, path_len if isinstance(path_len, int) else None
+
+
+def _same_path(a: tuple[str, int | None], b: tuple[str, int | None]) -> bool:
+    # Othex 1.2.0: an unstored hop count matches any count for the same bytes;
+    # guessing 1-byte hops split 2- and 3-byte paths from their heard-by rows.
+    return a[0] == b[0] and (a[1] is None or b[1] is None or a[1] == b[1])
+
+
+def hop_count_for(path_hex: str, hash_size: Any = None) -> int:
+    """Hop count of a path stored without one: by the packet's hash size when
+    known, else the legacy 1-byte hops."""
+    if isinstance(hash_size, int) and hash_size in (1, 2, 3):
+        width = hash_size * 2
+        if len(path_hex) % width == 0:
+            return len(path_hex) // width
+    return len(path_hex) // 2
+
+
+def fill_hop_counts(paths: list[dict], hash_size: Any = None) -> list[dict]:
+    """Othex 1.2.0: copies of ``paths`` with every missing path_len filled in.
+
+    A missing count comes from another observation of the same bytes that has
+    one, else from the packet's hash size, else the legacy 1-byte hops.
+    """
+    known: dict[str, set[int]] = {}
+    for p in paths:
+        if isinstance(p, dict) and isinstance(p.get("path_len"), int):
+            known.setdefault((p.get("path") or "").lower(), set()).add(p["path_len"])
+    out = []
+    for p in paths:
+        if not isinstance(p, dict):
+            continue
+        if isinstance(p.get("path_len"), int):
+            out.append(p)
+            continue
+        path_hex = (p.get("path") or "").lower()
+        sibling = known.get(path_hex)
+        if sibling and len(sibling) == 1:
+            count = next(iter(sibling))
+        else:
+            count = hop_count_for(path_hex, hash_size)
+        out.append({**p, "path_len": count})
+    return out
 
 
 def _observer(rows: list[dict] | None, path_hex: str, hop_count: Any) -> tuple[str, dict | None]:
@@ -334,7 +378,9 @@ def _observer(rows: list[dict] | None, path_hex: str, hop_count: Any) -> tuple[s
     if not attributed:
         return "primary", None
     want = _path_key(path_hex, hop_count)
-    matches = [r for r in attributed if _path_key(r.get("path"), r.get("path_len")) == want]
+    matches = [
+        r for r in attributed if _same_path(_path_key(r.get("path"), r.get("path_len")), want)
+    ]
     for r in matches:
         if r.get("is_primary"):
             return "primary", r
@@ -366,14 +412,12 @@ def _local_end(
     return _endpoint(None, "Unknown radio")
 
 
-def group_paths(paths: list[dict]) -> list[dict]:
+def group_paths(paths: list[dict], hash_size: int | None = None) -> list[dict]:
     """Group raw path observations by (path, hop count): heard N times."""
     groups: dict[tuple[str, int | None], dict] = {}
-    for p in paths:
+    for p in fill_hop_counts(paths, hash_size):
         path_hex = (p.get("path") or "").lower()
         hop_count = p.get("path_len")
-        if hop_count is None:
-            hop_count = len(path_hex) // 2
         key = (path_hex, hop_count)
         g = groups.get(key)
         at = p.get("received_at")
@@ -410,6 +454,7 @@ def build_path_report(
     me: dict | None,
     heard_rows: list[dict] | None = None,
     packet_hash: str | None = None,
+    hash_size: int | None = None,
 ) -> dict:
     index = PrefixIndex(contacts)
     outgoing = bool(message.get("outgoing"))
@@ -440,7 +485,7 @@ def build_path_report(
         raw_paths = []
 
     out_paths = []
-    for g in group_paths(raw_paths):
+    for g in group_paths(raw_paths if isinstance(raw_paths, list) else [], hash_size):
         # Othex: the path ends at the radio that heard it
         receiver = _local_end(heard_rows, g["path"], g["path_len"], me, index)
         prefixes = split_path(g["path"], g["path_len"])
@@ -560,6 +605,51 @@ async def _packet_hash_for(message_id: int) -> str | None:
     return None if h == "0" * 16 else h.lower()
 
 
+async def _attach_hash_sizes(messages: list[dict]) -> None:
+    """Othex 1.2.0: sets ``hash_size`` on messages whose stored paths lack a hop
+    count, from their stored packet, so legacy multi-byte paths split right."""
+
+    def legacy(m: dict) -> bool:
+        try:
+            entries = json.loads(m.get("paths") or "[]") or []
+        except (TypeError, ValueError):
+            return False
+        return isinstance(entries, list) and any(
+            isinstance(p, dict) and not isinstance(p.get("path_len"), int) for p in entries
+        )
+
+    wanted = [m["id"] for m in messages if m.get("id") is not None and legacy(m)]
+    sizes: dict[int, int] = {}
+    for i in range(0, len(wanted), 500):
+        chunk = wanted[i : i + 500]
+        marks = ",".join("?" for _ in chunk)
+        rows = await _fetchall(
+            f"SELECT message_id, data FROM raw_packets WHERE message_id IN ({marks}) ORDER BY id",
+            tuple(chunk),
+        )
+        for r in rows:
+            mid = int(r["message_id"])
+            if mid in sizes or not r.get("data"):
+                continue
+            envelope = parse_packet_envelope(bytes(r["data"]))
+            if envelope is not None:
+                sizes[mid] = envelope.hash_size
+    for m in messages:
+        if m.get("id") in sizes:
+            m["hash_size"] = sizes[m["id"]]
+
+
+async def _packet_hash_size(message_id: int) -> int | None:
+    """Othex 1.2.0: bytes per hop of the message's stored packet, when there is one."""
+    rows = await _fetchall(
+        "SELECT data FROM raw_packets WHERE message_id = ? ORDER BY id LIMIT 1", (message_id,)
+    )
+    if not rows or not rows[0].get("data"):
+        return None
+    envelope = parse_packet_envelope(bytes(rows[0]["data"]))
+    return envelope.hash_size if envelope is not None else None
+
+
 @router.get("/messages/{message_id}/path")
 async def message_path(message_id: int) -> dict:
     rows = await _fetchall("SELECT * FROM messages WHERE id = ?", (message_id,))
@@ -572,6 +662,7 @@ async def message_path(message_id: int) -> dict:
         self_node(),
         heard_rows=await _message_heard_rows(message_id),
         packet_hash=await _packet_hash_for(message_id),
+        hash_size=await _packet_hash_size(message_id),
     )
 
 
@@ -676,7 +767,7 @@ def build_graph(
             sender_key = (m.get("sender_key") or "").lower() or None
         msg_id = m.get("id")
         rows = (heard or {}).get(msg_id) if msg_id is not None else None
-        for p in paths:
+        for p in fill_hop_counts(paths if isinstance(paths, list) else [], m.get("hash_size")):
             hop_count = p.get("path_len")
             path_hex = (p.get("path") or "").lower()
             # Othex: end the chain at the radio that heard this path
@@ -769,6 +860,7 @@ async def graph_for(days: int, hours: int | None = None) -> dict:
         " WHERE received_at >= ? AND paths IS NOT NULL ORDER BY received_at DESC LIMIT ?",
         (since, GRAPH_MESSAGE_LIMIT),
     )
+    await _attach_hash_sizes(messages)
     heard = await _graph_heard_rows(since)
     graph = build_graph(contacts, advert_paths, messages, self_node(), heard)
     graph["days"] = days if not hours else max(1, math.ceil(hours / 24))
@@ -943,7 +1035,7 @@ def signal_points(
             sender_key = (m.get("sender_key") or "").lower() or None
         msg_id = m.get("id")
         rows = (heard or {}).get(msg_id) if msg_id is not None else None
-        for p in paths:
+        for p in fill_hop_counts(paths if isinstance(paths, list) else [], m.get("hash_size")):
             snr, rssi = p.get("snr"), p.get("rssi")
             if snr is None and rssi is None:
                 continue
@@ -1011,6 +1103,7 @@ async def node_signal_history(public_key: str, days: int = Query(7, ge=1, le=90)
         " ORDER BY received_at DESC LIMIT ?",
         (since, GRAPH_MESSAGE_LIMIT),
     )
+    await _attach_hash_sizes(messages)
     heard = await _graph_heard_rows(since)
     points = signal_points(key, contacts, messages, self_node(), heard)
     truncated = len(points) > SIGNAL_HISTORY_MAX_POINTS
@@ -1027,4 +1120,12 @@ async def node_signal_history(public_key: str, days: int = Query(7, ge=1, le=90)
         "snr_max": max(snrs) if snrs else None,
         "snr_avg": round(sum(snrs) / len(snrs), 1) if snrs else None,
         "last_at": points[-1]["at"] if points else None,
+        # Othex 1.2.0: advert sightings and RSSI over 7/30 days, from the stats store
+        **await _advert_history(key, days),
     }
+
+
+async def _advert_history(key: str, days: int) -> dict:
+    from app.othex import meshstats
+
+    return await meshstats.advert_history(key, days)

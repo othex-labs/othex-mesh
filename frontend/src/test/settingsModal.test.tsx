@@ -23,7 +23,10 @@ import type {
   RadioRegionDiscoveryResponse,
   StatisticsResponse,
 } from '../types';
-import type { SettingsSection } from '../components/settings/settingsConstants';
+import {
+  SETTINGS_SECTION_ORDER,
+  type SettingsSection,
+} from '../components/settings/settingsConstants';
 import {
   LAST_VIEWED_CONVERSATION_KEY,
   REOPEN_LAST_CONVERSATION_KEY,
@@ -527,6 +530,32 @@ describe('SettingsModal', () => {
 
     const localSettingsText = screen.getByText('These settings apply only to this device/browser.');
     expect(localSettingsText.closest('div')).toHaveClass('mx-auto', 'w-full', 'max-w-[800px]');
+  });
+
+  it('lists the phone sections in the same order as the desktop sidebar', () => {
+    const { view } = renderModal({ mobile: true });
+    const order = [...view.container.querySelectorAll('[data-section]')].map((el) =>
+      el.getAttribute('data-section')
+    );
+    expect(order).toEqual(SETTINGS_SECTION_ORDER);
+    expect(order.indexOf('fanout')).toBeLessThan(order.indexOf('radio-app'));
+  });
+
+  it('keeps the radio intro to one line above the Radio controls button', () => {
+    renderModal();
+    openRadioSection();
+    const card = screen.getByTestId('radio-moved-card');
+    expect(card).toHaveTextContent(RADIO_MOVED_TEXT);
+    expect(card.querySelectorAll('p')).toHaveLength(1);
+    expect(card).toHaveClass('space-y-2');
+  });
+
+  it('keeps Disconnect full width on phones and compact on desktop', () => {
+    renderModal({ health: { ...baseHealth, radio_state: 'connected' } });
+    openRadioSection();
+    const button = screen.getByRole('button', { name: 'Disconnect' });
+    expect(button).toHaveClass('w-full', 'md:w-auto', 'md:min-w-[160px]', 'md:max-w-[200px]');
+    expect(button.className).not.toMatch(/font-(medium|semibold|bold)/);
   });
 
   it('toggles sections in mobile accordion mode', () => {

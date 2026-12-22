@@ -11,9 +11,9 @@ import {
   Area,
   Cell,
 } from 'recharts';
-import { Separator } from '../ui/separator';
 import { api } from '../../api';
 import type { RegionScopeStats, StatisticsResponse } from '../../types';
+import { DiagnosticsView, KeepRawRecords } from '../../othex/stats/StatsSettings';
 
 function formatPercent(value: number): string {
   return `${value.toFixed(1)}%`;
@@ -37,7 +37,7 @@ function RegionScopeStatsPanel({ stats }: { stats: RegionScopeStats }) {
 
   return (
     <div>
-      <h3 className="text-base font-semibold tracking-tight mb-2">Region Scope (24h)</h3>
+      <h3 className="mb-2 text-base font-normal text-foreground">Region Scope (24h)</h3>
       <p className="text-[0.8125rem] text-muted-foreground mb-3">
         How much local traffic uses regional flood scoping. Traffic covers all channel messages
         heard, including channels you have no key for; senders only counts channels you can decrypt,
@@ -46,7 +46,7 @@ function RegionScopeStatsPanel({ stats }: { stats: RegionScopeStats }) {
       <div className="space-y-2">
         <div className="flex justify-between items-center gap-4">
           <span className="text-sm text-muted-foreground">Scoped messages</span>
-          <span className="font-medium text-right">
+          <span className="text-right tabular-nums">
             {stats.scoped_messages.toLocaleString()} of {stats.total_messages.toLocaleString()}
             {showTrafficPct && (
               <span className="text-muted-foreground"> ({formatPercent(stats.scoped_pct)})</span>
@@ -55,7 +55,7 @@ function RegionScopeStatsPanel({ stats }: { stats: RegionScopeStats }) {
         </div>
         <div className="flex justify-between items-center gap-4">
           <span className="text-sm text-muted-foreground">Senders using regions</span>
-          <span className="font-medium text-right">
+          <span className="text-right tabular-nums">
             {stats.scoped_senders.toLocaleString()} of {stats.total_senders.toLocaleString()}
             {stats.total_senders > 0 && (
               <span className="text-muted-foreground">
@@ -287,101 +287,111 @@ export function SettingsStatisticsSection({ className }: { className?: string })
           Loading statistics... this can take a while if you have a lot of stored packets.
         </div>
       ) : stats ? (
-        <div className="space-y-6">
+        <div className="space-y-5">
           {/* Network */}
           <div>
-            <h3 className="text-base font-semibold tracking-tight mb-2">Network</h3>
-            <div className="grid grid-cols-3 gap-3">
-              <div className="text-center p-3 bg-muted/50 rounded-md">
-                <div className="text-2xl font-bold">{stats.contact_count}</div>
+            <h3 className="mb-2 text-base font-normal text-foreground">Network</h3>
+            <div className="grid grid-cols-2 gap-2 min-[420px]:grid-cols-3">
+              <div className="min-w-0 rounded-md bg-muted/50 p-3 text-center">
+                <div className="text-2xl font-normal tabular-nums">{stats.contact_count}</div>
                 <div className="text-xs text-muted-foreground">Contacts</div>
               </div>
-              <div className="text-center p-3 bg-muted/50 rounded-md">
-                <div className="text-2xl font-bold">{stats.repeater_count}</div>
+              <div className="min-w-0 rounded-md bg-muted/50 p-3 text-center">
+                <div className="text-2xl font-normal tabular-nums">{stats.repeater_count}</div>
                 <div className="text-xs text-muted-foreground">Repeaters</div>
               </div>
-              <div className="text-center p-3 bg-muted/50 rounded-md">
-                <div className="text-2xl font-bold">{stats.channel_count}</div>
+              <div className="col-span-2 min-w-0 rounded-md bg-muted/50 p-3 text-center min-[420px]:col-span-1">
+                <div className="text-2xl font-normal tabular-nums">{stats.channel_count}</div>
                 <div className="text-xs text-muted-foreground">Channels</div>
               </div>
             </div>
           </div>
 
-          <Separator />
-
           {/* Messages */}
           <div>
-            <h3 className="text-base font-semibold tracking-tight mb-2">Messages</h3>
-            <div className="grid grid-cols-3 gap-3">
-              <div className="text-center p-3 bg-muted/50 rounded-md">
-                <div className="text-2xl font-bold">{stats.total_dms}</div>
+            <h3 className="mb-2 text-base font-normal text-foreground">Messages</h3>
+            <div className="grid grid-cols-2 gap-2 min-[420px]:grid-cols-3">
+              <div className="min-w-0 rounded-md bg-muted/50 p-3 text-center">
+                <div className="text-2xl font-normal tabular-nums">{stats.total_dms}</div>
                 <div className="text-xs text-muted-foreground">Direct Messages</div>
               </div>
-              <div className="text-center p-3 bg-muted/50 rounded-md">
-                <div className="text-2xl font-bold">{stats.total_channel_messages}</div>
+              <div className="min-w-0 rounded-md bg-muted/50 p-3 text-center">
+                <div className="text-2xl font-normal tabular-nums">
+                  {stats.total_channel_messages}
+                </div>
                 <div className="text-xs text-muted-foreground">Channel Messages</div>
               </div>
-              <div className="text-center p-3 bg-muted/50 rounded-md">
-                <div className="text-2xl font-bold">{stats.total_outgoing}</div>
+              <div className="col-span-2 min-w-0 rounded-md bg-muted/50 p-3 text-center min-[420px]:col-span-1">
+                <div className="text-2xl font-normal tabular-nums">{stats.total_outgoing}</div>
                 <div className="text-xs text-muted-foreground">Sent (Outgoing)</div>
               </div>
             </div>
           </div>
 
-          <Separator />
-
           {/* Activity */}
           <div>
-            <h3 className="text-base font-semibold tracking-tight mb-2">Activity</h3>
-            <table className="w-full text-sm">
+            <h3 className="mb-2 text-base font-normal text-foreground">Activity</h3>
+            <table className="w-full table-fixed text-sm">
               <thead>
-                <tr className="text-muted-foreground">
-                  <th className="text-left font-normal pb-1"></th>
-                  <th className="text-right font-normal pb-1">1h</th>
-                  <th className="text-right font-normal pb-1">24h</th>
-                  <th className="text-right font-normal pb-1">7d</th>
+                <tr className="text-xs text-muted-foreground">
+                  <th scope="col" className="pb-1 text-left font-normal">
+                    <span className="sr-only">Heard</span>
+                  </th>
+                  <th scope="col" className="w-[17%] pb-1 text-right font-normal">
+                    1h
+                  </th>
+                  <th scope="col" className="w-[17%] pb-1 text-right font-normal">
+                    24h
+                  </th>
+                  <th scope="col" className="w-[17%] pb-1 text-right font-normal">
+                    7d
+                  </th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody className="tabular-nums">
                 <tr>
-                  <td className="py-1">Contacts heard</td>
-                  <td className="text-right py-1">{stats.contacts_heard.last_hour}</td>
-                  <td className="text-right py-1">{stats.contacts_heard.last_24_hours}</td>
-                  <td className="text-right py-1">{stats.contacts_heard.last_week}</td>
+                  <th scope="row" className="py-1 pr-2 text-left font-normal text-muted-foreground">
+                    Contacts heard
+                  </th>
+                  <td className="py-1 text-right">{stats.contacts_heard.last_hour}</td>
+                  <td className="py-1 text-right">{stats.contacts_heard.last_24_hours}</td>
+                  <td className="py-1 text-right">{stats.contacts_heard.last_week}</td>
                 </tr>
                 <tr>
-                  <td className="py-1">Repeaters heard</td>
-                  <td className="text-right py-1">{stats.repeaters_heard.last_hour}</td>
-                  <td className="text-right py-1">{stats.repeaters_heard.last_24_hours}</td>
-                  <td className="text-right py-1">{stats.repeaters_heard.last_week}</td>
+                  <th scope="row" className="py-1 pr-2 text-left font-normal text-muted-foreground">
+                    Repeaters heard
+                  </th>
+                  <td className="py-1 text-right">{stats.repeaters_heard.last_hour}</td>
+                  <td className="py-1 text-right">{stats.repeaters_heard.last_24_hours}</td>
+                  <td className="py-1 text-right">{stats.repeaters_heard.last_week}</td>
                 </tr>
                 <tr>
-                  <td className="py-1">Known-channels active</td>
-                  <td className="text-right py-1">{stats.known_channels_active.last_hour}</td>
-                  <td className="text-right py-1">{stats.known_channels_active.last_24_hours}</td>
-                  <td className="text-right py-1">{stats.known_channels_active.last_week}</td>
+                  <th scope="row" className="py-1 pr-2 text-left font-normal text-muted-foreground">
+                    Known-channels active
+                  </th>
+                  <td className="py-1 text-right">{stats.known_channels_active.last_hour}</td>
+                  <td className="py-1 text-right">{stats.known_channels_active.last_24_hours}</td>
+                  <td className="py-1 text-right">{stats.known_channels_active.last_week}</td>
                 </tr>
               </tbody>
             </table>
           </div>
 
-          <Separator />
-
           {/* Packets */}
           <div>
-            <h3 className="text-base font-semibold tracking-tight mb-2">Packets</h3>
+            <h3 className="mb-2 text-base font-normal text-foreground">Packets</h3>
             <div className="space-y-2">
               <div className="flex justify-between items-center">
                 <span className="text-sm text-muted-foreground">Total stored</span>
-                <span className="font-medium">{stats.total_packets}</span>
+                <span className="tabular-nums">{stats.total_packets}</span>
               </div>
               <div className="flex justify-between items-center">
                 <span className="text-sm text-success">Decrypted</span>
-                <span className="font-medium text-success">{stats.decrypted_packets}</span>
+                <span className="tabular-nums text-success">{stats.decrypted_packets}</span>
               </div>
               <div className="flex justify-between items-center">
                 <span className="text-sm text-warning">Undecrypted</span>
-                <span className="font-medium text-warning">{stats.undecrypted_packets}</span>
+                <span className="tabular-nums text-warning">{stats.undecrypted_packets}</span>
               </div>
             </div>
           </div>
@@ -389,9 +399,8 @@ export function SettingsStatisticsSection({ className }: { className?: string })
           {/* Packets per Hour (72h) */}
           {stats.packets_per_hour_72h?.length > 0 && (
             <>
-              <Separator />
               <div>
-                <h3 className="text-base font-semibold tracking-tight mb-2">
+                <h3 className="mb-2 text-base font-normal text-foreground">
                   Packets per Hour (72h)
                 </h3>
                 <PacketsPerHourChart buckets={stats.packets_per_hour_72h} />
@@ -399,11 +408,9 @@ export function SettingsStatisticsSection({ className }: { className?: string })
             </>
           )}
 
-          <Separator />
-
           {/* Path Hash Width */}
           <div>
-            <h3 className="text-base font-semibold tracking-tight mb-2">Path Hash Width (24h)</h3>
+            <h3 className="mb-2 text-base font-normal text-foreground">Path Hash Width (24h)</h3>
             <div className="mb-2 text-xs text-muted-foreground">
               Parsed stored raw packets from the last 24 hours:{' '}
               {stats.path_hash_width_24h.total_packets}
@@ -468,17 +475,14 @@ export function SettingsStatisticsSection({ className }: { className?: string })
             )}
           </div>
 
-          <Separator />
-
           {/* Region Scope */}
           <RegionScopeStatsPanel stats={stats.region_scope_24h} />
 
           {/* Busiest Channels */}
           {stats.busiest_channels_24h.length > 0 && (
             <>
-              <Separator />
               <div>
-                <h3 className="text-base font-semibold tracking-tight mb-2">
+                <h3 className="mb-2 text-base font-normal text-foreground">
                   Busiest Channels (24h)
                 </h3>
                 <ResponsiveContainer
@@ -522,9 +526,8 @@ export function SettingsStatisticsSection({ className }: { className?: string })
           {/* Noise Floor */}
           {stats.noise_floor_24h && (
             <>
-              <Separator />
               <div>
-                <h3 className="text-base font-semibold tracking-tight mb-2">Noise Floor (24h)</h3>
+                <h3 className="mb-2 text-base font-normal text-foreground">Noise Floor (24h)</h3>
                 {stats.noise_floor_24h.latest_noise_floor_dbm != null && (
                   <div className="mb-2 text-xs text-muted-foreground">
                     Latest reading: {stats.noise_floor_24h.latest_noise_floor_dbm} dBm
@@ -554,6 +557,16 @@ export function SettingsStatisticsSection({ className }: { className?: string })
               </div>
             </>
           )}
+
+          <div>
+            <h3 className="mb-2 text-base font-normal text-foreground">Record keeping</h3>
+            <KeepRawRecords />
+          </div>
+
+          <div>
+            <h3 className="mb-2 text-base font-normal text-foreground">Stats diagnostics</h3>
+            <DiagnosticsView />
+          </div>
         </div>
       ) : statsError ? (
         <div className="py-8 text-center text-muted-foreground">Failed to load statistics.</div>

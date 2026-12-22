@@ -1,5 +1,5 @@
 import React from 'react';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -262,10 +262,13 @@ describe('App favorite toggle flow', () => {
     render(<App />);
 
     await waitFor(() => {
-      expect(screen.getByTitle('Add to favorites')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Favorite chat' })).toHaveAttribute(
+        'aria-pressed',
+        'false'
+      );
     });
 
-    fireEvent.click(screen.getByTitle('Add to favorites'));
+    fireEvent.click(screen.getByRole('button', { name: 'Favorite chat' }));
 
     await waitFor(() => {
       expect(mocks.api.toggleFavorite).toHaveBeenCalledWith('channel', publicChannel.key);
@@ -274,6 +277,10 @@ describe('App favorite toggle flow', () => {
     await waitFor(() => {
       expect(screen.getByTitle('Remove from favorites')).toBeInTheDocument();
     });
+    expect(screen.getByRole('button', { name: 'Favorite chat' })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
   });
 
   it('rolls back favorite state on toggle failure', async () => {
@@ -335,6 +342,10 @@ describe('App favorite toggle flow', () => {
       expect(screen.getByRole('button', { name: 'Back to Chat' })).toBeInTheDocument();
       expect(screen.getByTestId('settings-modal-section')).toHaveTextContent('radio');
     });
+    // Othex 1.2.0: the settings list is headed just "Settings"; the top bar has the way out.
+    const settingsNav = screen.getAllByRole('navigation', { name: 'Settings' })[0];
+    expect(within(settingsNav).getByRole('heading', { name: 'Settings' })).toBeInTheDocument();
+    expect(within(settingsNav).queryByRole('button', { name: /Back to/ })).toBeNull();
 
     fireEvent.click(screen.getAllByRole('button', { name: /Local Configuration/i })[0]);
 

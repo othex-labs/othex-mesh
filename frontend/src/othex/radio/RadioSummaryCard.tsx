@@ -1,4 +1,7 @@
+import { Network } from 'lucide-react';
+
 import type { HealthStatus, RadioConfig } from '../../types';
+import { openOthexPage } from '../navStore';
 import { StatTile, type Tone } from '../ui';
 import type { RadioSummary } from './radioApi';
 import {
@@ -44,18 +47,32 @@ export function RadioSummaryCard({
   const lastAdvert = summary?.last_advert_time ?? null;
   return (
     <section aria-label="Radio summary" data-testid="othex-radio-summary" className="space-y-2">
-      <div className="rounded-[10px] bg-card px-4 py-3">
-        <p className="truncate text-lg text-foreground">{radioName}</p>
-        <p className="truncate text-sm text-muted-foreground">
-          {[info?.model, firmware].filter(Boolean).join(' · ') || 'Model not read yet'}
-        </p>
+      {/* 1.2.0: name and model wrap to two lines (never cut); Network is one tap away */}
+      <div className="flex flex-wrap items-start gap-x-3 gap-y-1 rounded-[10px] bg-card px-4 py-3">
+        <div className="min-w-0 flex-1 basis-48">
+          <p className="line-clamp-2 break-words text-lg text-foreground">{radioName}</p>
+          <p className="line-clamp-2 break-words text-sm text-muted-foreground">
+            {[info?.model, firmware].filter(Boolean).join(' · ') || 'Model not read yet'}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => openOthexPage({ page: 'network' })}
+          className="inline-flex min-h-[44px] shrink-0 items-center gap-2 rounded-md px-3 text-sm text-primary hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          data-testid="othex-radio-summary-network"
+        >
+          <Network className="h-4 w-4" aria-hidden="true" />
+          Network
+        </button>
       </div>
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
+        {/* the connection line gets two columns so its details fit */}
         <StatTile
           label="Link"
           tone={linkTone}
           value={linkLine(state, summary?.connection)}
           hint={health?.connection_info ?? undefined}
+          className="col-span-2"
         />
         <StatTile
           label="Frequency"

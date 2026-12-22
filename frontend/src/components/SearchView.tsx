@@ -72,6 +72,38 @@ function highlightMatch(text: string, query: string): React.ReactNode[] {
   return parts;
 }
 
+/**
+ * Othex 1.2.0: for a long message whose first match would sit past the two
+ * visible lines, show an excerpt centered on that match, with ellipses where
+ * text is left out. Short messages and early matches stay as they are.
+ */
+export function excerptAroundMatch(text: string, query: string, budget = 100): string {
+  const q = query.trim().toLowerCase();
+  if (!q || text.length <= budget) return text;
+  const lower = text.toLowerCase();
+  let idx = lower.indexOf(q);
+  let len = q.length;
+  if (idx < 0) {
+    const first = q.split(/\s+/)[0];
+    idx = first ? lower.indexOf(first) : -1;
+    len = first?.length ?? 0;
+  }
+  if (idx < 0 || idx + len <= budget * 0.6) return text;
+  let start = Math.max(0, idx - Math.floor((budget - len) / 2));
+  let end = Math.min(text.length, start + Math.max(budget, len));
+  start = Math.max(0, Math.min(start, end - budget));
+  // Prefer whole words at the cut points, without losing the match.
+  if (start > 0) {
+    const space = text.indexOf(' ', start);
+    if (space > -1 && space < idx && space - start < 15) start = space + 1;
+  }
+  if (end < text.length) {
+    const space = text.lastIndexOf(' ', end);
+    if (space > idx + len && end - space < 15) end = space;
+  }
+  return `${start > 0 ? '…' : ''}${text.slice(start, end).trim()}${end < text.length ? '…' : ''}`;
+}
+
 function getHighlightQuery(query: string): string {
   const fragments: string[] = [];
   let lastIndex = 0;
@@ -460,7 +492,7 @@ export function SearchView({
                         <span className="text-foreground/70">{result.sender_name}: </span>
                       )}
                       {result.outgoing && <span className="text-foreground/70">You: </span>}
-                      {highlightMatch(body, highlightQuery)}
+                      {highlightMatch(excerptAroundMatch(body, highlightQuery), highlightQuery)}
                     </span>
                   </span>
                 </div>

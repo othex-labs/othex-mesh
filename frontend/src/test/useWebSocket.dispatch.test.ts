@@ -10,6 +10,7 @@ import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { useWebSocket } from '../useWebSocket';
+import { invalidateWatchLine } from '../othex/chat/watchLine';
 import fixtures from './fixtures/websocket_events.json';
 
 class MockWebSocket {
@@ -38,6 +39,12 @@ class MockWebSocket {
 
   send(): void {}
 }
+
+vi.mock('../othex/chat/watchLine', () => ({ invalidateWatchLine: vi.fn() }));
+vi.mock('../othex/nodeWatch', () => ({
+  NODE_WATCH_EVENT: 'othex_node_watch',
+  showNodeWatchToast: vi.fn(),
+}));
 
 const originalWebSocket = globalThis.WebSocket;
 
@@ -244,6 +251,15 @@ describe('useWebSocket dispatch', () => {
     expect(onRawPacket).toHaveBeenCalledWith(rawPacketData);
     expect(onRawPacket.mock.calls[0][0]).toHaveProperty('observation_id', 42);
     expect(onRawPacket.mock.calls[0][0]).toHaveProperty('id', 5);
+  });
+
+  it('a node watch event refreshes the favorite rows watch line (1.2.0)', () => {
+    renderHook(() => useWebSocket({}));
+    fireMessage({
+      type: 'othex_node_watch',
+      data: { public_key: 'ab'.repeat(32), state: 'quiet' },
+    });
+    expect(invalidateWatchLine).toHaveBeenCalledOnce();
   });
 
   it('malformed JSON calls no handlers (catch branch)', () => {

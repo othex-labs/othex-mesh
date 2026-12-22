@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type React from 'react';
-import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, act, within } from '@testing-library/react';
 
 import type { Contact } from '../../types';
 import { CONTACT_TYPE_REPEATER } from '../../types';
@@ -216,12 +216,20 @@ describe('PathModal (Othex look)', () => {
     );
   });
 
+  it('no echoes, lookups off: the count stays, the analyzer link does not (1.2.0)', async () => {
+    meshAnswer = meshRec({ observers: 33, url: null });
+    renderResend(vi.fn(), vi.fn(), []);
+    const block = await screen.findByTestId('othex-mesh-block');
+    expect(block).toHaveTextContent('Mesh analyzer: seen 33 times');
+    expect(within(block).queryByRole('link')).not.toBeInTheDocument();
+  });
+
   it('no echoes: shows the analyzer count and its page', async () => {
     meshAnswer = meshRec({ observers: 33 });
     renderResend(vi.fn(), vi.fn(), []);
     const block = await screen.findByTestId('othex-mesh-block');
     expect(block).toHaveTextContent('Mesh analyzer: seen 33 times');
-    const link = screen.getByRole('link', { name: /Open in the mesh analyzer/ });
+    const link = screen.getByRole('link', { name: /Open in mesh analyzer/ });
     expect(link).toHaveAttribute('href', ANALYZER);
     expect(link).toHaveAttribute('target', '_blank');
     expect(link).toHaveAttribute('rel', 'noopener noreferrer');

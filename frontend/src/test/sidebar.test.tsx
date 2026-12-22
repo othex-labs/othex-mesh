@@ -143,6 +143,9 @@ describe('Sidebar section summaries', () => {
 
     const addButton = screen.getByRole('button', { name: 'New conversation' });
     const search = screen.getByLabelText('Search conversations');
+    // 44 px at every width: no smaller desktop height.
+    expect(search.className).toContain('h-11');
+    expect(search.className).not.toMatch(/(^|\s)\w+:h-(?!11\b)/);
     const nav = screen.getByRole('navigation', { name: 'Conversations' });
     const toolsButton = screen.getByRole('button', { name: 'Tools' });
 
@@ -247,7 +250,7 @@ describe('Sidebar section summaries', () => {
 
     openSection('Contacts');
     expect(screen.getByText(aliceName)).toBeInTheDocument();
-    expect(screen.queryByText('Packet Feed')).not.toBeInTheDocument();
+    expect(screen.queryByText('Packets')).not.toBeInTheDocument();
     expect(screen.queryByText(opsChannel.name)).not.toBeInTheDocument();
     expect(screen.queryByText(roomName)).not.toBeInTheDocument();
 
@@ -263,7 +266,7 @@ describe('Sidebar section summaries', () => {
 
     await waitFor(() => {
       expect(screen.getByText(aliceName)).toBeInTheDocument();
-      expect(screen.queryByText('Packet Feed')).not.toBeInTheDocument();
+      expect(screen.queryByText('Packets')).not.toBeInTheDocument();
       expect(screen.queryByText(opsChannel.name)).not.toBeInTheDocument();
       expect(screen.queryByText(roomName)).not.toBeInTheDocument();
     });
@@ -280,7 +283,7 @@ describe('Sidebar section summaries', () => {
     renderSidebar();
 
     expect(screen.getByText(roomName)).toBeInTheDocument();
-    expect(screen.queryByText('Packet Feed')).not.toBeInTheDocument();
+    expect(screen.queryByText('Packets')).not.toBeInTheDocument();
     expect(screen.queryByText(opsChannel.name)).not.toBeInTheDocument();
     expect(screen.queryByText(aliceName)).not.toBeInTheDocument();
   });
@@ -469,6 +472,12 @@ describe('Sidebar section summaries', () => {
     expect(getContactsOrder()).toEqual(['Zed', 'Amy']);
     expect(getRoomsOrder()).toEqual(['Zebra Room', 'Alpha Room']);
     expect(getRepeatersOrder()).toEqual(['Alpha Relay', 'Zulu Relay']);
+
+    // Recent order shows a 16px clock icon, not a tiny glyph; the button stays 44px.
+    const recentSort = screen.getByRole('button', { name: 'Sort Channels alphabetically' });
+    expect(within(recentSort).getByTestId('sort-clock')).toHaveClass('h-4', 'w-4');
+    expect(recentSort.textContent).not.toContain('⏱');
+    expect(recentSort.className).toContain('min-h-[44px]');
 
     fireEvent.click(screen.getByRole('button', { name: 'Sort Channels alphabetically' }));
     fireEvent.click(screen.getByRole('button', { name: 'Sort Contacts alphabetically' }));

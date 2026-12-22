@@ -4,7 +4,7 @@
 // mark read, mute, favorite, delete.
 
 import { useRef, useState, type MouseEvent, type PointerEvent } from 'react';
-import { Bell, BellOff, CheckCheck, Hash, Star, StarOff, Trash2 } from 'lucide-react';
+import { Bell, BellOff, CheckCheck, Hash, Star, Trash2 } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
 import {
@@ -20,6 +20,7 @@ import { handleKeyboardActivate } from '../../utils/a11y';
 import { parseSenderFromText } from '../../utils/messageParser';
 import { SheetRow } from './MessageActions';
 import type { ChatPreview } from './previews';
+import { useWatchLine, watchLineText } from './watchLine';
 
 /** Hold this long (ms) to open a row's actions. */
 export const LONG_PRESS_MS = 500;
@@ -149,6 +150,7 @@ export function ChatRow(props: ChatRowProps) {
   const press = useLongPress(props.onActions);
   const line = previewLine(props.preview, props.draft);
   const hint = line ? null : typeHint(contact);
+  const watch = useWatchLine(contact?.public_key, props.type === 'contact' && !!contact?.favorite);
   return (
     <div
       role="button"
@@ -160,9 +162,9 @@ export function ChatRow(props: ChatRowProps) {
       {...press}
       className={cn(
         'mx-1.5 flex min-h-[56px] cursor-pointer select-none items-center gap-3 rounded-othex px-2.5 py-2',
-        '[-webkit-touch-callout:none] transition-colors hover:bg-surface-2',
+        '[-webkit-touch-callout:none] transition-colors hover:bg-surface-3/60',
         'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-        props.active && 'bg-surface-2',
+        props.active && 'bg-surface-3 hover:bg-surface-3',
         unreadCount > 0 && '[&_.name]:font-medium [&_.name]:text-foreground'
       )}
     >
@@ -176,7 +178,12 @@ export function ChatRow(props: ChatRowProps) {
       ) : (
         <span
           aria-hidden="true"
-          className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-full bg-surface-2 text-muted-foreground"
+          className={cn(
+            'flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-full',
+            props.active
+              ? 'bg-surface-1 text-[hsl(var(--accent-teal))]'
+              : 'bg-surface-3 text-muted-foreground'
+          )}
         >
           <Hash className="h-4 w-4" />
         </span>
@@ -243,6 +250,14 @@ export function ChatRow(props: ChatRowProps) {
             </>
           )}
         </span>
+        {watch && (
+          <span
+            className="truncate text-xs tabular-nums text-muted-foreground"
+            data-testid="chat-row-watch"
+          >
+            {watchLineText(watch)}
+          </span>
+        )}
       </span>
     </div>
   );
@@ -317,8 +332,15 @@ export function ChatActionsSheet({
               />
             )}
             <SheetRow
-              icon={t.favorite ? <StarOff className="h-5 w-5" /> : <Star className="h-5 w-5" />}
-              label={t.favorite ? 'Remove from favorites' : 'Add to favorites'}
+              icon={
+                <Star
+                  className={cn('h-5 w-5', t.favorite && 'fill-current text-favorite')}
+                  aria-hidden="true"
+                />
+              }
+              label="Favorite chat"
+              pressed={t.favorite}
+              hint={t.favorite ? 'On. Tap to remove it from Favorites.' : null}
               onClick={() => run(() => actions.onToggleFavorite(t.type, t.id))}
             />
             {t.deletable && (

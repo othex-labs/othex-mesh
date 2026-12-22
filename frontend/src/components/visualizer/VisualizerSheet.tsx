@@ -1,5 +1,49 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import { X } from 'lucide-react';
+import type { Contact } from '../../types';
+import { isValidLocation } from '../../utils/pathUtils';
+import { openMapFocus, openNodePage } from '../../othex/nav';
+import { isFullPublicKey } from '../../othex/networkApi';
+
+/**
+ * Othex 1.2.0: graph node ids are 12-character key prefixes. Find the one
+ * contact behind an id, or null when none or several match (never guess).
+ */
+export function resolveVisualizerNode(
+  nodeId: string | null,
+  contacts: readonly Contact[],
+  ambiguous = false
+): Contact | null {
+  if (!nodeId || ambiguous || !/^[0-9a-f]{12,}$/i.test(nodeId)) return null;
+  const prefix = nodeId.toLowerCase();
+  let found: Contact | null = null;
+  for (const c of contacts) {
+    if (!isFullPublicKey(c.public_key) || !c.public_key.toLowerCase().startsWith(prefix)) continue;
+    if (found && found.public_key.toLowerCase() !== c.public_key.toLowerCase()) return null;
+    found = c;
+  }
+  return found;
+}
+
+/** Othex 1.2.0: onward links for a node the graph can name for certain. */
+export function VisualizerNodeActions({ contact }: { contact: Contact | null }) {
+  if (!contact) return null;
+  const key = contact.public_key;
+  const action =
+    'inline-flex min-h-[44px] items-center rounded-othex px-3 text-sm text-primary hover:bg-surface-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
+  return (
+    <div className="-ml-3 flex flex-wrap gap-1 pb-2" data-testid="viz-node-actions">
+      <button type="button" className={action} onClick={() => openNodePage(key)}>
+        View node
+      </button>
+      {isValidLocation(contact.lat, contact.lon) ? (
+        <button type="button" className={action} onClick={() => openMapFocus(key)}>
+          Show on map
+        </button>
+      ) : null}
+    </div>
+  );
+}
 
 interface VisualizerSheetProps {
   /** DOM id, so the button that opens it can point at it (aria-controls). */

@@ -25,7 +25,10 @@ export function replyInComposer(
   else handle.focus?.();
 }
 
-/** Tap target is 44px tall; the visible pill stays small inside the message. */
+/**
+ * Tap target is 44px tall; the visible pill stays 28px inside the message. The box
+ * reaches 8px past the line, no further than the bubble's own padding (1.2.0).
+ */
 export function ReplyChip({
   name,
   onReply,
@@ -48,7 +51,7 @@ export function ReplyChip({
       aria-label={label}
       data-othex-reply=""
       className={cn(
-        'group inline-flex h-11 -my-3 items-center justify-center align-middle rounded-md px-1',
+        'group inline-flex h-11 -my-2 items-center justify-center align-middle rounded-md px-1',
         'focus-visible:outline-none',
         className
       )}

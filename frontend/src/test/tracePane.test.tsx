@@ -158,14 +158,14 @@ describe('TracePane', () => {
       />
     );
 
-    // Single hop: Reverse link is a no-op (and disabled).
+    // Single hop: Append reverse is a no-op (and disabled).
     fireEvent.click(screen.getByRole('button', { name: /^add repeater relay alpha/i }));
-    expect(screen.getByRole('button', { name: /reverse link/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /append reverse/i })).toBeDisabled();
 
     // R1, R2, R3 -> append R2, R1 => R1, R2, R3, R2, R1.
     fireEvent.click(screen.getByRole('button', { name: /^add repeater relay beta/i }));
     fireEvent.click(screen.getByRole('button', { name: /^add repeater relay charlie/i }));
-    fireEvent.click(screen.getByRole('button', { name: /reverse link/i }));
+    fireEvent.click(screen.getByRole('button', { name: /append reverse/i }));
 
     expect(screen.getByText(/5 hops selected · 4-byte trace/)).toBeInTheDocument();
 
@@ -338,6 +338,69 @@ describe('TracePane', () => {
         .getAllByRole('button', { name: /^add repeater/i })
         .map((row) => row.getAttribute('aria-label'))
     ).toEqual(['Add repeater Relay Beta']);
+  });
+
+  it('Othex: 44 px trace controls, and recent routes say they run again', () => {
+    const relayB = makeContact('22'.repeat(32), 'Relay Beta');
+    localStorage.setItem(
+      'remoteterm-recent-traces',
+      JSON.stringify([
+        {
+          ranAt: 1,
+          hops: [{ kind: 'repeater', publicKey: relayB.public_key, displayName: 'Relay Beta' }],
+        },
+      ])
+    );
+
+    const { container } = render(
+      <TracePane config={config} onRunTracePath={vi.fn()} contacts={[relayB]} />
+    );
+
+    expect(screen.getByRole('button', { name: 'Custom path' }).className).toContain('min-h-[44px]');
+    expect(screen.getByLabelText('Search repeaters').className).toContain('h-11');
+    expect(screen.getByRole('button', { name: /send trace/i }).className).toContain('min-h-[44px]');
+    const disclosure = screen.getByRole('button', { name: /Recent traces \(1\)/ });
+    expect(disclosure.className).toContain('min-h-[44px]');
+    expect(disclosure.className).not.toMatch(/text-\[0\.625rem\]|uppercase/);
+    expect(disclosure).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(disclosure);
+    expect(disclosure).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByTestId('trace-recent-hint')).toHaveTextContent('run it again');
+    expect(screen.getByRole('button', { name: /^Run again: Relay Beta/ })).toBeInTheDocument();
+    // The pane's own headings are not bold (the shared avatar is out of scope).
+    for (const heading of container.querySelectorAll('h2, h3')) {
+      expect(heading.className).not.toMatch(/font-(semibold|bold)/);
+    }
+  });
+
+  it('Othex: hop move and remove buttons are 44 px targets with a compact face', () => {
+    const relayA = makeContact('11'.repeat(32), 'Relay Alpha');
+    const relayB = makeContact('22'.repeat(32), 'Relay Beta');
+    render(<TracePane config={config} onRunTracePath={vi.fn()} contacts={[relayA, relayB]} />);
+    fireEvent.click(screen.getByRole('button', { name: /^add repeater relay alpha/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^add repeater relay beta/i }));
+    const hopButtons = [
+      /move relay alpha up/i,
+      /move relay alpha down/i,
+      /remove relay alpha/i,
+      /move relay beta up/i,
+      /move relay beta down/i,
+      /remove relay beta/i,
+    ].map((name) => screen.getByRole('button', { name }));
+    for (const b of hopButtons) {
+      // Was h-8 w-8 (32 px).
+      expect(b).toHaveClass('h-11', 'w-11', 'min-h-[44px]', 'min-w-[44px]');
+      expect(b).not.toHaveClass('h-8');
+      expect(b.firstElementChild).toHaveClass('h-8', 'w-8');
+    }
+    expect(screen.getByRole('button', { name: /move relay alpha up/i })).toBeDisabled();
+    // On a narrow pane the buttons wrap to their own line instead of squeezing the name.
+    const actions = screen.getAllByTestId('trace-hop-actions');
+    expect(actions).toHaveLength(2);
+    for (const a of actions) {
+      expect(a).toHaveClass('ml-auto');
+      expect(a.parentElement).toHaveClass('flex-wrap');
+    }
   });
 
   it('Dist. hides repeaters without a known distance when the radio has a location', () => {

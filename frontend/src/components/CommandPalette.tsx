@@ -31,6 +31,7 @@ import {
 import type { Channel, Contact, Conversation } from '../types';
 import { CONTACT_TYPE_REPEATER, CONTACT_TYPE_ROOM } from '../types';
 import { OTHEX_NAV_ITEMS, navigateOthex, type OthexNavId } from '../othex/nav'; // Othex
+import { VIEW_CONVERSATION_NAMES } from '../utils/lastViewedConversation';
 
 /** Othex: open the palette from a button (small touch screens have no Ctrl+K). */
 export const OPEN_PALETTE_EVENT = 'othex-open-palette';
@@ -81,7 +82,10 @@ interface SearchableChannel extends Searchable {
 
 interface ToolItem extends Searchable {
   id: string;
+  /** Saved conversation name (an identity, never shown). */
   name: string;
+  /** Othex 1.2.0: the visible name, the same as in the sidebar and More. */
+  label: string;
   icon: React.ComponentType<{ className?: string }>;
   type: 'raw' | 'map' | 'visualizer' | 'search' | 'trace';
 }
@@ -92,24 +96,48 @@ interface SettingItem extends Searchable {
   icon: React.ComponentType<{ className?: string }>;
 }
 
+// The old names stay in searchText, so "raw packet feed" or "route trace" still finds them.
 const TOOL_ITEMS: ToolItem[] = [
-  { id: 'raw', name: 'Raw Packet Feed', icon: Radio, type: 'raw', searchText: 'raw packet feed' },
-  { id: 'map', name: 'Map View', icon: Map, type: 'map', searchText: 'map view' },
+  {
+    id: 'raw',
+    name: VIEW_CONVERSATION_NAMES.raw,
+    label: 'Packets',
+    icon: Radio,
+    type: 'raw',
+    searchText: 'packets raw packet feed',
+  },
+  {
+    id: 'map',
+    name: VIEW_CONVERSATION_NAMES.map,
+    label: 'Map',
+    icon: Map,
+    type: 'map',
+    searchText: 'map node map view',
+  },
   {
     id: 'visualizer',
-    name: 'Network Visualizer',
+    name: VIEW_CONVERSATION_NAMES.visualizer,
+    label: 'Mesh visualizer',
     icon: Network,
     type: 'visualizer',
-    searchText: 'network visualizer',
+    searchText: 'mesh visualizer network visualizer',
   },
   {
     id: 'search',
-    name: 'Message Search',
+    name: VIEW_CONVERSATION_NAMES.search,
+    label: 'Message Search',
     icon: Search,
     type: 'search',
     searchText: 'message search',
   },
-  { id: 'trace', name: 'Route Trace', icon: Route, type: 'trace', searchText: 'route trace' },
+  {
+    id: 'trace',
+    name: VIEW_CONVERSATION_NAMES.trace,
+    label: 'Trace',
+    icon: Route,
+    type: 'trace',
+    searchText: 'trace route trace',
+  },
 ];
 
 const SETTING_ITEMS: SettingItem[] = SETTINGS_SECTION_ORDER.map((section) => ({
@@ -295,7 +323,7 @@ export function CommandPalette({
                     }
                   >
                     <tool.icon className="text-muted-foreground" />
-                    <span>{tool.name}</span>
+                    <span>{tool.label}</span>
                   </CommandItem>
                 ))}
               </CommandGroup>
